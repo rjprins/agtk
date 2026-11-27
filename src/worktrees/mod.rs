@@ -1,6 +1,6 @@
 //! Git worktrees: listing, creating, reviewing and reaping them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,9 +29,21 @@ pub struct PorcelainWorktree {
     pub path: PathBuf,
     pub head: Option<String>,
     pub branch: Option<String>,
+    /// The branch name on the remote that `branch` tracks, without the remote
+    /// prefix (`feat/x` for upstream `origin/feat/x`). Only `linked_worktrees`
+    /// fills it; branches that track nothing, or a local branch, have none.
+    pub upstream: Option<String>,
     pub detached: bool,
     pub locked: bool,
     pub prunable: bool,
+}
+
+impl PorcelainWorktree {
+    /// Whether this checkout works on remote branch `branch`: its local branch
+    /// has that name, or tracks a remote branch with that name.
+    pub fn works_on(&self, branch: &str) -> bool {
+        self.branch.as_deref() == Some(branch) || self.upstream.as_deref() == Some(branch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,7 +255,25 @@ impl WorktreeManager {
     pub fn linked_worktrees(&self, repo_root: &Path) -> WorktreeResult<Vec<PorcelainWorktree>> {
         let repo_root = canonical_repo(repo_root)?;
         let output = git_text(&repo_root, ["worktree", "list", "--porcelain"])?;
-        Ok(parse_worktree_porcelain(&output))
+        let mut worktrees = parse_worktree_porcelain(&output);
+        // Upstreams only help PR matching, so a failure here must not hide worktrees.
+        let upstreams = git_text(
+            &repo_root,
+            [
+                "for-each-ref",
+                "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)",
+                "refs/heads",
+            ],
+        )
+        .map(|output| parse_branch_upstreams(&output))
+        .unwrap_or_default();
+        for worktree in &mut worktrees {
+            worktree.upstream = worktree
+                .branch
+                .as_ref()
+                .and_then(|branch| upstreams.get(branch).cloned());
+        }
+        Ok(worktrees)
     }
 
     pub fn list(
@@ -557,10 +587,29 @@ pub fn parse_worktree_porcelain(output: &str) -> Vec<PorcelainWorktree> {
                 path: path?,
                 head,
                 branch,
+                upstream: None,
                 detached,
                 locked,
                 prunable,
             })
+        })
+        .collect()
+}
+
+/// Maps each local branch to the remote branch name it tracks, from
+/// `for-each-ref --format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)`.
+/// Any remote counts; a branch tracking another local branch (remote `.`) or
+/// nothing is left out.
+pub fn parse_branch_upstreams(output: &str) -> HashMap<String, String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\0');
+            let branch = fields.next()?.strip_prefix("refs/heads/")?;
+            let remote = fields.next()?;
+            let remote_branch = fields.next()?.strip_prefix("refs/heads/")?;
+            (!remote.is_empty() && remote != "." && !remote_branch.is_empty())
+                .then(|| (branch.to_owned(), remote_branch.to_owned()))
         })
         .collect()
 }

@@ -523,12 +523,9 @@ impl Workspace {
                         .iter()
                         .find(|item| item.pull_request.id == id)
                 });
-                let on_branch = branch.as_deref().and_then(|branch| {
-                    context
-                        .pull_requests
-                        .iter()
-                        .find(|item| item.pull_request.source_branch == branch)
-                });
+                let on_branch = branch
+                    .as_deref()
+                    .and_then(|branch| pr_for_local_branch(&context, &worktrees, branch));
                 let mut selected = reviewed.or(on_branch).map(|item| SelectedPrContext {
                     session_id: session_id.clone(),
                     pull_request: item.pull_request.clone(),
@@ -2055,11 +2052,33 @@ fn review_path(layout: Option<&WorktreeLayout>, pull_request_id: u64) -> Option<
     layout?.review_path(pull_request_id).ok()
 }
 
+/// The checkout working on PR source branch `branch`: one whose local branch
+/// has that name, else one whose branch tracks it under another local name.
 fn worktree_for_branch(worktrees: &[PorcelainWorktree], branch: &str) -> Option<PathBuf> {
     worktrees
         .iter()
         .find(|worktree| worktree.branch.as_deref() == Some(branch))
+        .or_else(|| worktrees.iter().find(|worktree| worktree.works_on(branch)))
         .map(|worktree| worktree.path.clone())
+}
+
+/// The PR whose source branch is local branch `branch`, or the remote branch it tracks.
+fn pr_for_local_branch<'a>(
+    context: &'a PrContext,
+    worktrees: &[PorcelainWorktree],
+    branch: &str,
+) -> Option<&'a PrItem> {
+    let upstream = worktrees
+        .iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(branch))
+        .and_then(|worktree| worktree.upstream.as_deref());
+    let find = |name: &str| {
+        context
+            .pull_requests
+            .iter()
+            .find(|item| item.pull_request.source_branch == name)
+    };
+    find(branch).or_else(|| upstream.and_then(find))
 }
 
 pub(super) fn pr_cache_key(root: &Path) -> String {
@@ -2135,9 +2154,10 @@ fn badge(text: &str, class: &str) -> gtk::Label {
 
 #[cfg(test)]
 mod tests {
-    use super::{pr_caption, review_pr_id, session_pr_from_context};
+    use super::{pr_caption, review_pr_id, session_pr_from_context, worktree_for_branch};
     use crate::azure::{AzurePr, AzureRepoRef, PrContext, PrItem};
     use crate::persist::SessionRecord;
+    use crate::worktrees::PorcelainWorktree;
     use std::path::PathBuf;
 
     fn pull_request(id: u64, branch: &str) -> AzurePr {
@@ -2245,5 +2265,67 @@ mod tests {
             &project.join("wt/feature"),
         );
         assert_eq!(session_pr_from_context(&other_project, &context), None);
+    }
+
+    fn checkout(path: &str, branch: &str, upstream: Option<&str>) -> PorcelainWorktree {
+        PorcelainWorktree {
+            path: PathBuf::from(path),
+            head: None,
+            branch: Some(branch.to_owned()),
+            upstream: upstream.map(str::to_owned),
+            detached: false,
+            locked: false,
+            prunable: false,
+        }
+    }
+
+    #[test]
+    fn a_pr_links_to_the_worktree_with_its_branch_name() {
+        let worktrees = [
+            checkout("/wt/main", "main", Some("main")),
+            checkout("/wt/feature", "feat/x", Some("feat/x")),
+        ];
+        assert_eq!(
+            worktree_for_branch(&worktrees, "feat/x"),
+            Some(PathBuf::from("/wt/feature"))
+        );
+    }
+
+    #[test]
+    fn a_pr_links_to_a_worktree_whose_branch_tracks_it_under_another_name() {
+        let worktrees = [
+            checkout("/wt/main", "main", Some("main")),
+            checkout(
+                "/wt/trade-data",
+                "flex-optimization-trade-data",
+                Some("feat/20261124_246982_trade_data_to_dmp"),
+            ),
+        ];
+        assert_eq!(
+            worktree_for_branch(&worktrees, "feat/20261124_246982_trade_data_to_dmp"),
+            Some(PathBuf::from("/wt/trade-data"))
+        );
+    }
+
+    #[test]
+    fn the_local_branch_name_wins_over_a_tracking_branch() {
+        let worktrees = [
+            checkout("/wt/tracker", "other-name", Some("feat/x")),
+            checkout("/wt/exact", "feat/x", None),
+        ];
+        assert_eq!(
+            worktree_for_branch(&worktrees, "feat/x"),
+            Some(PathBuf::from("/wt/exact"))
+        );
+    }
+
+    #[test]
+    fn a_branch_without_upstream_links_only_by_name() {
+        let worktrees = [checkout("/wt/local", "local-only", None)];
+        assert_eq!(worktree_for_branch(&worktrees, "feat/x"), None);
+        assert_eq!(
+            worktree_for_branch(&worktrees, "local-only"),
+            Some(PathBuf::from("/wt/local"))
+        );
     }
 }
