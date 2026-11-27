@@ -4,7 +4,7 @@ use std::process::Command;
 
 use agtk::worktrees::{
     DeleteBranch, ReapClass, ReapRequest, WorktreeManager, WorktreeState, is_valid_branch_name,
-    parse_worktree_porcelain,
+    parse_branch_upstreams, parse_worktree_porcelain,
 };
 
 #[test]
@@ -72,6 +72,86 @@ fn linked_worktrees_report_each_checkout_branch() {
             (extra, Some("linked-work".to_owned())),
         ]
     );
+}
+
+#[test]
+fn branch_upstreams_strip_any_remote_and_skip_local_or_missing_upstreams() {
+    let upstreams = parse_branch_upstreams(
+        "refs/heads/main\0origin\0refs/heads/main\n\
+         refs/heads/trade-data\0origin\0refs/heads/feat/trade_data\n\
+         refs/heads/fork-work\0fork\0refs/heads/feat/fork\n\
+         refs/heads/local-only\0\0\n\
+         refs/heads/on-main\0.\0refs/heads/main\n",
+    );
+    assert_eq!(upstreams.get("main").map(String::as_str), Some("main"));
+    assert_eq!(
+        upstreams.get("trade-data").map(String::as_str),
+        Some("feat/trade_data")
+    );
+    assert_eq!(
+        upstreams.get("fork-work").map(String::as_str),
+        Some("feat/fork")
+    );
+    assert_eq!(upstreams.get("local-only"), None);
+    assert_eq!(upstreams.get("on-main"), None);
+}
+
+#[test]
+fn linked_worktrees_report_the_remote_branch_each_checkout_tracks() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let remote = fixture.root().parent().unwrap().join("remote.git");
+    git(
+        fixture.root(),
+        &["init", "--bare", "-b", "main", remote.to_str().unwrap()],
+    );
+    git(
+        fixture.root(),
+        &["remote", "add", "upstream", remote.to_str().unwrap()],
+    );
+    git(
+        fixture.root(),
+        &["push", "upstream", "main:feat/trade_data"],
+    );
+    let tracking = fixture.root().parent().unwrap().join("demo-tracking");
+    git(
+        fixture.root(),
+        &[
+            "worktree",
+            "add",
+            "--track",
+            "-b",
+            "trade-data",
+            tracking.to_str().unwrap(),
+            "upstream/feat/trade_data",
+        ],
+    );
+    let untracked = fixture.root().parent().unwrap().join("demo-untracked");
+    git(
+        fixture.root(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "local-only",
+            untracked.to_str().unwrap(),
+            "main",
+        ],
+    );
+
+    let worktrees = manager.linked_worktrees(fixture.root()).unwrap();
+
+    let upstream_of = |path: &Path| {
+        worktrees
+            .iter()
+            .find(|worktree| worktree.path == path)
+            .unwrap()
+            .upstream
+            .clone()
+    };
+    assert_eq!(upstream_of(&tracking), Some("feat/trade_data".to_owned()));
+    assert_eq!(upstream_of(&untracked), None);
+    assert_eq!(upstream_of(fixture.root()), None);
 }
 
 #[test]

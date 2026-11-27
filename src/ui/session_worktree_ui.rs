@@ -268,6 +268,7 @@ mod tests {
             path: PathBuf::from(path),
             head: None,
             branch: branch.map(str::to_owned),
+            upstream: None,
             detached: branch.is_none(),
             locked: false,
             prunable: false,
