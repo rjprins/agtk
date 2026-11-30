@@ -1,0 +1,131 @@
+//! Focus mode: the session list shows only a chosen set of sessions until the
+//! user exits it. Everything else keeps running, out of sight.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PREFERENCE_KEY: &str = "focusMode";
+
+/// The focus set and whether focus mode is on. The set outlives the mode, so
+/// the next focus block can start from it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusMode {
+    pub active: bool,
+    pub session_ids: BTreeSet<String>,
+}
+
+impl FocusMode {
+    /// A broken saved value starts with focus mode off rather than failing the load.
+    pub fn from_value_lossy(value: Value) -> Self {
+        serde_json::from_value(value).unwrap_or_default()
+    }
+
+    /// Whether focus mode keeps this session out of the list.
+    pub fn hides(&self, id: &str) -> bool {
+        self.active && !self.session_ids.contains(id)
+    }
+
+    /// Turns focus mode on with exactly these sessions.
+    pub fn enter(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.session_ids = ids.into_iter().collect();
+        self.active = true;
+    }
+
+    /// Turns focus mode off and keeps the set for next time.
+    pub fn exit(&mut self) -> bool {
+        std::mem::replace(&mut self.active, false)
+    }
+
+    /// A session that starts while focus mode is on shows: it joins the set.
+    /// True when the set changed.
+    pub fn join(&mut self, id: &str) -> bool {
+        self.active && self.session_ids.insert(id.to_owned())
+    }
+
+    /// A closed session leaves the set. True when the set changed.
+    pub fn forget(&mut self, id: &str) -> bool {
+        self.session_ids.remove(id)
+    }
+
+    /// Drops sessions that no longer exist, such as those closed while agtk
+    /// was not running. True when the set changed.
+    pub fn retain_live(&mut self, is_live: impl Fn(&str) -> bool) -> bool {
+        let before = self.session_ids.len();
+        self.session_ids.retain(|id| is_live(id));
+        self.session_ids.len() != before
+    }
+
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn focus(ids: &[&str]) -> FocusMode {
+        let mut mode = FocusMode::default();
+        mode.enter(ids.iter().map(|id| (*id).to_owned()));
+        mode
+    }
+
+    #[test]
+    fn only_sessions_outside_the_set_are_hidden_and_only_while_it_is_on() {
+        let mut mode = focus(&["a"]);
+        assert!(!mode.hides("a"));
+        assert!(mode.hides("b"));
+        assert!(mode.exit());
+        assert!(!mode.hides("b"));
+        assert!(!mode.exit(), "exiting twice changes nothing");
+    }
+
+    #[test]
+    fn exiting_keeps_the_set_for_the_next_focus_block() {
+        let mut mode = focus(&["a", "b"]);
+        mode.exit();
+        assert_eq!(mode.session_ids.len(), 2);
+        mode.enter(["c".to_owned()]);
+        assert!(mode.hides("a"), "entering again replaces the set");
+    }
+
+    #[test]
+    fn new_sessions_join_only_while_focus_mode_is_on() {
+        let mut mode = FocusMode::default();
+        assert!(!mode.join("new"));
+        assert!(mode.session_ids.is_empty());
+        let mut mode = focus(&["a"]);
+        assert!(mode.join("new"));
+        assert!(!mode.join("new"));
+        assert!(!mode.hides("new"));
+    }
+
+    #[test]
+    fn closed_sessions_leave_the_set_and_focus_mode_stays_on() {
+        let mut mode = focus(&["a", "b"]);
+        assert!(mode.forget("a"));
+        assert!(!mode.forget("a"));
+        assert!(mode.retain_live(|id| id != "b"));
+        assert!(mode.session_ids.is_empty());
+        assert!(mode.active);
+        assert!(mode.hides("c"));
+    }
+
+    #[test]
+    fn the_saved_value_round_trips_and_a_broken_one_turns_focus_mode_off() {
+        let mode = focus(&["a"]);
+        assert_eq!(
+            mode.to_value(),
+            json!({"active": true, "sessionIds": ["a"]})
+        );
+        assert_eq!(FocusMode::from_value_lossy(mode.to_value()), mode);
+        assert_eq!(
+            FocusMode::from_value_lossy(json!({"active": "yes"})),
+            FocusMode::default()
+        );
+    }
+}

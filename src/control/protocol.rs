@@ -25,6 +25,8 @@ const MAX_TEXT_LINES: u32 = 20_000;
 const MAX_VISITS: u32 = 1_000;
 /// A nudge is one glance, not a message to read.
 const MAX_NUDGE_CHARS: usize = 300;
+/// More sessions than anyone works on at once, and fewer than a request allows.
+const MAX_FOCUS_SESSIONS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlRequest {
@@ -70,6 +72,9 @@ pub enum ControlCommand {
     /// Shows one session in the right sidebar's panel, next to the selected one.
     SessionPin(SessionIdParams),
     SessionUnpin,
+    /// Shows only these sessions in the session list until `FocusExit`.
+    FocusEnter(FocusEnterParams),
+    FocusExit,
     /// The log of which session was selected when.
     SessionVisits(SessionVisitsParams),
     SessionSendInput(SendInputParams),
@@ -129,6 +134,12 @@ pub struct SendInputParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NudgePostParams {
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FocusEnterParams {
+    pub session_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +371,8 @@ pub enum UiSurface {
     ClaudeModels,
     /// The close prompt for the selected session, when its worktree could go with it.
     CloseSession,
+    /// The dialog that picks the sessions focus mode shows.
+    Focus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -663,6 +676,23 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             decode_empty_params(wire.params)?;
             ControlCommand::SessionUnpin
         }
+        "focus.enter" => {
+            let params: FocusEnterParams = decode_params(wire.params)?;
+            if params.session_ids.is_empty() {
+                return Err(invalid_params("sessionIds needs at least one session"));
+            }
+            if params.session_ids.len() > MAX_FOCUS_SESSIONS {
+                return Err(invalid_params("sessionIds lists more than 200 sessions"));
+            }
+            for id in &params.session_ids {
+                validate_session_id(id)?;
+            }
+            ControlCommand::FocusEnter(params)
+        }
+        "focus.exit" => {
+            decode_empty_params(wire.params)?;
+            ControlCommand::FocusExit
+        }
         "session.send_input" => {
             let params: SendInputParams = decode_params(wire.params)?;
             validate_session_id(&params.session_id)?;
@@ -842,6 +872,8 @@ impl ControlCommand {
             Self::SessionSelect(_) => "session.select",
             Self::SessionPin(_) => "session.pin",
             Self::SessionUnpin => "session.unpin",
+            Self::FocusEnter(_) => "focus.enter",
+            Self::FocusExit => "focus.exit",
             Self::SessionVisits(_) => "session.visits",
             Self::SessionSendInput(_) => "session.send_input",
             Self::SessionGetText(_) => "session.get_text",
@@ -898,6 +930,8 @@ impl ControlCommand {
             Self::SessionSelect(params) => Ok(("session.select", serde_json::to_value(params)?)),
             Self::SessionPin(params) => Ok(("session.pin", serde_json::to_value(params)?)),
             Self::SessionUnpin => Ok(("session.unpin", empty_params())),
+            Self::FocusEnter(params) => Ok(("focus.enter", serde_json::to_value(params)?)),
+            Self::FocusExit => Ok(("focus.exit", empty_params())),
             Self::SessionVisits(params) => Ok(("session.visits", serde_json::to_value(params)?)),
             Self::SessionSendInput(params) => {
                 Ok(("session.send_input", serde_json::to_value(params)?))

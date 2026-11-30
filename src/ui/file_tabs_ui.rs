@@ -149,6 +149,13 @@ impl Workspace {
             let _ = pending.respond(session_not_found(request_id, &params.session_id));
             return;
         };
+        if self.focus_hides(&params.session_id) {
+            let _ = pending.respond(super::focus_ui::hidden_session_refusal(
+                request_id,
+                &params.session_id,
+            ));
+            return;
+        }
         let requested = PathBuf::from(&params.path);
         let path = if requested.is_absolute() {
             requested

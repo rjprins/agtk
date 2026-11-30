@@ -4,9 +4,9 @@ use std::fs;
 
 use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams, BriefSession};
 use agtk::control::{
-    ClaudePresetApplyParams, ControlCommand, CreateSessionParams, NudgePostParams, PrListParams,
-    SendInputParams, SessionIdParams, SessionKind, SessionVisitsParams, SetSessionWorktreeParams,
-    WorktreeCreateParams,
+    ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
+    NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
+    SessionVisitsParams, SetSessionWorktreeParams, WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -68,6 +68,8 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "select_session",
             "pin_session",
             "unpin_session",
+            "enter_focus_mode",
+            "exit_focus_mode",
             "list_session_visits",
             "post_nudge",
             "clear_nudge",
@@ -277,6 +279,37 @@ fn pinning_and_unpinning_map_to_the_typed_local_control_protocol() {
                 session_id: "claude-1".to_owned(),
             }),
             ControlCommand::SessionUnpin,
+        ]
+    );
+}
+
+#[test]
+fn entering_and_exiting_focus_mode_map_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, name, arguments) in [
+        (
+            8,
+            "enter_focus_mode",
+            json!({"sessionIds":["claude-1","shell-2"]}),
+        ),
+        (9, "exit_focus_mode", json!({})),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            ControlCommand::FocusEnter(FocusEnterParams {
+                session_ids: vec!["claude-1".to_owned(), "shell-2".to_owned()],
+            }),
+            ControlCommand::FocusExit,
         ]
     );
 }

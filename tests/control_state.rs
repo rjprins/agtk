@@ -1,7 +1,8 @@
 use agtk::appearance::ThemeKey;
 use agtk::control::{
-    AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, SessionKind,
-    SessionState, SessionSummary, ShortcutSummary, TextSnapshot, UiInspection, UiNode, WindowState,
+    AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, FocusSummary,
+    SessionKind, SessionState, SessionSummary, ShortcutSummary, TextSnapshot, UiInspection, UiNode,
+    WindowState,
 };
 use agtk::shortcuts::ShortcutAction;
 
@@ -13,6 +14,10 @@ fn application_state_has_a_stable_machine_readable_shape() {
         selected_session_id: Some("shell-1".to_owned()),
         pinned_session_id: None,
         nudge: None,
+        focus_mode: FocusSummary {
+            active: true,
+            session_ids: vec!["shell-1".to_owned()],
+        },
         appearance: AppearanceSummary {
             theme: ThemeKey::Neutral,
             effective_theme: ThemeKey::Neutral,
@@ -74,6 +79,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
             "selectedSessionId": "shell-1",
             "pinnedSessionId": null,
             "nudge": null,
+            "focusMode": {"active": true, "sessionIds": ["shell-1"]},
             "appearance": {
                 "theme": "neutral",
                 "effectiveTheme": "neutral",

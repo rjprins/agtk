@@ -110,6 +110,7 @@ Optional tools:
 - Closing the last session in a worktree offers to remove the worktree too. Uncommitted changes are saved to the attic first, and the branch can go with it after an attic tag.
 
 - Pin one session to the right sidebar to keep it in view next to the session you work in. See [Pinned session](#pinned-session).
+- Show only the sessions you work on now, and hide the rest until you are done. See [Focus mode](#focus-mode).
 
 Sessions do not survive a reboot, and terminal scrollback is not saved. After a reboot, agtk lists the sessions that were open and offers to start them again: agents resume their conversation, shells open in the same directory. Later, press Enter in the terminal of an exited agent to resume it.
 
@@ -129,6 +130,21 @@ Pin one session, such as your assistant, to the right sidebar. It then stays in 
 - A script or the pinned agent itself can show a short message above the panel: `agtkctl nudge "The review waits for you"`, or the MCP tool `post_nudge`. The message can be 300 characters long and opens the right sidebar. A new one replaces the one before. It stays until you click its close button, or until `agtkctl nudge --clear` or `clear_nudge` removes it. `agtkctl state` and `list_sessions` give the message that still shows as `nudge`.
 - agtk remembers the pinned session when it restarts. It stays pinned after Restart Agent and after a resume following a reboot.
 - In a narrow window the right sidebar lies over the main area. Going to a session in the main area then closes the sidebar. Going to the pinned session opens it again.
+
+### Focus mode
+
+Focus mode shows only the sessions you choose in the session list. The other sessions keep running, out of sight, until you exit focus mode.
+
+- Choose Focus Mode in the main menu. Check the sessions you want, then click Start Focus. If no set was chosen before, the selected session is checked.
+- A bar over the session list says that focus mode is on and how many sessions it hides. Click Exit in the bar, or choose Exit Focus Mode in the main menu, to see every session again.
+- Only an exit brings the hidden sessions back. Next and previous session, Next ready session and Last session skip them. The main area's tabs leave them out, and so do projects that have no session in focus.
+- To change the set while focus mode is on, open Focus Mode in the main menu again and click Update Focus.
+- A session that starts while focus mode is on joins the set and shows. This is also true for sessions an agent or script starts.
+- A closed session leaves the set. Restart Agent and a resume after a reboot keep the new session on the same side: in focus or hidden.
+- The [pinned session](#pinned-session) always shows, also when it is not in the set.
+- agtk remembers focus mode and the set when it restarts. When you exit, agtk keeps the set for the next time.
+- Run `agtkctl focus enter SESSION_ID...` and `agtkctl focus exit`. An agent can use the MCP tools `enter_focus_mode` and `exit_focus_mode`, for example at the start and end of a focus block. `agtkctl state` and `list_sessions` give `focusMode`, with `active` and `sessionIds`.
+- While focus mode is on, `select_session`, `open_diff` and `open_file` refuse a hidden session.
 
 ### Terminal
 
@@ -244,6 +260,8 @@ agtkctl session pin SESSION_ID
 agtkctl session unpin
 agtkctl session visits
 agtkctl nudge "The review waits for you"
+agtkctl focus enter SESSION_ID SESSION_ID
+agtkctl focus exit
 agtkctl ui inspect
 agtkctl ui capture
 agtkctl ui show changes
@@ -303,9 +321,9 @@ An agent can open a shell with `spawn_shell` and give it an `initialCommand`, su
 
 Sessions that agtk starts run outside any sandbox the agent has. An agent with the `agtk` tools can therefore run commands beyond its own sandbox, through `spawn_shell`, `send_input`, or `launch_agent`. Give the tools only to agents you would let run commands. PR reviews start Claude and Codex without the `agtk` tools, because they read code from someone else.
 
-The tools cover sessions, the pinned session and its nudge, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
+The tools cover sessions, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
 
-`list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId` and `pinnedSessionId`, the session in the side panel, or null. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. Together with the [state hook](#state-hook), a supervising agent hears about a finished turn right away and reads what it said.
+`list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId`, `pinnedSessionId`, the session in the side panel, or null, and `focusMode`. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. Together with the [state hook](#state-hook), a supervising agent hears about a finished turn right away and reads what it said.
 
 ### Daily brief
 

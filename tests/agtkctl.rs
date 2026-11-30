@@ -8,11 +8,11 @@ use agtk::claude_presets::{ClaudeEffort, ClaudeModelPreset};
 use agtk::control::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ClaudePresetApplyParams, ClaudePresetsSetParams, CloseSessionParams, ControlCommand,
-    ControlResponse, ControlServer, CreateSessionParams, GetTextParams, NudgePostParams,
-    PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams, RenameSessionParams,
-    SendInputParams, SessionIdParams, SessionKind, SessionSetStateParams, SessionVisitsParams,
-    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, UiShowParams, UiSurface,
-    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
+    NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
+    RenameSessionParams, SendInputParams, SessionIdParams, SessionKind, SessionSetStateParams,
+    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
+    UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -325,6 +325,13 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
         }),
     );
     assert_fixture_command(&["nudge", "--clear"], ControlCommand::NudgeClear);
+    assert_fixture_command(
+        &["focus", "enter", "claude-7", "shell-42"],
+        ControlCommand::FocusEnter(FocusEnterParams {
+            session_ids: vec!["claude-7".to_owned(), "shell-42".to_owned()],
+        }),
+    );
+    assert_fixture_command(&["focus", "exit"], ControlCommand::FocusExit);
     assert_fixture_command(
         &["session", "visits"],
         ControlCommand::SessionVisits(SessionVisitsParams {

@@ -1246,6 +1246,7 @@ impl Workspace {
             position: self.make_room_below(&parent.id),
             select: pending.is_none(),
             pin: false,
+            hidden: false,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
     }
@@ -1407,6 +1408,7 @@ impl Workspace {
             position: Some(record.position),
             select: self.selected_session_id().as_deref() == Some(id),
             pin: self.is_pinned(id),
+            hidden: self.focus_hides(id),
         };
         self.stop_session_then(id, pending, move |workspace, pending| {
             workspace.launch_session(params, conversation_id, Some(placement), pending);
