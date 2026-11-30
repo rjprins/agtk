@@ -256,6 +256,11 @@ impl<B: ControlBackend> McpServer<B> {
                 require_empty(arguments)?;
                 ControlCommand::SessionUnpin
             }
+            "enter_focus_mode" => ControlCommand::FocusEnter(parse_args(arguments)?),
+            "exit_focus_mode" => {
+                require_empty(arguments)?;
+                ControlCommand::FocusExit
+            }
             "list_session_visits" => ControlCommand::SessionVisits(parse_args(arguments)?),
             "post_nudge" => ControlCommand::NudgePost(parse_args(arguments)?),
             "clear_nudge" => {
@@ -314,6 +319,7 @@ impl<B: ControlBackend> McpServer<B> {
                 "selectedSessionId":value.get("selectedSessionId").cloned().unwrap_or(Value::Null),
                 "pinnedSessionId":value.get("pinnedSessionId").cloned().unwrap_or(Value::Null),
                 "nudge":value.get("nudge").cloned().unwrap_or(Value::Null),
+                "focusMode":value.get("focusMode").cloned().unwrap_or(Value::Null),
                 "attention":value.get("attention").cloned().unwrap_or_else(|| json!({"count":0}))
             }),
             _ => value,
@@ -708,7 +714,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "list_sessions",
             "List sessions",
-            "List live native terminal sessions, the selected and pinned session IDs, and attention state. Claude and Codex sessions include lastAgentMessage, the agent's last message from its log truncated to 500 characters, and lastAgentMessageAt in Unix milliseconds; both are null until the agent answers.",
+            "List live native terminal sessions, the selected and pinned session IDs, focus mode, and attention state. focusMode gives active and sessionIds, the focus set; while active is true the session list shows only those sessions and the pinned session. Claude and Codex sessions include lastAgentMessage, the agent's last message from its log truncated to 500 characters, and lastAgentMessageAt in Unix milliseconds; both are null until the agent answers.",
             empty_schema(),
         ),
         tool(
@@ -767,6 +773,24 @@ fn tool_definitions() -> Vec<Value> {
             "unpin_session",
             "Unpin the side panel session",
             "Move the pinned session back to the main area and close the side panel. Does nothing when no session is pinned.",
+            empty_schema(),
+        ),
+        tool(
+            "enter_focus_mode",
+            "Enter focus mode",
+            "Show only these sessions in agtk's session list, for a focus block. Every other session keeps running but is hidden: it leaves the list, the main area's tabs and session navigation, and select_session, open_diff and open_file refuse it. The pinned session always shows. Sessions started while focus mode is on, by the user or over MCP, join the set; a closed session leaves it. Calling this again replaces the set. Focus mode stays on, also across a restart of agtk, until exit_focus_mode or the user exits it. Every ID must be a live session from list_sessions. Returns focusMode.",
+            schema(
+                &[(
+                    "sessionIds",
+                    json!({"type":"array","items":{"type":"string"},"minItems":1,"maxItems":200}),
+                )],
+                &["sessionIds"],
+            ),
+        ),
+        tool(
+            "exit_focus_mode",
+            "Exit focus mode",
+            "Show every session in agtk's session list again. agtk keeps the focus set, which list_sessions still reports. Does nothing when focus mode is off. Returns focusMode.",
             empty_schema(),
         ),
         tool(

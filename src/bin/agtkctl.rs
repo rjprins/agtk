@@ -9,13 +9,14 @@ use agtk::claude_presets::ClaudeModelPreset;
 use agtk::control::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ClaudePresetApplyParams, ClaudePresetsSetParams, ClientError, CloseSessionParams,
-    ControlClient, ControlCommand, ControlRequest, CreateSessionParams, ErrorCode, GetTextParams,
-    NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams, PrLaunchReviewParams, PrListParams,
-    PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams, RenameSessionParams,
-    ResponseBody, SendInputParams, SessionIdParams, SessionKind, SessionSetStateParams,
-    SessionState, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
-    StateHookSetParams, UiDiffScope, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface,
-    WaitCondition, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    ControlClient, ControlCommand, ControlRequest, CreateSessionParams, ErrorCode,
+    FocusEnterParams, GetTextParams, NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams,
+    PrLaunchReviewParams, PrListParams, PrSetAutoReviewParams, ProjectRemoveParams,
+    ProjectSetParams, RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams,
+    SessionKind, SessionSetStateParams, SessionState, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, UiDiffScope, UiOpenDiffParams,
+    UiOpenFileParams, UiShowParams, UiSurface, WaitCondition, WorktreeCreateParams,
+    WorktreeListParams, WorktreeReapParams,
 };
 use agtk::history::submitted_prompt;
 use agtk::instance::{InstanceName, InstancePaths};
@@ -108,6 +109,14 @@ fn run() -> Result<(), Failure> {
                 serde_json::from_str(value)
                     .map_err(|error| Failure::Usage(format!("invalid brief JSON: {error}")))?,
             )
+        }
+        [group, action] if group == "focus" && action == "exit" => ControlCommand::FocusExit,
+        [group, action, session_ids @ ..]
+            if group == "focus" && action == "enter" && !session_ids.is_empty() =>
+        {
+            ControlCommand::FocusEnter(FocusEnterParams {
+                session_ids: session_ids.to_vec(),
+            })
         }
         [group, flag] if group == "nudge" && flag == "--clear" => ControlCommand::NudgeClear,
         [group, text] if group == "nudge" && !text.starts_with("--") => {
@@ -419,6 +428,7 @@ fn parse_ui_surface(value: &str) -> Result<UiSurface, Failure> {
         "review-settings" => Ok(UiSurface::ReviewSettings),
         "claude-models" => Ok(UiSurface::ClaudeModels),
         "close-session" => Ok(UiSurface::CloseSession),
+        "focus" => Ok(UiSurface::Focus),
         _ => Err(Failure::Usage(format!("unknown UI surface: {value}"))),
     }
 }
@@ -1196,7 +1206,7 @@ fn usage_failure() -> Failure {
 }
 
 fn usage() -> &'static str {
-    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session state ID STATE [--hook-input]|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
+    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session state ID STATE [--hook-input]|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
 }
 
 fn client_exit_code(error: &ClientError) -> u8 {

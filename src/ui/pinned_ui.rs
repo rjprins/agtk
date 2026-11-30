@@ -315,6 +315,10 @@ impl Workspace {
         if reveal {
             self.reveal_pinned_panel();
         }
+        // A pinned session always shows, even one that focus mode hid.
+        if self.focus_is_active() {
+            self.rebuild_sidebar();
+        }
         true
     }
 
@@ -335,7 +339,10 @@ impl Workspace {
             self.mark_pinned_row(&id, false);
             self.apply_session_font(&id);
             self.attach_workspace_session(&id);
-            if select || self.selected_session_id().is_none() {
+            if self.focus_is_active() {
+                self.rebuild_sidebar();
+            }
+            if (select || self.selected_session_id().is_none()) && !self.focus_hides(&id) {
                 self.list.select_row(Some(&row));
             }
         }
@@ -355,6 +362,9 @@ impl Workspace {
     pub(super) fn show_session(&self, id: &str) -> bool {
         if self.is_pinned(id) {
             self.focus_pinned_session();
+            return true;
+        }
+        if self.sessions.borrow().contains_key(id) && self.refuse_hidden_session(id) {
             return true;
         }
         let row = self

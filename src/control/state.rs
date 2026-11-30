@@ -15,6 +15,7 @@ pub struct AppState {
     pub pinned_session_id: Option<String>,
     /// The message shown above the pinned session's panel, until it is dismissed.
     pub nudge: Option<String>,
+    pub focus_mode: FocusSummary,
     pub appearance: AppearanceSummary,
     pub shortcuts: Vec<ShortcutSummary>,
     pub window: WindowState,
@@ -22,6 +23,15 @@ pub struct AppState {
     pub worktree_groups: Vec<WorktreeGroupSummary>,
     pub sessions: Vec<SessionSummary>,
     pub attention: AttentionSummary,
+}
+
+/// Whether focus mode is on, and the sessions it shows. The set stays when
+/// focus mode is off, as the start of the next focus block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusSummary {
+    pub active: bool,
+    pub session_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

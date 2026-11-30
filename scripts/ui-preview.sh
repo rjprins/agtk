@@ -4,7 +4,7 @@
 #
 # Usage: scripts/ui-preview.sh [--dark] [--keep] [--font-size N] [SURFACE...]
 #   SURFACE: main status changes files brief launch appearance shortcuts history search worktrees agents
-#            pull-requests review-settings claude-models close-session (default: all)
+#            pull-requests review-settings claude-models close-session focus (default: all)
 #   --keep   leave the instance running and print how to drive it
 set -euo pipefail
 
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift
 done
-((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts history search worktrees agents pull-requests review-settings claude-models close-session)
+((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts history search worktrees agents pull-requests review-settings claude-models close-session focus)
 
 command -v mutter >/dev/null || { echo "ui-preview needs mutter" >&2; exit 1; }
 "$repo/scripts/build-viewer.sh"
@@ -239,6 +239,12 @@ for surface in "${surfaces[@]}"; do
       {"id":"todoist:7","section":"Tasks","text":"Renew passport"}]}' >/dev/null
     ctl brief >/dev/null
   fi
+  if [[ $surface == focus ]]; then
+    # The banner over the session list, then the dialog over it.
+    ctl focus enter "$main_id" "$(id_of 'cursor pagination')" >/dev/null
+    sleep 1
+    capture focus-mode
+  fi
   # Prompt history only lives as long as one UI process.
   ctl session input "$main_id" --text "Make the orders endpoint use cursor pagination" >/dev/null
   shown=$(ctl ui show "$surface" | grep -o '"shown":[a-z]*' | cut -d: -f2)
@@ -271,6 +277,8 @@ for surface in "${surfaces[@]}"; do
   fi
   sleep 1.5
   capture "$surface"
+  # Focus mode outlives a UI restart, so leave it before the next surface.
+  [[ $surface == focus ]] && ctl focus exit >/dev/null
 done
 pids+=("$ui_pid")
 

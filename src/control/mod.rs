@@ -8,20 +8,20 @@ pub use client::{ClientError, ControlClient};
 pub use protocol::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ClaudePresetApplyParams, ClaudePresetsSetParams, CloseSessionParams, ControlCommand,
-    ControlError, ControlRequest, ControlResponse, CreateSessionParams, ErrorCode, GetTextParams,
-    NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams, PrLaunchReviewParams, PrListParams,
-    PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams, RenameSessionParams,
-    ResponseBody, SendInputParams, SessionIdParams, SessionSetStateParams, SessionVisitsParams,
-    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, UiDiffScope, UiOpenDiffParams,
-    UiOpenFileParams, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
-    WorktreeReapParams, control_timeout, decode_request, decode_response, encode_request,
-    encode_response,
+    ControlError, ControlRequest, ControlResponse, CreateSessionParams, ErrorCode,
+    FocusEnterParams, GetTextParams, NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams,
+    PrLaunchReviewParams, PrListParams, PrSetAutoReviewParams, ProjectRemoveParams,
+    ProjectSetParams, RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams,
+    SessionSetStateParams, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
+    StateHookSetParams, UiDiffScope, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout, decode_request,
+    decode_response, encode_request, encode_response,
 };
 pub use server::{ControlServer, PendingRequest};
 pub use state::{
-    AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, ProjectSummary,
-    SessionSummary, ShortcutSummary, TextSnapshot, UiInspection, UiNode, WindowState,
-    WorktreeGroupSummary,
+    AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, FocusSummary,
+    ProjectSummary, SessionSummary, ShortcutSummary, TextSnapshot, UiInspection, UiNode,
+    WindowState, WorktreeGroupSummary,
 };
 pub use wait::WaitCondition;
 

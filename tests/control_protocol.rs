@@ -211,6 +211,12 @@ fn every_core_method_decodes_to_a_typed_command() {
         ),
         ("nudge.clear", "{}", "NudgeClear"),
         (
+            "focus.enter",
+            r#"{"sessionIds":["claude-1","shell-2"]}"#,
+            "FocusEnter",
+        ),
+        ("focus.exit", "{}", "FocusExit"),
+        (
             "session.visits",
             r#"{"sinceMs":1795712000000,"limit":50}"#,
             "SessionVisits",
@@ -763,6 +769,33 @@ fn session_visits_default_to_the_latest_200_and_bound_the_limit() {
     ] {
         assert_eq!(
             decode(invalid).unwrap_err().code,
+            ErrorCode::InvalidParams,
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn focus_mode_needs_one_to_two_hundred_valid_session_ids() {
+    let decode = |params: serde_json::Value| {
+        decode_request(
+            json!({"version":1,"id":"focus","method":"focus.enter","params":params})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let many = (0..200).map(|n| format!("shell-{n}")).collect::<Vec<_>>();
+    assert!(decode(json!({ "sessionIds": many })).is_ok());
+    let too_many = (0..201).map(|n| format!("shell-{n}")).collect::<Vec<_>>();
+    for invalid in [
+        json!({}),
+        json!({"sessionIds":[]}),
+        json!({"sessionIds":[""]}),
+        json!({ "sessionIds": too_many }),
+        json!({"sessionIds":["shell-1"],"active":true}),
+    ] {
+        assert_eq!(
+            decode(invalid.clone()).unwrap_err().code,
             ErrorCode::InvalidParams,
             "{invalid}"
         );

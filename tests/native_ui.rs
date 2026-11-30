@@ -4671,6 +4671,156 @@ fn a_pinned_session_stays_in_the_side_panel_while_the_main_area_changes() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn focus_mode_shows_only_the_focus_set_until_it_is_exited() {
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+    let mut app = App::new();
+    let agent = |app: &App, name: &str| {
+        app.request(
+            "session.create",
+            json!({
+                "kind":"codex","command":"/bin/sh","args":["-c","exec sleep 60"],
+                "cwd":app.directory.path(),"name":name
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let shown = |app: &App, id: &str| {
+        let inspection = app.request("ui.inspect", json!({}));
+        find(&inspection["root"], &format!("session-{id}")).unwrap()["isVisible"]
+            .as_bool()
+            .unwrap()
+    };
+    let banner = |app: &App| {
+        let inspection = app.request("ui.inspect", json!({}));
+        find(&inspection["root"], "focus-banner").unwrap().clone()
+    };
+    let focus = |app: &App| app.request("app.get_state", json!({}))["focusMode"].clone();
+    let refused = |body: ResponseBody| match body {
+        ResponseBody::Failure(error) => error.code,
+        body => panic!("expected a refusal: {body:?}"),
+    };
+
+    let first = agent(&app, "first");
+    let second = agent(&app, "second");
+    let third = agent(&app, "third");
+    assert_eq!(focus(&app), json!({"active":false,"sessionIds":[]}));
+    assert_eq!(banner(&app)["isVisible"], false);
+    app.request("session.select", json!({"sessionId":second}));
+
+    // Entering hides the rest and moves the selection off a hidden session.
+    let entered = app.request(
+        "focus.enter",
+        json!({"sessionIds":[first.clone(), third.clone()]}),
+    );
+    assert_eq!(entered["focusMode"]["active"], true);
+    assert!(shown(&app, &first) && shown(&app, &third));
+    assert!(!shown(&app, &second));
+    assert_eq!(banner(&app)["isVisible"], true);
+    assert_eq!(
+        banner(&app)["label"],
+        "Focus mode: 2 sessions shown, 1 hidden"
+    );
+    assert_eq!(
+        app.request("app.get_state", json!({}))["selectedSessionId"],
+        first
+    );
+
+    // Nothing but an exit brings a hidden session back.
+    assert_eq!(
+        refused(app.request_body("session.select", json!({"sessionId":second}))),
+        ErrorCode::OperationRefused
+    );
+    for expected in [&third, &first] {
+        app.activate_action("next-session");
+        assert_eq!(
+            app.request("app.get_state", json!({}))["selectedSessionId"],
+            expected.as_str()
+        );
+    }
+    assert_eq!(
+        refused(app.request_body("focus.enter", json!({"sessionIds":["codex-gone"]}))),
+        ErrorCode::SessionNotFound
+    );
+    assert_eq!(focus(&app)["sessionIds"].as_array().unwrap().len(), 2);
+
+    // A session started over the control socket joins the set and shows.
+    let fourth = agent(&app, "fourth");
+    assert!(shown(&app, &fourth));
+    assert_eq!(
+        banner(&app)["label"],
+        "Focus mode: 3 sessions shown, 1 hidden"
+    );
+
+    // A pinned session always shows, and goes back into hiding once unpinned.
+    app.request("session.pin", json!({"sessionId":second}));
+    assert!(shown(&app, &second));
+    app.request("session.unpin", json!({}));
+    assert!(!shown(&app, &second));
+
+    // A restarted agent keeps its side: in focus, or hidden.
+    for id in [&first, &second] {
+        app.request(
+            "session.set_state",
+            json!({"sessionId":id,"state":"idle","conversationId":format!("conv-{id}")}),
+        );
+    }
+    let first = app.request("session.restart", json!({"sessionId":first}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = app.request("session.restart", json!({"sessionId":second}))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(shown(&app, &first));
+    assert!(!shown(&app, &second));
+
+    // Focus mode and its set survive a restart of agtk.
+    app.stop();
+    app.start();
+    let state = focus(&app);
+    assert_eq!(state["active"], true);
+    let mut expected = vec![first.clone(), third.clone(), fourth.clone()];
+    expected.sort();
+    assert_eq!(state["sessionIds"], json!(expected));
+    assert!(!shown(&app, &second));
+    assert_ne!(
+        app.request("app.get_state", json!({}))["selectedSessionId"],
+        second
+    );
+
+    // A closed session leaves the set.
+    app.request("session.close", json!({"sessionId":fourth}));
+    assert_eq!(focus(&app)["sessionIds"].as_array().unwrap().len(), 2);
+
+    // Exiting shows every session and keeps the set for next time.
+    let exited = app.request("focus.exit", json!({}));
+    assert_eq!(exited["focusMode"]["active"], false);
+    assert_eq!(
+        exited["focusMode"]["sessionIds"].as_array().unwrap().len(),
+        2
+    );
+    assert!(shown(&app, &second));
+    assert_eq!(banner(&app)["isVisible"], false);
+    let selected = app.request("session.select", json!({"sessionId":second}));
+    assert_eq!(selected["selectedSessionId"], second);
+
+    for id in [&first, &second, &third] {
+        app.request("session.close", json!({"sessionId":id}));
+    }
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn a_pinned_agent_keeps_its_panel_when_it_resumes_after_a_reboot() {
     let mut app = App::new();
     let create = |kind: &str, name: &str| {

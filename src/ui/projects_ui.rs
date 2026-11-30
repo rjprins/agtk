@@ -278,9 +278,30 @@ impl Workspace {
             .map(|project| project.root.clone())
             .collect::<Vec<_>>();
         let mut keys = Vec::new();
+        let focus_active = self.focus_is_active();
         {
             let sessions = self.sessions.borrow();
+            // Focus mode leaves hidden rows out, and with them their is_visible.
+            for session in sessions.values() {
+                if self.focus_hides(&session.record.id) {
+                    session.row.set_visible(false);
+                }
+            }
+            let shows = |session: &&SessionView| !self.focus_hides(&session.record.id);
             for project in projects {
+                let mut project_sessions = sessions
+                    .values()
+                    .filter(|session| {
+                        session.record.project_root.as_ref().is_some_and(|root| {
+                            root.to_string_lossy().as_ref() == project.root.as_str()
+                        })
+                    })
+                    .filter(shows)
+                    .collect::<Vec<_>>();
+                // In focus mode a project shows only for the sessions in focus.
+                if focus_active && project_sessions.is_empty() {
+                    continue;
+                }
                 let settings = ProjectSettings {
                     is_pinned: project.is_pinned,
                     is_collapsed: project.is_collapsed,
@@ -292,14 +313,6 @@ impl Workspace {
                     settings,
                     self.project_pr_attention(&project.root),
                 ));
-                let mut project_sessions = sessions
-                    .values()
-                    .filter(|session| {
-                        session.record.project_root.as_ref().is_some_and(|root| {
-                            root.to_string_lossy().as_ref() == project.root.as_str()
-                        })
-                    })
-                    .collect::<Vec<_>>();
                 project_sessions.sort_by_key(|session| session.record.position);
                 for session in project_sessions {
                     session.row.set_visible(!project.is_collapsed);
@@ -309,6 +322,7 @@ impl Workspace {
             let mut ungrouped = sessions
                 .values()
                 .filter(|session| session.record.project_root.is_none())
+                .filter(shows)
                 .collect::<Vec<_>>();
             if !ungrouped.is_empty() {
                 keys.push(SidebarKey::OTHER.to_owned());
@@ -320,7 +334,7 @@ impl Workspace {
             }
         }
         let mut inactive_keys = Vec::new();
-        if !inactive.is_empty() {
+        if !inactive.is_empty() && !focus_active {
             let is_expanded = self.inactive_projects_expanded.get();
             inactive_keys.push(SidebarKey::inactive_key(inactive.len(), is_expanded));
             if is_expanded {
@@ -334,12 +348,16 @@ impl Workspace {
         self.splice_sidebar(&keys);
         self.splice_inactive_sidebar(&inactive_keys);
 
-        let selected = self.selected_session_id().and_then(|id| {
-            self.sessions
-                .borrow()
-                .get(&id)
-                .map(|session| session.row.clone())
-        });
+        self.refresh_focus_banner();
+        let selected = self
+            .selected_session_id()
+            .filter(|id| !self.focus_hides(id))
+            .and_then(|id| {
+                self.sessions
+                    .borrow()
+                    .get(&id)
+                    .map(|session| session.row.clone())
+            });
         if let Some(row) = selected
             && self.list.selected_row().as_ref() != Some(&row)
         {

@@ -31,6 +31,9 @@ impl Menus {
         surfaces.append(Some("Pull Requests"), Some("win.show-pull-requests"));
         let agents = gio::Menu::new();
         agents.append(Some("Restart Idle Agents"), Some("win.restart-idle-agents"));
+        let focus = gio::Menu::new();
+        focus.append(Some("Focus Mode…"), Some("win.focus-mode"));
+        focus.append(Some("Exit Focus Mode"), Some("win.focus-exit"));
         let settings = gio::Menu::new();
         settings.append(Some("Preferences"), Some("win.preferences"));
         settings.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
@@ -40,6 +43,7 @@ impl Menus {
         );
         let main = gio::Menu::new();
         main.append_section(None, &surfaces);
+        main.append_section(None, &focus);
         main.append_section(None, &agents);
         main.append_section(None, &settings);
         let main_button = gtk::MenuButton::builder()

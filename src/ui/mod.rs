@@ -57,6 +57,7 @@ mod controls;
 mod emacs_ui;
 mod explorer_ui;
 mod file_tabs_ui;
+mod focus_ui;
 mod header_layout;
 mod history_ui;
 mod updates_ui;
@@ -189,6 +190,11 @@ struct Workspace {
     selected_session: Rc<RefCell<Option<String>>>,
     /// The session shown in the right sidebar's panel instead of the main area.
     pinned_session: Rc<RefCell<Option<String>>>,
+    /// The sessions the list shows while focus mode is on.
+    focus: Rc<RefCell<crate::focus::FocusMode>>,
+    /// Over the session list while focus mode is on, with its way out.
+    focus_banner: adw::Banner,
+    focus_dialog: focus_ui::FocusDialog,
     suppress_session_activation: Rc<Cell<bool>>,
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
@@ -328,6 +334,13 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     sidebar_bar.set_title_widget(Some(&sidebar_header));
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_top_bar(&sidebar_bar);
+    let focus_banner = adw::Banner::builder()
+        .button_label("Exit")
+        .use_markup(false)
+        .tooltip_text("Only the sessions in focus show. Exit to see every session again.")
+        .build();
+    focus_banner.add_css_class("focus-banner");
+    sidebar_view.add_top_bar(&focus_banner);
     sidebar_view.set_content(Some(&sidebar));
     let sidebar_panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sidebar_panel.append(&sidebar_view);
@@ -686,6 +699,7 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     let preferences = preferences_ui::PreferencesDialog::build(&window);
     let prs = azure_ui::PrDialog::build(&window);
     let agents = agents_ui::AgentDialog::build(&window);
+    let focus_dialog = focus_ui::FocusDialog::build(&window);
     let workspace = Workspace {
         status_bar,
         application: app.clone(),
@@ -770,6 +784,9 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
         close_prompt: Rc::new(RefCell::new(None)),
         selected_session: Rc::new(RefCell::new(None)),
         pinned_session: Rc::default(),
+        focus: Rc::default(),
+        focus_banner,
+        focus_dialog,
         suppress_session_activation: Rc::new(Cell::new(false)),
         sequence: Rc::new(Cell::new(0)),
         control_server: Rc::new(RefCell::new(None)),
@@ -1051,6 +1068,7 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     workspace.install_menu_actions();
     workspace.install_brief_actions();
     workspace.install_pinned_panel();
+    workspace.install_focus_mode();
     workspace.install_pr_updates();
     workspace.install_shortcut_actions();
     workspace.install_font_scroll();
@@ -1070,6 +1088,7 @@ impl Workspace {
             self.save_session_pr_cache();
         }
         let fallback = self.detach_workspace_session(id);
+        self.focus_forget(id);
         if was_pinned {
             self.forget_pinned_session();
         } else {
@@ -1111,12 +1130,12 @@ impl Workspace {
             .borrow()
             .values()
             // The pinned session's row leads to its panel, not to the main area.
-            .filter(|session| session.row.is_selectable())
+            .filter(|session| session.row.is_selectable() && !self.focus_hides(&session.record.id))
             .min_by_key(|session| session.record.position)
             .map(|session| session.row.clone());
         if let Some(row) = row {
             self.list.select_row(Some(&row));
-        } else if let Some(fallback_id) = fallback {
+        } else if let Some(fallback_id) = fallback.filter(|id| !self.focus_hides(id)) {
             // Release the borrow first: selecting a row re-enters the sessions map.
             let row = self
                 .sessions
@@ -1239,8 +1258,9 @@ impl Workspace {
         );
     }
 
-    fn modals(&self) -> [&modal::Modal; 7] {
+    fn modals(&self) -> [&modal::Modal; 8] {
         [
+            &self.focus_dialog.modal,
             &self.launch.modal,
             &self.worktrees.modal,
             &self.agents.modal,

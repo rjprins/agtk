@@ -117,6 +117,13 @@ impl Workspace {
         }
         if matches!(
             &pending.request.command,
+            ControlCommand::FocusEnter(_) | ControlCommand::FocusExit
+        ) {
+            self.handle_focus_control(pending);
+            return;
+        }
+        if matches!(
+            &pending.request.command,
             ControlCommand::WorktreeList(_)
                 | ControlCommand::WorktreeCreate(_)
                 | ControlCommand::WorktreeReap(_)
@@ -322,6 +329,7 @@ impl Workspace {
                     UiSurface::CloseSession => self
                         .selected_session_id()
                         .is_some_and(|id| self.offer_worktree_removal(&id)),
+                    UiSurface::Focus => self.show_focus_dialog(),
                 };
                 ControlResponse::success(
                     id,
@@ -389,7 +397,9 @@ impl Workspace {
                 ControlResponse::success(id, serde_json::json!({ "nudge": null }))
             }
             ControlCommand::SessionSelect(params) => {
-                if self.is_pinned(&params.session_id) {
+                if self.focus_hides(&params.session_id) {
+                    super::focus_ui::hidden_session_refusal(id, &params.session_id)
+                } else if self.is_pinned(&params.session_id) {
                     // It is in view already; the main area keeps its selection.
                     self.focus_pinned_session();
                     ControlResponse::success(
@@ -450,6 +460,8 @@ impl Workspace {
             ControlCommand::SessionCreate(_)
             | ControlCommand::SessionPin(_)
             | ControlCommand::SessionUnpin
+            | ControlCommand::FocusEnter(_)
+            | ControlCommand::FocusExit
             | ControlCommand::SessionVisits(_)
             | ControlCommand::UiOpenDiff(_)
             | ControlCommand::UiOpenFile(_)

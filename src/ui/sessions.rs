@@ -210,6 +210,10 @@ impl Workspace {
                 let changes_sidebar_open = store
                     .preference("changesSidebarOpen")?
                     .and_then(|value| value.as_bool());
+                let focus_mode = store
+                    .preference(crate::focus::PREFERENCE_KEY)?
+                    .map(crate::focus::FocusMode::from_value_lossy)
+                    .unwrap_or_default();
                 let pinned_session = store
                     .preference(pinned_ui::PINNED_SESSION_PREFERENCE)?
                     .and_then(|value| value.as_str().map(str::to_owned));
@@ -317,6 +321,7 @@ impl Workspace {
                     brief_hidden_expanded,
                     brief_collapsed_sections,
                     changes_sidebar_open,
+                    focus_mode,
                     pinned_session,
                     pinned_share,
                     changes_sidebar_page,
@@ -349,6 +354,7 @@ impl Workspace {
                     brief_hidden_expanded,
                     brief_collapsed_sections,
                     changes_sidebar_open,
+                    focus_mode,
                     pinned_session,
                     pinned_share,
                     changes_sidebar_page,
@@ -418,6 +424,8 @@ impl Workspace {
                         workspace.changes.toggle.set_active(open);
                     }
                     workspace.changes.pinned.set_share(pinned_share);
+                    // Before the sessions attach, so hidden rows never show.
+                    workspace.load_focus_mode(focus_mode);
                     let mut last = None;
                     for (record, connected) in recovered {
                         let (control, attachment) =
@@ -437,18 +445,20 @@ impl Workspace {
                     if let Some(id) = pinned_session {
                         workspace.pin_session(&id, false);
                     }
+                    workspace.settle_focus_mode();
                     let row = {
                         let sessions = workspace.sessions.borrow();
-                        let in_main_area = |id: Option<String>| {
-                            id.and_then(|id| sessions.get(&id))
-                                .filter(|s| s.row.is_selectable())
+                        let shows = |s: &&SessionView| {
+                            s.row.is_selectable() && !workspace.focus_hides(&s.record.id)
                         };
+                        let in_main_area =
+                            |id: Option<String>| id.and_then(|id| sessions.get(&id)).filter(shows);
                         in_main_area(selected)
                             .or_else(|| in_main_area(last))
                             .or_else(|| {
                                 sessions
                                     .values()
-                                    .filter(|s| s.row.is_selectable())
+                                    .filter(shows)
                                     .min_by_key(|s| s.record.position)
                             })
                             .map(|s| s.row.clone())
@@ -569,6 +579,8 @@ impl Workspace {
         });
         // A relaunched pinned session goes back to its panel, not to the main area.
         let pin = placement.is_some_and(|p| p.pin);
+        // In focus mode a new session shows; one that replaces a hidden one stays hidden.
+        let join_focus = !placement.is_some_and(|p| p.hidden);
         // A background launch still fills an empty view, so the first row shows.
         let select =
             !pin && (placement.is_none_or(|p| p.select) || self.selected_session_id().is_none());
@@ -714,6 +726,9 @@ impl Workspace {
             move |workspace, result| match result {
                 Ok((record, control, attachment, initial_input)) => {
                     let id = record.id.clone();
+                    if join_focus {
+                        workspace.focus_join(&id);
+                    }
                     match workspace.attach(record, Some(control), Some(attachment), select) {
                         Ok(()) => {
                             if pin {
@@ -1679,6 +1694,8 @@ pub(super) struct Placement {
     pub(super) select: bool,
     /// Takes over the right sidebar's panel from the pinned session it replaces.
     pub(super) pin: bool,
+    /// Replaces a session that focus mode hides, so it stays out of the focus set.
+    pub(super) hidden: bool,
 }
 
 impl Placement {
@@ -1688,6 +1705,7 @@ impl Placement {
             position: None,
             select: false,
             pin: false,
+            hidden: false,
         }
     }
 }
