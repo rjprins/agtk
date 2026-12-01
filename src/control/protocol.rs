@@ -18,6 +18,8 @@ pub(crate) const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 const DEFAULT_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const PR_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const DIFF_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Listing inspects every worktree, and a repository can have dozens.
+const WORKTREE_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REQUEST_ID_CHARS: usize = 128;
 const MAX_SESSION_ID_CHARS: usize = 128;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
@@ -97,6 +99,9 @@ pub fn control_timeout(command: &ControlCommand) -> Duration {
         | ControlCommand::PrSetAutoReview(_)
         | ControlCommand::PrLaunchReview(_) => PR_CONTROL_TIMEOUT,
         ControlCommand::UiOpenDiff(_) | ControlCommand::UiOpenFile(_) => DIFF_CONTROL_TIMEOUT,
+        ControlCommand::WorktreeList(_)
+        | ControlCommand::WorktreeCreate(_)
+        | ControlCommand::WorktreeReap(_) => WORKTREE_CONTROL_TIMEOUT,
         _ => DEFAULT_CONTROL_TIMEOUT,
     }
 }
