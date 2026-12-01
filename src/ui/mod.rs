@@ -199,8 +199,11 @@ struct Workspace {
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
     io: IoWorker,
-    // Git, Azure and log scans take seconds; kept off `io` so closes and hooks stay prompt.
+    // Git and log scans take seconds; kept off `io` so closes and hooks stay prompt.
     slow_io: IoWorker,
+    // Azure DevOps calls wait seconds on the network; kept off `slow_io` so
+    // worktree requests answer before their control deadline.
+    azure_io: IoWorker,
     // Background PR polls get their own queue so they never delay the selected session.
     pr_poll_io: IoWorker,
     /// Poll steps still running; a new poll waits until this is zero.
@@ -792,6 +795,7 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
         control_server: Rc::new(RefCell::new(None)),
         io: IoWorker::default(),
         slow_io: IoWorker::default(),
+        azure_io: IoWorker::default(),
         pr_poll_io: IoWorker::default(),
         pr_polls: Rc::new(Cell::new(0)),
         pr_polled_at: Rc::new(Cell::new(None)),
@@ -1226,6 +1230,15 @@ impl Workspace {
         done: impl FnOnce(&Self, PersistResult<T>) + 'static,
     ) {
         self.run_on(&self.slow_io, work, done);
+    }
+
+    /// Like `run_slow`, for work that waits on Azure DevOps.
+    fn run_azure<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> PersistResult<T> + Send + 'static,
+        done: impl FnOnce(&Self, PersistResult<T>) + 'static,
+    ) {
+        self.run_on(&self.azure_io, work, done);
     }
 
     fn run_on<T: Send + 'static>(

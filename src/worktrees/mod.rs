@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 
@@ -320,24 +322,25 @@ impl WorktreeManager {
             layout: &layout,
             now,
         };
-        let mut worktrees = Vec::with_capacity(parsed.len());
-        for (index, worktree) in parsed.into_iter().enumerate() {
-            if only.is_some_and(|only| worktree.path != only) {
-                continue;
-            }
+        let selected = parsed
+            .into_iter()
+            .enumerate()
+            .filter(|(_, worktree)| only.is_none_or(|only| worktree.path == only))
+            .collect();
+        let worktrees = map_in_parallel(selected, |(index, worktree)| {
             let status = status(&worktree.path)?;
             let live_session_count = live_paths
                 .iter()
                 .filter(|path| paths_equal(path, &worktree.path))
                 .count();
-            worktrees.push(classify(
+            Ok(classify(
                 worktree,
                 index == 0,
                 status,
                 live_session_count,
                 &classification,
-            ));
-        }
+            ))
+        })?;
         Ok(WorktreeInventory {
             repo_root,
             default_branch,
@@ -679,6 +682,46 @@ fn validate_branch(branch: &str) -> WorktreeResult<()> {
 
 fn paths_equal(left: &Path, right: &Path) -> bool {
     left.canonicalize().ok() == right.canonicalize().ok()
+}
+
+/// Applies `work` to each item on a few threads and returns the results in
+/// item order, or the first item's error. Each worktree costs several git
+/// calls, and one after another 32 of them took over four seconds.
+fn map_in_parallel<T: Send, R: Send>(
+    items: Vec<T>,
+    work: impl Fn(T) -> WorktreeResult<R> + Sync,
+) -> WorktreeResult<Vec<R>> {
+    let threads = thread::available_parallelism()
+        .map_or(4, |count| count.get())
+        .clamp(1, 8)
+        .min(items.len().max(1));
+    let queue = Mutex::new(items.into_iter().enumerate());
+    let mut results = thread::scope(|scope| {
+        let workers = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let next = queue.lock().unwrap_or_else(PoisonError::into_inner).next();
+                        let Some((index, item)) = next else {
+                            return done;
+                        };
+                        done.push((index, work(item)));
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect::<Vec<_>>()
+    });
+    results.sort_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn git_text<'a>(cwd: &Path, args: impl IntoIterator<Item = &'a str>) -> WorktreeResult<String> {

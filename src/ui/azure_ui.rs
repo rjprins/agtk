@@ -495,7 +495,7 @@ impl Workspace {
         let preferences = self.pr_preferences.borrow().clone();
         let generation = self.pr_context_generation.clone();
         let requested = generation.load(Ordering::Relaxed);
-        self.run_slow(
+        self.run_azure(
             move || {
                 if generation.load(Ordering::Relaxed) != requested {
                     return Err("a newer session was selected".into());
@@ -848,7 +848,7 @@ impl Workspace {
             None => {}
         }
         let id = context.pull_request.id;
-        self.run_slow(
+        self.run_azure(
             move || AzureClient::from_environment().threads(&root, id),
             move |workspace, result| {
                 let current = workspace.selected_pr.borrow().clone();
@@ -1129,7 +1129,7 @@ impl Workspace {
                     text.clone(),
                     status.clone(),
                 );
-                workspace.run_slow(
+                workspace.run_azure(
                     move || {
                         AzureClient::from_environment()
                             .reply(&root, pr_id, thread_id, comment_id, &content)
@@ -1354,7 +1354,7 @@ impl Workspace {
         let worker = if poll {
             &self.pr_poll_io
         } else {
-            &self.slow_io
+            &self.azure_io
         };
         self.run_on(
             worker,
@@ -1747,7 +1747,7 @@ impl Workspace {
         let load_root = project_root.clone();
         let pull_request_id = params.pull_request_id;
         let attic = self.paths.attic_dir();
-        self.run_slow(
+        self.run_azure(
             move || {
                 let Some(list) = AzureClient::from_environment().list_active(&load_root)? else {
                     return Err("project origin is not an Azure DevOps repository".into());
