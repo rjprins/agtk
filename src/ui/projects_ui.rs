@@ -93,8 +93,44 @@ impl Workspace {
 
     fn set_inactive_projects_expanded(&self, expanded: bool) {
         self.inactive_projects_expanded.set(expanded);
-        self.save_preference(INACTIVE_PROJECTS_PREFERENCE, serde_json::json!(expanded));
-        self.rebuild_sidebar();
+        self.save_window_preference(INACTIVE_PROJECTS_PREFERENCE, serde_json::json!(expanded));
+        self.window_rebuild_sidebar();
+    }
+
+    /// Whether this window shows the project collapsed. A further window keeps
+    /// its own set; the main window uses the saved project setting.
+    fn project_collapsed(&self, root: &str, saved: bool) -> bool {
+        match self.collapsed_projects.borrow().as_ref() {
+            Some(collapsed) => collapsed.contains(root),
+            None => saved,
+        }
+    }
+
+    fn set_project_collapsed(&self, root: String, collapsed: bool) {
+        if let Some(own) = self.collapsed_projects.borrow_mut().as_mut() {
+            if collapsed {
+                own.insert(root);
+            } else {
+                own.remove(&root);
+            }
+        } else {
+            self.set_project_preferences(root, None, Some(collapsed), None);
+            return;
+        }
+        self.window_rebuild_sidebar();
+    }
+
+    /// Starts a further window with the projects collapsed as in `source`.
+    pub(super) fn copy_project_collapse_from(&self, source: &Workspace) {
+        let collapsed = source
+            .project_summaries()
+            .into_iter()
+            .filter(|project| source.project_collapsed(&project.root, project.is_collapsed))
+            .map(|project| project.root)
+            .collect();
+        *self.collapsed_projects.borrow_mut() = Some(collapsed);
+        self.inactive_projects_expanded
+            .set(source.inactive_projects_expanded.get());
     }
 
     fn report_projects_loading(&self, pending: Option<PendingRequest>) {
@@ -308,9 +344,10 @@ impl Workspace {
                 if focus_active && project_sessions.is_empty() {
                     continue;
                 }
+                let is_collapsed = self.project_collapsed(&project.root, project.is_collapsed);
                 let settings = ProjectSettings {
                     is_pinned: project.is_pinned,
-                    is_collapsed: project.is_collapsed,
+                    is_collapsed,
                     remote_control: self.projects.borrow().get(&project.root).remote_control,
                 };
                 keys.push(SidebarKey::project_key(
@@ -322,7 +359,7 @@ impl Workspace {
                 project_sessions.sort_by_key(|session| session.record.position);
                 for session in project_sessions {
                     if let Some(row) = session.row(self.window_id) {
-                        row.row.set_visible(!project.is_collapsed);
+                        row.row.set_visible(!is_collapsed);
                     }
                     keys.push(SidebarKey::session_key(&session.record.id));
                 }
@@ -576,12 +613,7 @@ impl Workspace {
         let collapse_workspace = self.clone();
         let collapse_root = root.to_owned();
         collapse.connect_clicked(move |_| {
-            collapse_workspace.set_project_preferences(
-                collapse_root.clone(),
-                None,
-                Some(!settings.is_collapsed),
-                None,
-            );
+            collapse_workspace.set_project_collapsed(collapse_root.clone(), !settings.is_collapsed);
         });
         content.append(&collapse);
         let launch = gtk::Button::builder()

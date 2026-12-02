@@ -221,8 +221,11 @@ struct Workspace {
     shortcuts: Rc<RefCell<ShortcutPreferences>>,
     state_hook: Rc<RefCell<StateHookPreferences>>,
     projects: Rc<RefCell<ProjectPreferences>>,
-    /// Whether the sidebar lists the projects under Inactive Projects.
+    /// Whether the sidebar lists the projects under Inactive Projects, per window.
     inactive_projects_expanded: Rc<Cell<bool>>,
+    /// A further window's own collapsed projects; the main window keeps them
+    /// in the saved project settings.
+    collapsed_projects: Rc<RefCell<Option<BTreeSet<String>>>>,
     quick_launch: Rc<RefCell<QuickLaunchPreferences>>,
     pr_preferences: Rc<RefCell<PrPreferences>>,
     pr_context_cache: Rc<RefCell<HashMap<String, PrContext>>>,
@@ -283,7 +286,6 @@ struct SharedState {
     shortcuts: Rc<RefCell<ShortcutPreferences>>,
     state_hook: Rc<RefCell<StateHookPreferences>>,
     projects: Rc<RefCell<ProjectPreferences>>,
-    inactive_projects_expanded: Rc<Cell<bool>>,
     quick_launch: Rc<RefCell<QuickLaunchPreferences>>,
     pr_preferences: Rc<RefCell<PrPreferences>>,
     pr_context_cache: Rc<RefCell<HashMap<String, PrContext>>>,
@@ -329,7 +331,6 @@ impl SharedState {
             shortcuts: Rc::default(),
             state_hook: Rc::default(),
             projects: Rc::default(),
-            inactive_projects_expanded: Rc::default(),
             quick_launch: Rc::default(),
             pr_preferences: Rc::default(),
             pr_context_cache: Rc::default(),
@@ -371,7 +372,6 @@ impl SharedState {
             shortcuts: workspace.shortcuts.clone(),
             state_hook: workspace.state_hook.clone(),
             projects: workspace.projects.clone(),
-            inactive_projects_expanded: workspace.inactive_projects_expanded.clone(),
             quick_launch: workspace.quick_launch.clone(),
             pr_preferences: workspace.pr_preferences.clone(),
             pr_context_cache: workspace.pr_context_cache.clone(),
@@ -904,7 +904,8 @@ fn build_window(shared: SharedState) -> Workspace {
         shortcuts: shared.shortcuts,
         state_hook: shared.state_hook,
         projects: shared.projects,
-        inactive_projects_expanded: shared.inactive_projects_expanded,
+        inactive_projects_expanded: Rc::default(),
+        collapsed_projects: Rc::default(),
         quick_launch: shared.quick_launch,
         pr_preferences: shared.pr_preferences,
         pr_context_cache: shared.pr_context_cache,

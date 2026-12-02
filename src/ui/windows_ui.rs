@@ -40,6 +40,7 @@ impl Workspace {
     pub(super) fn open_new_window(&self) {
         let window = build_window(SharedState::of(self));
         window.copy_layout_from(self);
+        window.copy_project_collapse_from(self);
         let sessions = self
             .sessions
             .borrow()
