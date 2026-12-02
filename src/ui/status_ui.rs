@@ -50,6 +50,9 @@ impl Workspace {
     pub(super) fn install_window_status(&self) {
         let workspace = self.clone();
         self.window.connect_is_active_notify(move |window| {
+            if window.is_active() {
+                workspace.last_active_window.set(workspace.window_id);
+            }
             if window.is_active()
                 && let Some(id) = workspace.selected_session_id()
                 && workspace.stack.visible_child_name().as_deref() == Some(id.as_str())

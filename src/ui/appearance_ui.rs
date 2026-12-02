@@ -163,13 +163,16 @@ impl Workspace {
         self.chrome_style.apply(preferences.ui_font_size);
         let effective = self.effective_terminal_theme();
         self.preferences.show_appearance(&preferences);
-        let pinned = self.pinned_session_id();
         let pinned_font = pinned_terminal_font(&preferences);
         let terminals = self
             .sessions
             .borrow()
             .iter()
-            .map(|(id, session)| (pinned.as_ref() == Some(id), session.terminal.clone()))
+            .map(|(id, session)| (id.clone(), session.terminal.clone()))
+            .collect::<Vec<_>>();
+        let terminals = terminals
+            .into_iter()
+            .map(|(id, terminal)| (self.pinned_in_any_window(&id), terminal))
             .collect::<Vec<_>>();
         for (is_pinned, terminal) in terminals {
             let font = if is_pinned {
@@ -203,7 +206,7 @@ impl Workspace {
         };
         let font = {
             let preferences = self.appearance.borrow();
-            if self.is_pinned(id) {
+            if self.pinned_in_any_window(id) {
                 pinned_terminal_font(&preferences)
             } else {
                 preferences.font.clone()

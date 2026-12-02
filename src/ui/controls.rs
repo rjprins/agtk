@@ -17,7 +17,7 @@ impl Workspace {
         // Source: https://gtk-rs.org/gtk-rs-core/stable/latest/docs/glib/source/fn.timeout_add_local.html
         glib::timeout_add_local(Duration::from_millis(10), move || {
             for pending in requests.try_iter() {
-                workspace.handle_control_request(pending);
+                workspace.control_window().handle_control_request(pending);
             }
             glib::ControlFlow::Continue
         });
