@@ -248,12 +248,9 @@ impl Workspace {
     /// Builds the row for a key; session rows are the long-lived rows the sessions own.
     fn sidebar_row(&self, key: &str) -> gtk::ListBoxRow {
         match SidebarKey::parse(key) {
-            Some(SidebarKey::Session(id)) => self
-                .sessions
-                .borrow()
-                .get(id)
-                .map(|session| session.row.clone())
-                .unwrap_or_default(),
+            Some(SidebarKey::Session(id)) => {
+                self.session_row(id).map(|row| row.row).unwrap_or_default()
+            }
             Some(SidebarKey::Project {
                 root,
                 name,
@@ -269,6 +266,13 @@ impl Workspace {
     }
 
     pub(super) fn rebuild_sidebar(&self) {
+        for window in self.all_windows() {
+            window.window_rebuild_sidebar();
+        }
+    }
+
+    /// This window's part of `rebuild_sidebar`.
+    fn window_rebuild_sidebar(&self) {
         let projects = self.project_summaries();
         self.menus.worktrees.set_enabled(!projects.is_empty());
         let (projects, inactive): (Vec<_>, Vec<_>) =
@@ -283,8 +287,10 @@ impl Workspace {
             let sessions = self.sessions.borrow();
             // Focus mode leaves hidden rows out, and with them their is_visible.
             for session in sessions.values() {
-                if self.focus_hides(&session.record.id) {
-                    session.row.set_visible(false);
+                if self.focus_hides(&session.record.id)
+                    && let Some(row) = session.row(self.window_id)
+                {
+                    row.row.set_visible(false);
                 }
             }
             let shows = |session: &&SessionView| !self.focus_hides(&session.record.id);
@@ -315,7 +321,9 @@ impl Workspace {
                 ));
                 project_sessions.sort_by_key(|session| session.record.position);
                 for session in project_sessions {
-                    session.row.set_visible(!project.is_collapsed);
+                    if let Some(row) = session.row(self.window_id) {
+                        row.row.set_visible(!project.is_collapsed);
+                    }
                     keys.push(SidebarKey::session_key(&session.record.id));
                 }
             }
@@ -328,7 +336,9 @@ impl Workspace {
                 keys.push(SidebarKey::OTHER.to_owned());
                 ungrouped.sort_by_key(|session| session.record.position);
                 for session in ungrouped {
-                    session.row.set_visible(true);
+                    if let Some(row) = session.row(self.window_id) {
+                        row.row.set_visible(true);
+                    }
                     keys.push(SidebarKey::session_key(&session.record.id));
                 }
             }
@@ -352,12 +362,7 @@ impl Workspace {
         let selected = self
             .selected_session_id()
             .filter(|id| !self.focus_hides(id))
-            .and_then(|id| {
-                self.sessions
-                    .borrow()
-                    .get(&id)
-                    .map(|session| session.row.clone())
-            });
+            .and_then(|id| self.session_row(&id).map(|row| row.row));
         if let Some(row) = selected
             && self.list.selected_row().as_ref() != Some(&row)
         {

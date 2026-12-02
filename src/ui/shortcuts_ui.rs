@@ -438,10 +438,12 @@ impl Workspace {
                 .last_session_matching(|id| {
                     sessions
                         .get(id)
-                        .is_some_and(|session| session.row.is_visible())
+                        .and_then(|session| session.row(self.window_id))
+                        .is_some_and(|row| row.row.is_visible())
                 })
                 .and_then(|id| sessions.get(id))
-                .map(|session| session.row.clone())
+                .and_then(|session| session.row(self.window_id))
+                .map(|row| row.row.clone())
         };
         let Some(row) = row else {
             self.show_error("No earlier visible session to go back to");
@@ -455,7 +457,9 @@ impl Workspace {
         let mut ready = sessions
             .values()
             .filter(|session| {
-                session.row.is_visible()
+                session
+                    .row(self.window_id)
+                    .is_some_and(|row| row.row.is_visible())
                     && matches!(
                         session.record.state,
                         SessionState::Ready | SessionState::Waiting

@@ -137,7 +137,9 @@ impl Workspace {
             session.record.project_root = record.project_root;
             session.record.name = record.name.clone();
             if name_changed {
-                session.label.set_text(&record.name);
+                for row in session.all_rows() {
+                    row.label.set_text(&record.name);
+                }
                 if matches!(
                     session.record.kind,
                     SessionKind::Claude | SessionKind::Codex

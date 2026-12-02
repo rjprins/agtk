@@ -37,11 +37,17 @@ impl Workspace {
             frame.set((frame.get() + 1) % SPINNER_FRAMES.len());
             for session in workspace.sessions.borrow().values() {
                 if session.record.state == SessionState::Busy {
-                    session.state_label.set_text(SPINNER_FRAMES[frame.get()]);
+                    for row in session.all_rows() {
+                        row.state_label.set_text(SPINNER_FRAMES[frame.get()]);
+                    }
                 }
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    /// Wires one window's own status handling.
+    pub(super) fn install_window_status(&self) {
         let workspace = self.clone();
         self.window.connect_is_active_notify(move |window| {
             if window.is_active()
@@ -278,23 +284,26 @@ impl Workspace {
             return;
         };
         let state = session.record.state;
-        session.state_label.set_text(session_state_indicator(state));
-        for class in STATE_CLASSES {
-            session.state_label.remove_css_class(class);
-        }
-        session
-            .state_label
-            .add_css_class(session_state_css_class(state));
-        self.sync_pinned_state(id, state);
-        for (class, active) in [
-            ("session-ready", state == SessionState::Ready),
-            ("session-waiting", state == SessionState::Waiting),
-        ] {
-            if active {
-                session.row.add_css_class(class);
-            } else {
-                session.row.remove_css_class(class);
+        for row in session.all_rows() {
+            row.state_label.set_text(session_state_indicator(state));
+            for class in STATE_CLASSES {
+                row.state_label.remove_css_class(class);
             }
+            row.state_label
+                .add_css_class(session_state_css_class(state));
+            for (class, active) in [
+                ("session-ready", state == SessionState::Ready),
+                ("session-waiting", state == SessionState::Waiting),
+            ] {
+                if active {
+                    row.row.add_css_class(class);
+                } else {
+                    row.row.remove_css_class(class);
+                }
+            }
+        }
+        for window in self.all_windows() {
+            window.sync_pinned_state(id, state);
         }
         refresh_state_label(session);
     }
@@ -309,16 +318,18 @@ impl Workspace {
 fn refresh_state_label(session: &SessionView) {
     let since = state_since(&session.record);
     let elapsed = elapsed_since(since);
-    if session.elapsed_label.text() != elapsed {
-        session.elapsed_label.set_text(&elapsed);
-    }
     let tooltip = match session.record.state {
         SessionState::Running | SessionState::Exited | SessionState::Reconnecting => {
             session_state_name(session.record.state).to_owned()
         }
         state => format!("{} for {}", session_state_name(state), elapsed_long(since)),
     };
-    session.state_label.set_tooltip_text(Some(&tooltip));
+    for row in session.all_rows() {
+        if row.elapsed_label.text() != elapsed {
+            row.elapsed_label.set_text(&elapsed);
+        }
+        row.state_label.set_tooltip_text(Some(&tooltip));
+    }
 }
 
 fn state_since(record: &SessionRecord) -> u64 {

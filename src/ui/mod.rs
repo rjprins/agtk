@@ -249,6 +249,137 @@ struct Workspace {
     selected_pr: Rc<RefCell<Option<SelectedPrContext>>>,
     /// The session in front of the user and since when; see `acknowledge_session`.
     viewing: Rc<RefCell<Option<Viewing>>>,
+    /// Every open window, the main one first; each is a view on the same sessions.
+    windows: Rc<RefCell<Vec<Workspace>>>,
+    /// Keys this window's rows in `SessionView::rows`.
+    window_id: u64,
+}
+
+/// What every window shares: the sessions, their hosts and what is kept about them.
+struct SharedState {
+    application: adw::Application,
+    paths: InstancePaths,
+    host_binary: PathBuf,
+    sessions: Rc<RefCell<HashMap<String, SessionView>>>,
+    closing_sessions: Rc<RefCell<HashSet<String>>>,
+    resume_prompt: Rc<RefCell<Option<resume_ui::ResumePrompt>>>,
+    close_prompt: Rc<RefCell<Option<close_session_ui::ClosePrompt>>>,
+    sequence: Rc<Cell<u64>>,
+    control_server: Rc<RefCell<Option<ControlServer>>>,
+    io: IoWorker,
+    slow_io: IoWorker,
+    azure_io: IoWorker,
+    pr_poll_io: IoWorker,
+    pr_polls: Rc<Cell<usize>>,
+    pr_polled_at: Rc<Cell<Option<std::time::Instant>>>,
+    azure_projects: Rc<RefCell<HashMap<String, Option<String>>>>,
+    store: Rc<RefCell<Option<Store>>>,
+    appearance: Rc<RefCell<AppearancePreferences>>,
+    chrome_style: style::ChromeStyle,
+    style_manager: adw::StyleManager,
+    shortcuts: Rc<RefCell<ShortcutPreferences>>,
+    state_hook: Rc<RefCell<StateHookPreferences>>,
+    projects: Rc<RefCell<ProjectPreferences>>,
+    inactive_projects_expanded: Rc<Cell<bool>>,
+    quick_launch: Rc<RefCell<QuickLaunchPreferences>>,
+    pr_preferences: Rc<RefCell<PrPreferences>>,
+    pr_context_cache: Rc<RefCell<HashMap<String, PrContext>>>,
+    settled_reviews: Rc<RefCell<HashSet<(String, u64)>>>,
+    session_pr_cache: Rc<RefCell<HashMap<String, AzurePr>>>,
+    update_restarts: Rc<RefCell<HashMap<String, u64>>>,
+    claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
+    brief: Rc<RefCell<crate::brief::Brief>>,
+    brief_hidden_expanded: Rc<Cell<bool>>,
+    brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
+    windows: Rc<RefCell<Vec<Workspace>>>,
+}
+
+impl SharedState {
+    fn new(
+        application: &adw::Application,
+        paths: InstancePaths,
+        chrome_style: style::ChromeStyle,
+        style_manager: adw::StyleManager,
+    ) -> Self {
+        Self {
+            application: application.clone(),
+            paths,
+            host_binary: sibling_binary("agtk-session"),
+            sessions: Rc::default(),
+            closing_sessions: Rc::default(),
+            resume_prompt: Rc::default(),
+            close_prompt: Rc::default(),
+            sequence: Rc::default(),
+            control_server: Rc::default(),
+            io: IoWorker::default(),
+            slow_io: IoWorker::default(),
+            azure_io: IoWorker::default(),
+            pr_poll_io: IoWorker::default(),
+            pr_polls: Rc::default(),
+            pr_polled_at: Rc::default(),
+            azure_projects: Rc::default(),
+            store: Rc::default(),
+            appearance: Rc::default(),
+            chrome_style,
+            style_manager,
+            shortcuts: Rc::default(),
+            state_hook: Rc::default(),
+            projects: Rc::default(),
+            inactive_projects_expanded: Rc::default(),
+            quick_launch: Rc::default(),
+            pr_preferences: Rc::default(),
+            pr_context_cache: Rc::default(),
+            settled_reviews: Rc::default(),
+            session_pr_cache: Rc::default(),
+            update_restarts: Rc::default(),
+            claude_presets: Rc::default(),
+            brief: Rc::default(),
+            brief_hidden_expanded: Rc::default(),
+            brief_collapsed_sections: Rc::default(),
+            windows: Rc::default(),
+        }
+    }
+
+    /// The state `workspace` shares, for another window over the same sessions.
+    fn of(workspace: &Workspace) -> Self {
+        Self {
+            application: workspace.application.clone(),
+            paths: workspace.paths.clone(),
+            host_binary: workspace.host_binary.clone(),
+            sessions: workspace.sessions.clone(),
+            closing_sessions: workspace.closing_sessions.clone(),
+            resume_prompt: workspace.resume_prompt.clone(),
+            close_prompt: workspace.close_prompt.clone(),
+            sequence: workspace.sequence.clone(),
+            control_server: workspace.control_server.clone(),
+            io: workspace.io.clone(),
+            slow_io: workspace.slow_io.clone(),
+            azure_io: workspace.azure_io.clone(),
+            pr_poll_io: workspace.pr_poll_io.clone(),
+            pr_polls: workspace.pr_polls.clone(),
+            pr_polled_at: workspace.pr_polled_at.clone(),
+            azure_projects: workspace.azure_projects.clone(),
+            store: workspace.store.clone(),
+            appearance: workspace.appearance.clone(),
+            chrome_style: workspace.chrome_style.clone(),
+            style_manager: workspace.style_manager.clone(),
+            shortcuts: workspace.shortcuts.clone(),
+            state_hook: workspace.state_hook.clone(),
+            projects: workspace.projects.clone(),
+            inactive_projects_expanded: workspace.inactive_projects_expanded.clone(),
+            quick_launch: workspace.quick_launch.clone(),
+            pr_preferences: workspace.pr_preferences.clone(),
+            pr_context_cache: workspace.pr_context_cache.clone(),
+            settled_reviews: workspace.settled_reviews.clone(),
+            session_pr_cache: workspace.session_pr_cache.clone(),
+            update_restarts: workspace.update_restarts.clone(),
+            claude_presets: workspace.claude_presets.clone(),
+            brief: workspace.brief.clone(),
+            brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
+            brief_collapsed_sections: workspace.brief_collapsed_sections.clone(),
+            windows: workspace.windows.clone(),
+        }
+    }
 }
 
 /// A selected session in a focused window. Only a stay this long counts as viewed.
@@ -265,10 +396,9 @@ struct SelectedPrContext {
     pull_request: AzurePr,
 }
 
-struct SessionView {
-    record: SessionRecord,
-    terminal: vte::Terminal,
-    page: gtk::Widget,
+/// A session's row in one window's sidebar. Every window lists every session.
+#[derive(Clone)]
+struct SessionRow {
     row: gtk::ListBoxRow,
     label: gtk::Label,
     /// Shown while the session is pinned to the right sidebar's panel.
@@ -283,6 +413,14 @@ struct SessionView {
     pr_button: gtk::Button,
     pr_attention_dot: gtk::Box,
     pr_approved_mark: gtk::Image,
+}
+
+struct SessionView {
+    record: SessionRecord,
+    terminal: vte::Terminal,
+    page: gtk::Widget,
+    /// The session's row in each window, by window id.
+    rows: HashMap<u64, SessionRow>,
     history: Vec<String>,
     /// How many trailing history entries came from keystrokes and still await
     /// the agent's own version.
@@ -299,11 +437,42 @@ struct SessionView {
     control: Option<UnixStream>,
 }
 
+impl SessionView {
+    /// The session's row in the window with this id.
+    fn row(&self, window_id: u64) -> Option<&SessionRow> {
+        self.rows.get(&window_id)
+    }
+
+    /// The session's rows in every window, for changes all of them show.
+    fn all_rows(&self) -> impl Iterator<Item = &SessionRow> {
+        self.rows.values()
+    }
+}
+
+/// Gives each window an id that its session rows are kept under.
+fn next_window_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub fn build(app: &adw::Application, paths: InstancePaths) {
     warm_shell_path();
     let display = gtk::gdk::Display::default().expect("GTK application has no display");
     let style_manager = adw::StyleManager::for_display(&display);
     let chrome_style = style::ChromeStyle::install(&display);
+    let shared = SharedState::new(app, paths, chrome_style, style_manager);
+    let workspace = build_window(shared);
+    workspace.install_status_timers();
+    workspace.install_font_scroll();
+    workspace.discover_sessions();
+    workspace.window.present();
+}
+
+/// Builds one window over the shared sessions and wires its own widgets.
+fn build_window(shared: SharedState) -> Workspace {
+    let app = shared.application.clone();
+    let app = &app;
+    let style_manager = shared.style_manager.clone();
 
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::Single);
@@ -663,7 +832,7 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     body.append(&status_bar.root);
     overlay.set_child(Some(&body));
     // Read synchronously so the window opens at its remembered size instead of jumping to it.
-    let stored_size = Store::open(&paths.database())
+    let stored_size = Store::open(&shared.paths.database())
         .and_then(|store| store.preference(window_size::WINDOW_SIZE_PREFERENCE))
         .ok()
         .flatten();
@@ -705,7 +874,43 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     let focus_dialog = focus_ui::FocusDialog::build(&window);
     let workspace = Workspace {
         status_bar,
-        application: app.clone(),
+        application: shared.application,
+        paths: shared.paths,
+        host_binary: shared.host_binary,
+        sessions: shared.sessions,
+        closing_sessions: shared.closing_sessions,
+        resume_prompt: shared.resume_prompt,
+        close_prompt: shared.close_prompt,
+        pinned_session: Rc::default(),
+        sequence: shared.sequence,
+        control_server: shared.control_server,
+        io: shared.io,
+        slow_io: shared.slow_io,
+        azure_io: shared.azure_io,
+        pr_poll_io: shared.pr_poll_io,
+        pr_polls: shared.pr_polls,
+        pr_polled_at: shared.pr_polled_at,
+        azure_projects: shared.azure_projects,
+        store: shared.store,
+        appearance: shared.appearance,
+        chrome_style: shared.chrome_style,
+        style_manager: shared.style_manager,
+        shortcuts: shared.shortcuts,
+        state_hook: shared.state_hook,
+        projects: shared.projects,
+        inactive_projects_expanded: shared.inactive_projects_expanded,
+        quick_launch: shared.quick_launch,
+        pr_preferences: shared.pr_preferences,
+        pr_context_cache: shared.pr_context_cache,
+        settled_reviews: shared.settled_reviews,
+        session_pr_cache: shared.session_pr_cache,
+        update_restarts: shared.update_restarts,
+        claude_presets: shared.claude_presets,
+        brief: shared.brief,
+        brief_hidden_expanded: shared.brief_hidden_expanded,
+        brief_collapsed_sections: shared.brief_collapsed_sections,
+        windows: shared.windows,
+        window_id: next_window_id(),
         window: window.clone(),
         list: list.clone(),
         sidebar_model: gio::ListStore::new::<gtk::StringObject>(),
@@ -779,46 +984,12 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
         sidebar_controls: sidebar_controls.clone(),
         sidebar_toggle: sidebar_toggle.clone(),
         surface_anchors: surface_anchors.clone(),
-        paths,
-        host_binary: sibling_binary("agtk-session"),
-        sessions: Rc::new(RefCell::new(HashMap::new())),
-        closing_sessions: Rc::new(RefCell::new(HashSet::new())),
-        resume_prompt: Rc::new(RefCell::new(None)),
-        close_prompt: Rc::new(RefCell::new(None)),
         selected_session: Rc::new(RefCell::new(None)),
-        pinned_session: Rc::default(),
         focus: Rc::default(),
         focus_banner,
         focus_dialog,
         suppress_session_activation: Rc::new(Cell::new(false)),
-        sequence: Rc::new(Cell::new(0)),
-        control_server: Rc::new(RefCell::new(None)),
-        io: IoWorker::default(),
-        slow_io: IoWorker::default(),
-        azure_io: IoWorker::default(),
-        pr_poll_io: IoWorker::default(),
-        pr_polls: Rc::new(Cell::new(0)),
-        pr_polled_at: Rc::new(Cell::new(None)),
-        azure_projects: Rc::new(RefCell::new(HashMap::new())),
         pr_context_generation: Arc::new(AtomicU64::new(0)),
-        store: Rc::new(RefCell::new(None)),
-        appearance: Rc::new(RefCell::new(AppearancePreferences::default())),
-        chrome_style,
-        style_manager: style_manager.clone(),
-        shortcuts: Rc::new(RefCell::new(ShortcutPreferences::default())),
-        state_hook: Rc::new(RefCell::new(StateHookPreferences::default())),
-        projects: Rc::new(RefCell::new(ProjectPreferences::default())),
-        inactive_projects_expanded: Rc::new(Cell::new(false)),
-        quick_launch: Rc::new(RefCell::new(QuickLaunchPreferences::default())),
-        pr_preferences: Rc::new(RefCell::new(PrPreferences::default())),
-        pr_context_cache: Rc::new(RefCell::new(HashMap::new())),
-        settled_reviews: Rc::default(),
-        session_pr_cache: Rc::new(RefCell::new(HashMap::new())),
-        update_restarts: Rc::default(),
-        claude_presets: Rc::new(RefCell::new(ClaudePresetPreferences::default())),
-        brief: Rc::new(RefCell::new(crate::brief::Brief::default())),
-        brief_hidden_expanded: Rc::new(Cell::new(false)),
-        brief_collapsed_sections: Rc::default(),
         brief_comment_drafts: Rc::default(),
         pr_updates_seen_before: Rc::default(),
         brief_comment_focus: Rc::default(),
@@ -1053,7 +1224,7 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     style_manager.connect_dark_notify(move |_| system_style_workspace.apply_appearance());
 
     workspace.connect_preferences();
-    workspace.install_status_timers();
+    workspace.install_window_status();
     workspace.install_usage_timer();
     let changes_refresh_workspace = workspace.clone();
     glib::timeout_add_local(Duration::from_secs(2), move || {
@@ -1075,13 +1246,30 @@ pub fn build(app: &adw::Application, paths: InstancePaths) {
     workspace.install_focus_mode();
     workspace.install_pr_updates();
     workspace.install_shortcut_actions();
-    workspace.install_font_scroll();
-    workspace.discover_sessions();
-
-    window.present();
+    workspace.windows.borrow_mut().push(workspace.clone());
+    workspace
 }
 
 impl Workspace {
+    /// This window's row for a session.
+    fn session_row(&self, id: &str) -> Option<SessionRow> {
+        self.sessions
+            .borrow()
+            .get(id)
+            .and_then(|session| session.row(self.window_id))
+            .cloned()
+    }
+
+    /// The window opened at startup: it quits agtk on close and keeps the saved layout.
+    fn is_main_window(&self) -> bool {
+        self.windows.borrow().first().map(|window| window.window_id) == Some(self.window_id)
+    }
+
+    /// Every open window, this one included. A copy, so callers may open or close windows.
+    fn all_windows(&self) -> Vec<Workspace> {
+        self.windows.borrow().clone()
+    }
+
     fn remove_session_view(&self, id: &str) {
         let was_selected = self.selected_session_id().as_deref() == Some(id);
         let was_pinned = self.is_pinned(id);
@@ -1134,18 +1322,20 @@ impl Workspace {
             .borrow()
             .values()
             // The pinned session's row leads to its panel, not to the main area.
-            .filter(|session| session.row.is_selectable() && !self.focus_hides(&session.record.id))
+            .filter(|session| {
+                session
+                    .row(self.window_id)
+                    .is_some_and(|row| row.row.is_selectable())
+                    && !self.focus_hides(&session.record.id)
+            })
             .min_by_key(|session| session.record.position)
-            .map(|session| session.row.clone());
+            .and_then(|session| session.row(self.window_id))
+            .map(|row| row.row.clone());
         if let Some(row) = row {
             self.list.select_row(Some(&row));
         } else if let Some(fallback_id) = fallback.filter(|id| !self.focus_hides(id)) {
             // Release the borrow first: selecting a row re-enters the sessions map.
-            let row = self
-                .sessions
-                .borrow()
-                .get(&fallback_id)
-                .map(|session| session.row.clone());
+            let row = self.session_row(&fallback_id).map(|row| row.row);
             if let Some(row) = row {
                 self.list.select_row(Some(&row));
             }

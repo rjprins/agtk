@@ -97,33 +97,34 @@ impl Workspace {
             .take(MAX_INSPECTED_SESSIONS)
             .filter_map(|id| {
                 let session = sessions.get(&id)?;
+                let row = session.row(self.window_id)?;
                 Some(UiNode {
                     id: format!("session-{id}"),
                     role: "terminal-session".to_owned(),
                     label: Some(session.record.name.clone()),
-                    is_visible: session.row.is_visible(),
-                    is_enabled: session.row.is_sensitive(),
+                    is_visible: row.row.is_visible(),
+                    is_enabled: row.row.is_sensitive(),
                     is_selected: selected_session_id.as_deref() == Some(id.as_str()),
-                    bounds: widget_bounds(&session.row, &self.window),
+                    bounds: widget_bounds(&row.row, &self.window),
                     children: vec![
                         UiNode {
                             id: format!("session-caption-{id}"),
                             role: "label".to_owned(),
-                            label: Some(session.worktree_label.text().to_string()),
-                            is_visible: session.worktree_label.is_visible(),
+                            label: Some(row.worktree_label.text().to_string()),
+                            is_visible: row.worktree_label.is_visible(),
                             is_enabled: true,
                             is_selected: false,
-                            bounds: widget_bounds(&session.worktree_label, &self.window),
+                            bounds: widget_bounds(&row.worktree_label, &self.window),
                             children: Vec::new(),
                         },
                         UiNode {
                             id: format!("session-state-{id}"),
                             role: "status".to_owned(),
                             label: Some(format!("{:?}", session.record.state).to_lowercase()),
-                            is_visible: session.state_label.is_visible(),
+                            is_visible: row.state_label.is_visible(),
                             is_enabled: true,
                             is_selected: false,
-                            bounds: widget_bounds(&session.state_label, &self.window),
+                            bounds: widget_bounds(&row.state_label, &self.window),
                             children: Vec::new(),
                         },
                         UiNode {
@@ -134,31 +135,31 @@ impl Workspace {
                                 .borrow()
                                 .get(&id)
                                 .map(|pull_request| format!("PR #{}", pull_request.id)),
-                            is_visible: session.pr_button.is_visible(),
-                            is_enabled: session.pr_button.is_sensitive(),
+                            is_visible: row.pr_button.is_visible(),
+                            is_enabled: row.pr_button.is_sensitive(),
                             is_selected: false,
-                            bounds: widget_bounds(&session.pr_button, &self.window),
+                            bounds: widget_bounds(&row.pr_button, &self.window),
                             children: vec![
                                 UiNode {
                                     id: format!("session-pr-attention-{id}"),
                                     role: "status".to_owned(),
                                     label: Some("New PR comments".to_owned()),
-                                    is_visible: session.pr_button.is_visible()
-                                        && session.pr_attention_dot.is_visible(),
+                                    is_visible: row.pr_button.is_visible()
+                                        && row.pr_attention_dot.is_visible(),
                                     is_enabled: true,
                                     is_selected: false,
-                                    bounds: widget_bounds(&session.pr_attention_dot, &self.window),
+                                    bounds: widget_bounds(&row.pr_attention_dot, &self.window),
                                     children: Vec::new(),
                                 },
                                 UiNode {
                                     id: format!("session-pr-approved-{id}"),
                                     role: "status".to_owned(),
                                     label: Some("PR approved".to_owned()),
-                                    is_visible: session.pr_button.is_visible()
-                                        && session.pr_approved_mark.is_visible(),
+                                    is_visible: row.pr_button.is_visible()
+                                        && row.pr_approved_mark.is_visible(),
                                     is_enabled: true,
                                     is_selected: false,
-                                    bounds: widget_bounds(&session.pr_approved_mark, &self.window),
+                                    bounds: widget_bounds(&row.pr_approved_mark, &self.window),
                                     children: Vec::new(),
                                 },
                             ],

@@ -678,17 +678,12 @@ impl Workspace {
     /// Shows the row's PR button when the session has a PR, matching it from
     /// the project's PR list if it was not linked yet.
     pub(super) fn refresh_session_pr_button(&self, id: &str) {
-        let Some((record, caption, button, dot, approved)) =
-            self.sessions.borrow().get(id).map(|session| {
-                (
-                    session.record.clone(),
-                    session.worktree_label.clone(),
-                    session.pr_button.clone(),
-                    session.pr_attention_dot.clone(),
-                    session.pr_approved_mark.clone(),
-                )
-            })
-        else {
+        let Some((record, rows)) = self.sessions.borrow().get(id).map(|session| {
+            (
+                session.record.clone(),
+                session.all_rows().cloned().collect::<Vec<_>>(),
+            )
+        }) else {
             return;
         };
         let mut pull_request = self.session_pr_cache.borrow().get(id).cloned();
@@ -703,44 +698,53 @@ impl Workspace {
             self.save_session_pr_cache();
             pull_request = Some(found);
         }
-        match pull_request {
-            Some(pull_request) => {
-                let has_new_comments = record
-                    .project_root
-                    .as_deref()
-                    .and_then(|root| self.pr_attention(root, pull_request.id))
-                    == Some(PrAttention::Review);
-                // People recall a PR by who wrote it and what it is about, not its number.
-                caption.set_text(&pr_caption(&pull_request));
-                caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                let worktree = record.worktree_path.as_ref().or(record.cwd.as_ref());
-                let tooltip = match worktree {
-                    Some(path) => format!("{}\n{}", pull_request.title, path.display()),
-                    None => pull_request.title.clone(),
-                };
-                caption.set_tooltip_text(Some(&tooltip));
-                caption.set_visible(true);
-                let mut description =
-                    format!("Open PR #{}: {}", pull_request.id, pull_request.title);
-                let approvals = pull_request.approvals();
-                if approvals > 0 {
-                    let plural = if approvals == 1 { "" } else { "s" };
-                    description.push_str(&format!("\nApproved by {approvals} reviewer{plural}"));
+        for row in &rows {
+            let (caption, button, dot, approved) = (
+                &row.worktree_label,
+                &row.pr_button,
+                &row.pr_attention_dot,
+                &row.pr_approved_mark,
+            );
+            match pull_request.as_ref() {
+                Some(pull_request) => {
+                    let has_new_comments = record
+                        .project_root
+                        .as_deref()
+                        .and_then(|root| self.pr_attention(root, pull_request.id))
+                        == Some(PrAttention::Review);
+                    // People recall a PR by who wrote it and what it is about, not its number.
+                    caption.set_text(&pr_caption(pull_request));
+                    caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    let worktree = record.worktree_path.as_ref().or(record.cwd.as_ref());
+                    let tooltip = match worktree {
+                        Some(path) => format!("{}\n{}", pull_request.title, path.display()),
+                        None => pull_request.title.clone(),
+                    };
+                    caption.set_tooltip_text(Some(&tooltip));
+                    caption.set_visible(true);
+                    let mut description =
+                        format!("Open PR #{}: {}", pull_request.id, pull_request.title);
+                    let approvals = pull_request.approvals();
+                    if approvals > 0 {
+                        let plural = if approvals == 1 { "" } else { "s" };
+                        description
+                            .push_str(&format!("\nApproved by {approvals} reviewer{plural}"));
+                    }
+                    if has_new_comments {
+                        description.push_str("\nNew review comments; open to mark viewed");
+                    }
+                    button.set_tooltip_text(Some(&description));
+                    button.update_property(&[gtk::accessible::Property::Label(&description)]);
+                    dot.set_visible(has_new_comments);
+                    approved.set_visible(approvals > 0);
+                    button.set_visible(true);
                 }
-                if has_new_comments {
-                    description.push_str("\nNew review comments; open to mark viewed");
+                None => {
+                    sessions::show_worktree_caption(caption, &record);
+                    dot.set_visible(false);
+                    approved.set_visible(false);
+                    button.set_visible(false);
                 }
-                button.set_tooltip_text(Some(&description));
-                button.update_property(&[gtk::accessible::Property::Label(&description)]);
-                dot.set_visible(has_new_comments);
-                approved.set_visible(approvals > 0);
-                button.set_visible(true);
-            }
-            None => {
-                sessions::show_worktree_caption(&caption, &record);
-                dot.set_visible(false);
-                approved.set_visible(false);
-                button.set_visible(false);
             }
         }
     }

@@ -510,6 +510,13 @@ impl Workspace {
     }
 
     pub(super) fn render_brief(&self) {
+        for window in self.all_windows() {
+            window.window_render_brief();
+        }
+    }
+
+    /// This window's part of `render_brief`.
+    fn window_render_brief(&self) {
         let page = &self.changes.brief;
         self.refresh_brief_title();
         self.reconcile_brief_comments();

@@ -164,6 +164,13 @@ impl Workspace {
     /// what it shows counts as seen; the rows that were new when they opened it
     /// stay marked until they leave it.
     pub(super) fn render_pr_updates(&self) {
+        for window in self.all_windows() {
+            window.window_render_pr_updates();
+        }
+    }
+
+    /// This window's part of `render_pr_updates`.
+    fn window_render_pr_updates(&self) {
         let all_updates = self.pr_update_list();
         self.set_pr_updates_tab_visible(!all_updates.is_empty());
         let (updates, closed): (Vec<_>, Vec<_>) = {
