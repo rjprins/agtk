@@ -61,6 +61,8 @@ impl Workspace {
         window.new_shell_button.set_sensitive(true);
         window.menus.enable_surfaces();
         window.launch_button.set_sensitive(true);
+        // The main window enables focus mode once the sessions load; they already have.
+        window.settle_focus_mode();
         // A new window takes the focus, so control requests go to it.
         window.last_active_window.set(window.window_id);
         window.window.present();
