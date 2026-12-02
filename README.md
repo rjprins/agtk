@@ -111,6 +111,7 @@ Optional tools:
 
 - Pin one session to the right sidebar to keep it in view next to the session you work in. See [Pinned session](#pinned-session).
 - Show only the sessions you work on now, and hide the rest until you are done. See [Focus mode](#focus-mode).
+- Open a second window on the same sessions, for example on another monitor. See [More windows](#more-windows).
 
 Sessions do not survive a reboot, and terminal scrollback is not saved. After a reboot, agtk lists the sessions that were open and offers to start them again: agents resume their conversation, shells open in the same directory. Later, press Enter in the terminal of an exited agent to resume it.
 
@@ -145,6 +146,17 @@ Focus mode shows only the sessions you choose in the session list. The other ses
 - agtk remembers focus mode and the set when it restarts. When you exit, agtk keeps the set for the next time.
 - Run `agtkctl focus enter SESSION_ID...` and `agtkctl focus exit`. An agent can use the MCP tools `enter_focus_mode` and `exit_focus_mode`, for example at the start and end of a focus block. `agtkctl state` and `list_sessions` give `focusMode`, with `active` and `sessionIds`.
 - While focus mode is on, `select_session`, `open_diff` and `open_file` refuse a hidden session.
+
+### More windows
+
+A second window shows the same sessions, for example on another monitor.
+
+- Choose New Window in the main menu, or press `Ctrl+Shift+N`.
+- Every window lists every session. Each window has its own selected session, tabs, right sidebar, pinned session and focus mode.
+- A terminal shows in one window at a time. Selecting a session that another window shows moves it to your window. The other window then says where it went, with a Show Here button to take it back.
+- Closing an extra window moves its terminals back to the main window. Closing the main window quits agtk.
+- agtk only remembers the main window's layout when it restarts: its size, selected session, pinned session and focus mode.
+- `agtkctl` commands and MCP tools act on the window you used last.
 
 ### Terminal
 

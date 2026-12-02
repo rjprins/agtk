@@ -82,6 +82,9 @@ impl Workspace {
     pub(super) fn install_brief_actions(&self) {
         let workspace = self.clone();
         glib::timeout_add_local(BRIEF_TITLE_INTERVAL, move || {
+            if !workspace.is_open() {
+                return glib::ControlFlow::Break;
+            }
             workspace.refresh_brief_title();
             glib::ControlFlow::Continue
         });
@@ -516,7 +519,7 @@ impl Workspace {
     }
 
     /// This window's part of `render_brief`.
-    fn window_render_brief(&self) {
+    pub(super) fn window_render_brief(&self) {
         let page = &self.changes.brief;
         self.refresh_brief_title();
         self.reconcile_brief_comments();

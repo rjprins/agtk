@@ -69,6 +69,7 @@ impl Workspace {
             self.changes.show_remembered_page(&context);
         }
         self.refresh_usage();
+        self.claim_session_page(session_id);
         self.stack.set_visible_child_name(session_id);
         self.session_context_bar.set_visible(true);
         self.context_pr.set_visible(true);
@@ -90,7 +91,7 @@ impl Workspace {
         // The Updates page shows the selected session's project.
         self.render_pr_updates();
         self.search_button.set_sensitive(true);
-        self.save_preference("selectedSessionId", serde_json::json!(session_id));
+        self.save_window_preference("selectedSessionId", serde_json::json!(session_id));
         self.render_workspace_tabs();
         self.refresh_changes();
         self.update_emacs_actions();
@@ -321,7 +322,7 @@ impl Workspace {
         self.list.select_row(Some(&row));
         self.suppress_session_activation.set(false);
         *self.selected_session.borrow_mut() = Some(session_id.to_owned());
-        self.save_preference("selectedSessionId", serde_json::json!(session_id));
+        self.save_window_preference("selectedSessionId", serde_json::json!(session_id));
         self.render_workspace_tabs();
         self.render_history(Some(session_id));
         self.refresh_selected_pr_context(session_id);

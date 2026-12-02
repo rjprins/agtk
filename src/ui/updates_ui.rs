@@ -170,7 +170,7 @@ impl Workspace {
     }
 
     /// This window's part of `render_pr_updates`.
-    fn window_render_pr_updates(&self) {
+    pub(super) fn window_render_pr_updates(&self) {
         let all_updates = self.pr_update_list();
         self.set_pr_updates_tab_visible(!all_updates.is_empty());
         let (updates, closed): (Vec<_>, Vec<_>) = {

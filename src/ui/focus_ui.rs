@@ -207,7 +207,7 @@ impl Workspace {
 
     fn save_focus_mode(&self) {
         let value = self.focus.borrow().to_value();
-        self.save_preference(focus::PREFERENCE_KEY, value);
+        self.save_window_preference(focus::PREFERENCE_KEY, value);
     }
 
     fn refresh_focus_controls(&self) {

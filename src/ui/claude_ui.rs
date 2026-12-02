@@ -221,7 +221,7 @@ impl Workspace {
     }
 
     /// This window's part of `render_claude_preset_menu`.
-    fn window_render_claude_preset_menu(&self) {
+    pub(super) fn window_render_claude_preset_menu(&self) {
         while let Some(child) = self.claude_model_list.first_child() {
             self.claude_model_list.remove(&child);
         }

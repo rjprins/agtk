@@ -249,13 +249,6 @@ impl Workspace {
         });
     }
 
-    /// Only the main window's pin is restored at startup, so only it is saved.
-    fn save_pinned_preference(&self, value: serde_json::Value) {
-        if self.is_main_window() {
-            self.save_preference(PINNED_SESSION_PREFERENCE, value);
-        }
-    }
-
     pub(super) fn pinned_session_id(&self) -> Option<String> {
         self.pinned_session.borrow().clone()
     }
@@ -306,7 +299,7 @@ impl Workspace {
         self.unpin_session(false);
         let was_selected = self.selected_session_id().as_deref() == Some(id);
         let fallback = self.detach_workspace_session(id);
-        self.stack.remove(&page);
+        self.take_session_page(id);
         self.changes.pinned.show(&page, &label, &state_label);
         // The row stays in the list and now leads to the panel.
         self.list.unselect_row(&row);
@@ -315,7 +308,7 @@ impl Workspace {
         self.mark_pinned_row(id, true);
         self.apply_session_font(id);
         self.apply_session_state(id);
-        self.save_pinned_preference(serde_json::json!(id));
+        self.save_window_preference(PINNED_SESSION_PREFERENCE, serde_json::json!(id));
         if was_selected {
             self.select_another_session(fallback);
         }
@@ -335,7 +328,7 @@ impl Workspace {
     pub(super) fn unpin_session(&self, select: bool) -> Option<String> {
         let id = self.pinned_session.borrow_mut().take()?;
         self.changes.pinned.clear();
-        self.save_pinned_preference(serde_json::Value::Null);
+        self.save_window_preference(PINNED_SESSION_PREFERENCE, serde_json::Value::Null);
         let view = self.sessions.borrow().get(&id).and_then(|session| {
             let row = session.row(self.window_id)?;
             Some((session.page.clone(), row.row.clone()))
@@ -360,7 +353,7 @@ impl Workspace {
     pub(super) fn forget_pinned_session(&self) {
         if self.pinned_session.borrow_mut().take().is_some() {
             self.changes.pinned.clear();
-            self.save_pinned_preference(serde_json::Value::Null);
+            self.save_window_preference(PINNED_SESSION_PREFERENCE, serde_json::Value::Null);
         }
     }
 
@@ -430,7 +423,7 @@ impl Workspace {
     }
 
     /// Marks the row of the pinned session and names what its menu entry does.
-    fn mark_pinned_row(&self, id: &str, pinned: bool) {
+    pub(super) fn mark_pinned_row(&self, id: &str, pinned: bool) {
         let Some(row) = self.session_row(id) else {
             return;
         };

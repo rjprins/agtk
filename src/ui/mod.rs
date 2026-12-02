@@ -89,6 +89,7 @@ mod status_ui;
 mod style;
 mod visits_ui;
 mod window_size;
+mod windows_ui;
 mod workspace_tabs_ui;
 mod worktrees_ui;
 
@@ -253,6 +254,8 @@ struct Workspace {
     windows: Rc<RefCell<Vec<Workspace>>>,
     /// Keys this window's rows in `SessionView::rows`.
     window_id: u64,
+    /// The window used last, which control requests act on.
+    last_active_window: Rc<Cell<u64>>,
 }
 
 /// What every window shares: the sessions, their hosts and what is kept about them.
@@ -292,6 +295,7 @@ struct SharedState {
     brief_hidden_expanded: Rc<Cell<bool>>,
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
     windows: Rc<RefCell<Vec<Workspace>>>,
+    last_active_window: Rc<Cell<u64>>,
 }
 
 impl SharedState {
@@ -337,6 +341,7 @@ impl SharedState {
             brief_hidden_expanded: Rc::default(),
             brief_collapsed_sections: Rc::default(),
             windows: Rc::default(),
+            last_active_window: Rc::default(),
         }
     }
 
@@ -378,6 +383,7 @@ impl SharedState {
             brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
             brief_collapsed_sections: workspace.brief_collapsed_sections.clone(),
             windows: workspace.windows.clone(),
+            last_active_window: workspace.last_active_window.clone(),
         }
     }
 }
@@ -837,12 +843,14 @@ fn build_window(shared: SharedState) -> Workspace {
         .ok()
         .flatten();
     let size = window_size::WindowSize::from_preference(stored_size.as_ref());
+    let is_main = shared.windows.borrow().is_empty();
     let window = adw::ApplicationWindow::builder()
         .application(app)
         .title("agtk")
         .default_width(size.width)
         .default_height(size.height)
-        .maximized(size.maximized)
+        // Another window is for beside the main one, often on another monitor.
+        .maximized(size.maximized && is_main)
         .content(&overlay)
         .build();
     // A half-screen tile gives the terminal the room; the toggle still shows the sidebar.
@@ -860,8 +868,6 @@ fn build_window(shared: SharedState) -> Workspace {
     ));
     changes_narrow.add_setter(&changes.split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(changes_narrow);
-    let close_application = app.clone();
-    window.connect_close_request(move |_| quit_on_main_window_close(|| close_application.quit()));
 
     let claude_model_window =
         modal::Modal::new(&window, "Claude Model", 520, 340, &claude_model_surface);
@@ -911,6 +917,7 @@ fn build_window(shared: SharedState) -> Workspace {
         brief_collapsed_sections: shared.brief_collapsed_sections,
         windows: shared.windows,
         window_id: next_window_id(),
+        last_active_window: shared.last_active_window,
         window: window.clone(),
         list: list.clone(),
         sidebar_model: gio::ListStore::new::<gtk::StringObject>(),
@@ -1057,9 +1064,14 @@ fn build_window(shared: SharedState) -> Workspace {
     window.connect_maximized_notify(remember_window_size);
     let closing_workspace = workspace.clone();
     window.connect_close_request(move |_| {
+        if !is_main {
+            closing_workspace.close_window_view();
+            return glib::Propagation::Proceed;
+        }
         // Quitting stops the I/O worker before a queued write lands, so write now.
         closing_workspace.save_window_size(true);
-        glib::Propagation::Proceed
+        let application = closing_workspace.application.clone();
+        quit_on_main_window_close(|| application.quit())
     });
     let changes_width_workspace = workspace.clone();
     changes
@@ -1234,6 +1246,9 @@ fn build_window(shared: SharedState) -> Workspace {
                 .visible_child_name()
                 .as_deref()
                 == Some("changes-diff");
+        if !changes_refresh_workspace.is_open() {
+            return glib::ControlFlow::Break;
+        }
         if visible && changes_refresh_workspace.window.is_active() {
             changes_refresh_workspace.refresh_changes();
         }
@@ -1246,6 +1261,11 @@ fn build_window(shared: SharedState) -> Workspace {
     workspace.install_focus_mode();
     workspace.install_pr_updates();
     workspace.install_shortcut_actions();
+    workspace.install_window_actions();
+    workspace.stack.add_named(
+        &workspace.elsewhere_page(),
+        Some(windows_ui::ELSEWHERE_PAGE),
+    );
     workspace.windows.borrow_mut().push(workspace.clone());
     workspace
 }
@@ -1271,26 +1291,43 @@ impl Workspace {
     }
 
     fn remove_session_view(&self, id: &str) {
-        let was_selected = self.selected_session_id().as_deref() == Some(id);
-        let was_pinned = self.is_pinned(id);
+        let holder = self.window_holding(id);
+        let windows = self
+            .all_windows()
+            .into_iter()
+            .map(|window| {
+                let was_selected = window.selected_session_id().as_deref() == Some(id);
+                (window, was_selected)
+            })
+            .collect::<Vec<_>>();
         let Some(session) = self.sessions.borrow_mut().remove(id) else {
             return;
         };
         if self.session_pr_cache.borrow_mut().remove(id).is_some() {
             self.save_session_pr_cache();
         }
-        let fallback = self.detach_workspace_session(id);
-        self.focus_forget(id);
-        if was_pinned {
-            self.forget_pinned_session();
-        } else {
-            self.stack.remove(&session.page);
+        let fallbacks = windows
+            .into_iter()
+            .map(|(window, was_selected)| {
+                let fallback = window.detach_workspace_session(id);
+                window.focus_forget(id);
+                (window, was_selected, fallback)
+            })
+            .collect::<Vec<_>>();
+        if let Some(holder) = holder {
+            if holder.is_pinned(id) {
+                holder.forget_pinned_session();
+            } else {
+                holder.stack.remove(&session.page);
+            }
         }
         self.rebuild_sidebar();
-        if was_selected {
-            self.select_another_session(fallback);
+        for (window, was_selected, fallback) in fallbacks {
+            if was_selected {
+                window.select_another_session(fallback);
+            }
+            window.render_workspace_tabs();
         }
-        self.render_workspace_tabs();
     }
 
     /// Takes a session out of the main area's tabs, and drops the diffs and
@@ -1328,7 +1365,13 @@ impl Workspace {
                     .is_some_and(|row| row.row.is_selectable())
                     && !self.focus_hides(&session.record.id)
             })
-            .min_by_key(|session| session.record.position)
+            // Taking a session another window shows would leave that one empty.
+            .min_by_key(|session| {
+                (
+                    self.shown_in_other_window(&session.record.id),
+                    session.record.position,
+                )
+            })
             .and_then(|session| session.row(self.window_id))
             .map(|row| row.row.clone());
         if let Some(row) = row {
@@ -1356,7 +1399,7 @@ impl Workspace {
             self.invalidate_changes("empty", "Select an agent to inspect its worktree");
             self.update_emacs_actions();
             self.update_claude_actions();
-            self.save_preference("selectedSessionId", serde_json::Value::Null);
+            self.save_window_preference("selectedSessionId", serde_json::Value::Null);
         }
     }
 
@@ -1508,6 +1551,9 @@ impl Workspace {
     }
 
     fn save_window_size(&self, immediately: bool) {
+        if !self.is_main_window() {
+            return;
+        }
         let (width, height) = self.window.default_size();
         let size = window_size::WindowSize {
             width,

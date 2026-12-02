@@ -261,6 +261,9 @@ impl Workspace {
         self.refresh_account_quota();
         let workspace = self.clone();
         glib::timeout_add_local(Duration::from_secs(2), move || {
+            if !workspace.is_open() {
+                return glib::ControlFlow::Break;
+            }
             workspace.refresh_usage();
             workspace.render_account_quota();
             if workspace

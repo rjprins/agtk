@@ -1,0 +1,242 @@
+//! More windows over the same sessions. Every window lists every session,
+//! and a session's terminal shows in one window at a time: selecting it in
+//! another window moves it there.
+
+use super::*;
+
+/// What a window shows while its selected session is open in another window.
+pub(super) const ELSEWHERE_PAGE: &str = "elsewhere";
+
+impl Workspace {
+    pub(super) fn install_window_actions(&self) {
+        self.add_action("new-window", true, |workspace| workspace.open_new_window());
+        self.application
+            .set_accels_for_action("win.new-window", &["<Control><Shift>n"]);
+    }
+
+    /// The page with a button that brings the selected session back here.
+    pub(super) fn elsewhere_page(&self) -> adw::StatusPage {
+        let bring_back = gtk::Button::builder()
+            .label("Show Here")
+            .halign(gtk::Align::Center)
+            .build();
+        bring_back.add_css_class("pill");
+        bring_back.add_css_class("suggested-action");
+        let workspace = self.clone();
+        bring_back.connect_clicked(move |_| {
+            if let Some(id) = workspace.selected_session_id() {
+                workspace.activate_session(&id);
+            }
+        });
+        adw::StatusPage::builder()
+            .icon_name("window-new-symbolic")
+            .title("Open in Another Window")
+            .description("This session shows in another agtk window.")
+            .child(&bring_back)
+            .build()
+    }
+
+    /// Opens another window over the same sessions, with nothing selected yet.
+    pub(super) fn open_new_window(&self) {
+        let window = build_window(SharedState::of(self));
+        window.copy_layout_from(self);
+        let sessions = self
+            .sessions
+            .borrow()
+            .values()
+            .map(|session| (session.record.clone(), session.terminal.clone()))
+            .collect::<Vec<_>>();
+        for (record, terminal) in sessions {
+            let row = window.build_session_row(&record, &terminal);
+            if let Some(session) = self.sessions.borrow_mut().get_mut(&record.id) {
+                session.rows.insert(window.window_id, row);
+            }
+            window.apply_session_state(&record.id);
+            window.refresh_session_pr_button(&record.id);
+        }
+        window.update_pr_indicator();
+        window.window_render_brief();
+        window.window_render_pr_updates();
+        window.window_render_claude_preset_menu();
+        window.new_shell_button.set_sensitive(true);
+        window.menus.enable_surfaces();
+        window.launch_button.set_sensitive(true);
+        // A new window takes the focus, so control requests go to it.
+        window.last_active_window.set(window.window_id);
+        window.window.present();
+    }
+
+    /// Starts a new window laid out like this one.
+    fn copy_layout_from(&self, source: &Workspace) {
+        self.load_dialog_sizes();
+        self.apply_appearance();
+        self.sidebar_split
+            .set_position(source.sidebar_split.position());
+        self.changes
+            .split
+            .set_max_sidebar_width(source.changes.split.max_sidebar_width());
+        {
+            let source_state = source.changes.state.borrow();
+            let mut state = self.changes.state.borrow_mut();
+            state.base_ref_by_context = source_state.base_ref_by_context.clone();
+            state.page_by_context = source_state.page_by_context.clone();
+        }
+        self.changes.updating_base.set(true);
+        self.changes
+            .commits_ago
+            .set_value(source.changes.commits_ago.value());
+        self.changes.updating_base.set(false);
+        self.markdown_preview.set(source.markdown_preview.get());
+        self.auto_reload.set_active(source.auto_reload.is_active());
+        let recent_first = source.changes.explorer.recent_first.is_active();
+        self.changes.explorer.set_recent_first(recent_first);
+        self.changes.explorer.recent_first.set_active(recent_first);
+        if let Some(page) = source.changes.pages.visible_child_name() {
+            self.changes.pages.set_visible_child_name(&page);
+        }
+    }
+
+    /// The window the session's terminal is in, in its main area or its panel.
+    pub(super) fn window_holding(&self, id: &str) -> Option<Workspace> {
+        let page = self.sessions.borrow().get(id)?.page.clone();
+        self.all_windows().into_iter().find(|window| {
+            window.is_pinned(id)
+                || window
+                    .stack
+                    .child_by_name(id)
+                    .is_some_and(|child| child == page)
+        })
+    }
+
+    /// Moves the session's terminal into this window's main area, from
+    /// wherever it is. Returns false when it already was here.
+    pub(super) fn claim_session_page(&self, id: &str) -> bool {
+        let Some(page) = self.sessions.borrow().get(id).map(|s| s.page.clone()) else {
+            return false;
+        };
+        if self
+            .stack
+            .child_by_name(id)
+            .is_some_and(|child| child == page)
+        {
+            return false;
+        }
+        self.take_session_page(id);
+        self.stack.add_named(&page, Some(id));
+        self.apply_session_font(id);
+        true
+    }
+
+    /// Whether another window has the session's terminal in front.
+    pub(super) fn shown_in_other_window(&self, id: &str) -> bool {
+        self.window_holding(id).is_some_and(|holder| {
+            holder.window_id != self.window_id
+                && (holder.is_pinned(id)
+                    || holder.stack.visible_child_name().as_deref() == Some(id))
+        })
+    }
+
+    /// Whether some window has the session in its panel.
+    pub(super) fn pinned_in_any_window(&self, id: &str) -> bool {
+        self.all_windows().iter().any(|window| window.is_pinned(id))
+    }
+
+    /// Takes the session's terminal out of whichever window holds it.
+    pub(super) fn take_session_page(&self, id: &str) {
+        if let Some(holder) = self.window_holding(id) {
+            holder.release_session_page(id, holder.window_id != self.window_id);
+        }
+    }
+
+    /// Gives up the session's terminal, keeping the row. When it `moved` to
+    /// another window, a window that was showing it says where it went.
+    fn release_session_page(&self, id: &str, moved: bool) {
+        if self.is_pinned(id) {
+            self.pinned_session.borrow_mut().take();
+            self.changes.pinned.clear();
+            self.save_window_preference(
+                pinned_ui::PINNED_SESSION_PREFERENCE,
+                serde_json::Value::Null,
+            );
+            if let Some(row) = self.session_row(id) {
+                row.row.set_selectable(true);
+            }
+            self.mark_pinned_row(id, false);
+            if self.focus_is_active() {
+                self.window_rebuild_sidebar();
+            }
+            return;
+        }
+        let showing = self.stack.visible_child_name().as_deref() == Some(id);
+        let page = self.sessions.borrow().get(id).map(|s| s.page.clone());
+        if let Some(page) = page {
+            self.stack.remove(&page);
+        }
+        if showing && moved {
+            self.stack.set_visible_child_name(ELSEWHERE_PAGE);
+        }
+    }
+
+    /// A window other than the main one closed: hands its terminals to the
+    /// main window and forgets its rows.
+    pub(super) fn close_window_view(&self) {
+        let Some(main) = self.all_windows().into_iter().next() else {
+            return;
+        };
+        self.windows
+            .borrow_mut()
+            .retain(|window| window.window_id != self.window_id);
+        let ids = self.sessions.borrow().keys().cloned().collect::<Vec<_>>();
+        for id in &ids {
+            let held_here = self.is_pinned(id)
+                || self.sessions.borrow().get(id).is_some_and(|session| {
+                    self.stack
+                        .child_by_name(id)
+                        .is_some_and(|child| child == session.page)
+                });
+            if held_here {
+                self.release_session_page(id, true);
+                let page = self.sessions.borrow().get(id).map(|s| s.page.clone());
+                if let Some(page) = page {
+                    main.stack.add_named(&page, Some(id));
+                }
+            }
+        }
+        for session in self.sessions.borrow_mut().values_mut() {
+            session.rows.remove(&self.window_id);
+        }
+        // The main window may have been showing where its session went.
+        if main.stack.visible_child_name().as_deref() == Some(ELSEWHERE_PAGE)
+            && let Some(id) = main.selected_session_id()
+        {
+            main.activate_session(&id);
+        }
+    }
+
+    /// Whether this window is still open; timers of a closed one stop.
+    pub(super) fn is_open(&self) -> bool {
+        self.windows
+            .borrow()
+            .iter()
+            .any(|window| window.window_id == self.window_id)
+    }
+
+    /// The window control requests act on: the one used last.
+    pub(super) fn control_window(&self) -> Workspace {
+        let windows = self.all_windows();
+        let last = self.last_active_window.get();
+        windows
+            .iter()
+            .find(|window| window.window_id == last)
+            .or_else(|| windows.first())
+            .cloned()
+            .unwrap_or_else(|| self.clone())
+    }
+
+    /// Saves a preference that only the main window's layout restores.
+    pub(super) fn save_window_preference(&self, key: &'static str, value: serde_json::Value) {
+        if self.is_main_window() {
+            self.save_preference(key, value);
+        }
+    }
+}

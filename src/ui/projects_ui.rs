@@ -272,7 +272,7 @@ impl Workspace {
     }
 
     /// This window's part of `rebuild_sidebar`.
-    fn window_rebuild_sidebar(&self) {
+    pub(super) fn window_rebuild_sidebar(&self) {
         let projects = self.project_summaries();
         self.menus.worktrees.set_enabled(!projects.is_empty());
         let (projects, inactive): (Vec<_>, Vec<_>) =
