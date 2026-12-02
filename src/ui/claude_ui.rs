@@ -215,6 +215,13 @@ impl Workspace {
     }
 
     fn render_claude_preset_menu(&self) {
+        for window in self.all_windows() {
+            window.window_render_claude_preset_menu();
+        }
+    }
+
+    /// This window's part of `render_claude_preset_menu`.
+    fn window_render_claude_preset_menu(&self) {
         while let Some(child) = self.claude_model_list.first_child() {
             self.claude_model_list.remove(&child);
         }

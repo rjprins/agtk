@@ -34,7 +34,9 @@ impl Workspace {
         };
         if name.trim() != name || !(1..=80).contains(&name.chars().count()) {
             if let Some(session) = self.sessions.borrow().get(id) {
-                session.label.set_text(&session.record.name);
+                for row in session.all_rows() {
+                    row.label.set_text(&session.record.name);
+                }
             }
             self.report_failure(
                 pending,
@@ -62,7 +64,9 @@ impl Workspace {
                     if let Some(session) = workspace.sessions.borrow_mut().get_mut(&updated.id) {
                         session.record.name = updated.name.clone();
                         session.record.renamed = true;
-                        session.label.set_text(&updated.name);
+                        for row in session.all_rows() {
+                            row.label.set_text(&updated.name);
+                        }
                         if matches!(
                             session.record.kind,
                             SessionKind::Claude | SessionKind::Codex
@@ -102,12 +106,7 @@ impl Workspace {
     /// Waits for a finished turn so `/rename` never lands in a running turn or a prompt.
     /// Swaps the row title for an inline editor; finishing the edit renames the session.
     pub(super) fn start_session_rename(&self, id: &str) {
-        let Some(label) = self
-            .sessions
-            .borrow()
-            .get(id)
-            .map(|session| session.label.clone())
-        else {
+        let Some(label) = self.session_row(id).map(|row| row.label) else {
             return;
         };
         let Some(details) = label.parent().and_downcast::<gtk::Box>() else {
@@ -449,7 +448,9 @@ impl Workspace {
                     let row = {
                         let sessions = workspace.sessions.borrow();
                         let shows = |s: &&SessionView| {
-                            s.row.is_selectable() && !workspace.focus_hides(&s.record.id)
+                            s.row(workspace.window_id)
+                                .is_some_and(|row| row.row.is_selectable())
+                                && !workspace.focus_hides(&s.record.id)
                         };
                         let in_main_area =
                             |id: Option<String>| id.and_then(|id| sessions.get(&id)).filter(shows);
@@ -461,7 +462,8 @@ impl Workspace {
                                     .filter(shows)
                                     .min_by_key(|s| s.record.position)
                             })
-                            .map(|s| s.row.clone())
+                            .and_then(|s| s.row(workspace.window_id))
+                            .map(|row| row.row.clone())
                     };
                     if let Some(row) = row {
                         workspace.list.select_row(Some(&row));
@@ -1088,6 +1090,180 @@ impl Workspace {
         );
     }
 
+    /// Builds this window's row for a session.
+    pub(super) fn build_session_row(
+        &self,
+        record: &SessionRecord,
+        terminal: &vte::Terminal,
+    ) -> SessionRow {
+        let id = record.id.clone();
+        let name = if record.state == SessionState::Exited {
+            format!("{} (exited)", record.name)
+        } else {
+            record.name.clone()
+        };
+        let row = gtk::ListBoxRow::new();
+        row.set_widget_name(&id);
+        row.set_focus_on_click(false);
+        focus_terminal_on_row_activation(&row, terminal);
+        let repeat_click = gtk::GestureClick::new();
+        repeat_click.set_button(1);
+        let repeat_workspace = self.clone();
+        let repeat_id = id.clone();
+        repeat_click.connect_pressed(move |_, _, _, _| {
+            if repeat_workspace.selected_session_id().as_deref() == Some(repeat_id.as_str())
+                && repeat_workspace.stack.visible_child_name().as_deref() == Some("changes-diff")
+            {
+                repeat_workspace.activate_session(&repeat_id);
+            }
+        });
+        row.add_controller(repeat_click);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let kind = provider_icons::session_icon(record.kind, &record.program);
+        kind.set_valign(gtk::Align::Center);
+        content.append(&kind);
+        let mainline = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        mainline.set_hexpand(true);
+        mainline.set_valign(gtk::Align::Center);
+        let primary = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let label = gtk::Label::new(Some(&name));
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.add_css_class("session-title");
+        primary.append(&label);
+        let pin_mark = gtk::Image::from_icon_name("view-pin-symbolic");
+        pin_mark.set_pixel_size(12);
+        pin_mark.set_margin_start(6);
+        pin_mark.add_css_class("dim-label");
+        pin_mark.set_tooltip_text(Some("Pinned to the side panel"));
+        pin_mark.set_visible(false);
+        primary.append(&pin_mark);
+        mainline.append(&primary);
+        let worktree_label = gtk::Label::new(None);
+        worktree_label.set_xalign(0.0);
+        worktree_label.add_css_class("caption");
+        worktree_label.add_css_class("dim-label");
+        show_worktree_caption(&worktree_label, record);
+        mainline.append(&worktree_label);
+        content.append(&mainline);
+        // The caption carries the PR's author and subject; the number is in the tooltip.
+        let pr_label = gtk::Label::new(Some("PR"));
+        let pr_contents = gtk::Overlay::new();
+        pr_contents.set_child(Some(&pr_label));
+        let pr_attention_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        pr_attention_dot.add_css_class("attention-dot");
+        pr_attention_dot.set_halign(gtk::Align::End);
+        pr_attention_dot.set_valign(gtk::Align::Start);
+        pr_attention_dot.set_visible(false);
+        pr_contents.add_overlay(&pr_attention_dot);
+        // An overlay, so that the button and its letters stay put when it appears.
+        let pr_approved_mark = gtk::Image::from_icon_name("object-select-symbolic");
+        pr_approved_mark.set_pixel_size(12);
+        pr_approved_mark.add_css_class("pr-approved");
+        pr_approved_mark.set_halign(gtk::Align::Start);
+        pr_approved_mark.set_valign(gtk::Align::Center);
+        pr_approved_mark.set_visible(false);
+        pr_contents.add_overlay(&pr_approved_mark);
+        let pr_button = gtk::Button::builder().child(&pr_contents).build();
+        pr_button.add_css_class("flat");
+        pr_button.add_css_class("accent");
+        pr_button.add_css_class("caption");
+        pr_button.set_valign(gtk::Align::Center);
+        pr_button.set_visible(false);
+        let pr_workspace = self.clone();
+        let pr_id = id.clone();
+        pr_button.connect_clicked(move |_| pr_workspace.open_session_pr(&pr_id));
+        content.append(&pr_button);
+        let elapsed_label = gtk::Label::new(None);
+        elapsed_label.add_css_class("caption");
+        elapsed_label.add_css_class("dim-label");
+        elapsed_label.add_css_class("numeric");
+        // A fixed width, so the PR button stays put and lines up across rows.
+        elapsed_label.set_width_chars(3);
+        elapsed_label.set_xalign(1.0);
+        elapsed_label.set_valign(gtk::Align::Center);
+        content.append(&elapsed_label);
+        let state_label = gtk::Label::new(None);
+        state_label.add_css_class("session-state");
+        state_label.set_valign(gtk::Align::Center);
+        content.append(&state_label);
+
+        // Rename, launch-here and close live in one menu, from the overflow button or a right-click.
+        let menu = gio::Menu::new();
+        let edit_section = gio::Menu::new();
+        edit_section.append_item(&menus::targeted_item("Rename…", "win.session-rename", &id));
+        if record.worktree_path.is_some() || record.cwd.is_some() {
+            edit_section.append_item(&menus::targeted_item(
+                "Change Worktree…",
+                "win.session-worktree",
+                &id,
+            ));
+        }
+        if matches!(record.kind, SessionKind::Claude | SessionKind::Codex) {
+            edit_section.append_item(&menus::targeted_item(
+                "Resume Conversation",
+                "win.session-resume",
+                &id,
+            ));
+            edit_section.append_item(&menus::targeted_item(
+                "Fork Conversation",
+                "win.session-fork",
+                &id,
+            ));
+            edit_section.append_item(&menus::targeted_item(
+                "Restart Agent",
+                "win.session-restart",
+                &id,
+            ));
+        }
+        if record.project_root.is_some() {
+            edit_section.append_item(&menus::targeted_item(
+                "Launch in This Worktree…",
+                "win.session-launch-here",
+                &id,
+            ));
+            edit_section.append_item(&menus::targeted_item(
+                "Open Pull Request",
+                "win.session-open-pr",
+                &id,
+            ));
+        }
+        menu.append_section(None, &edit_section);
+        let pin_menu = gio::Menu::new();
+        pin_menu.append_item(&pinned_ui::pin_menu_item(&id, false));
+        menu.append_section(None, &pin_menu);
+        let close_section = gio::Menu::new();
+        close_section.append_item(&menus::targeted_item(
+            "Close Session",
+            "win.session-close",
+            &id,
+        ));
+        menu.append_section(None, &close_section);
+        let actions = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .tooltip_text("Session actions")
+            .build();
+        actions.add_css_class("flat");
+        content.append(&actions);
+        row.set_child(Some(&content));
+        menus::open_menu_on_right_click(&row, &actions);
+        self.enable_session_drag(&row, &id);
+        SessionRow {
+            row,
+            label,
+            pin_mark,
+            pin_menu,
+            worktree_label,
+            state_label,
+            elapsed_label,
+            pr_button,
+            pr_attention_dot,
+            pr_approved_mark,
+        }
+    }
+
     /// Rows drag their session id; dropping on another row moves the session
     /// there, into that row's project if it can join it.
     fn enable_session_drag(&self, row: &gtk::ListBoxRow, id: &str) {
@@ -1205,9 +1381,10 @@ impl Workspace {
                 sessions.get_mut(&eof_id).map(|session| {
                     session.record.state = SessionState::Exited;
                     session.record.state_changed_at = now_millis();
-                    session
-                        .label
-                        .set_text(&format!("{} (exited)", session.record.name));
+                    for row in session.all_rows() {
+                        row.label
+                            .set_text(&format!("{} (exited)", session.record.name));
+                    }
                     session.control.take();
                     session.record.clone()
                 })
@@ -1253,159 +1430,17 @@ impl Workspace {
         let page = terminal_page(&terminal);
         self.stack.add_named(&page, Some(&id));
 
-        let name = if record.state == SessionState::Exited {
-            format!("{} (exited)", record.name)
-        } else {
-            record.name.clone()
-        };
-        let row = gtk::ListBoxRow::new();
-        row.set_widget_name(&id);
-        row.set_focus_on_click(false);
-        focus_terminal_on_row_activation(&row, &terminal);
-        let repeat_click = gtk::GestureClick::new();
-        repeat_click.set_button(1);
-        let repeat_workspace = self.clone();
-        let repeat_id = id.clone();
-        repeat_click.connect_pressed(move |_, _, _, _| {
-            if repeat_workspace.selected_session_id().as_deref() == Some(repeat_id.as_str())
-                && repeat_workspace.stack.visible_child_name().as_deref() == Some("changes-diff")
-            {
-                repeat_workspace.activate_session(&repeat_id);
-            }
-        });
-        row.add_controller(repeat_click);
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let kind = provider_icons::session_icon(record.kind, &record.program);
-        kind.set_valign(gtk::Align::Center);
-        content.append(&kind);
-        let mainline = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        mainline.set_hexpand(true);
-        mainline.set_valign(gtk::Align::Center);
-        let primary = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let label = gtk::Label::new(Some(&name));
-        label.set_xalign(0.0);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.add_css_class("session-title");
-        primary.append(&label);
-        let pin_mark = gtk::Image::from_icon_name("view-pin-symbolic");
-        pin_mark.set_pixel_size(12);
-        pin_mark.set_margin_start(6);
-        pin_mark.add_css_class("dim-label");
-        pin_mark.set_tooltip_text(Some("Pinned to the side panel"));
-        pin_mark.set_visible(false);
-        primary.append(&pin_mark);
-        mainline.append(&primary);
-        let worktree_label = gtk::Label::new(None);
-        worktree_label.set_xalign(0.0);
-        worktree_label.add_css_class("caption");
-        worktree_label.add_css_class("dim-label");
-        show_worktree_caption(&worktree_label, &record);
-        mainline.append(&worktree_label);
-        content.append(&mainline);
-        // The caption carries the PR's author and subject; the number is in the tooltip.
-        let pr_label = gtk::Label::new(Some("PR"));
-        let pr_contents = gtk::Overlay::new();
-        pr_contents.set_child(Some(&pr_label));
-        let pr_attention_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        pr_attention_dot.add_css_class("attention-dot");
-        pr_attention_dot.set_halign(gtk::Align::End);
-        pr_attention_dot.set_valign(gtk::Align::Start);
-        pr_attention_dot.set_visible(false);
-        pr_contents.add_overlay(&pr_attention_dot);
-        // An overlay, so that the button and its letters stay put when it appears.
-        let pr_approved_mark = gtk::Image::from_icon_name("object-select-symbolic");
-        pr_approved_mark.set_pixel_size(12);
-        pr_approved_mark.add_css_class("pr-approved");
-        pr_approved_mark.set_halign(gtk::Align::Start);
-        pr_approved_mark.set_valign(gtk::Align::Center);
-        pr_approved_mark.set_visible(false);
-        pr_contents.add_overlay(&pr_approved_mark);
-        let pr_button = gtk::Button::builder().child(&pr_contents).build();
-        pr_button.add_css_class("flat");
-        pr_button.add_css_class("accent");
-        pr_button.add_css_class("caption");
-        pr_button.set_valign(gtk::Align::Center);
-        pr_button.set_visible(false);
-        let pr_workspace = self.clone();
-        let pr_id = id.clone();
-        pr_button.connect_clicked(move |_| pr_workspace.open_session_pr(&pr_id));
-        content.append(&pr_button);
-        let elapsed_label = gtk::Label::new(None);
-        elapsed_label.add_css_class("caption");
-        elapsed_label.add_css_class("dim-label");
-        elapsed_label.add_css_class("numeric");
-        // A fixed width, so the PR button stays put and lines up across rows.
-        elapsed_label.set_width_chars(3);
-        elapsed_label.set_xalign(1.0);
-        elapsed_label.set_valign(gtk::Align::Center);
-        content.append(&elapsed_label);
-        let state_label = gtk::Label::new(None);
-        state_label.add_css_class("session-state");
-        state_label.set_valign(gtk::Align::Center);
-        content.append(&state_label);
-
-        // Rename, launch-here and close live in one menu, from the overflow button or a right-click.
-        let menu = gio::Menu::new();
-        let edit_section = gio::Menu::new();
-        edit_section.append_item(&menus::targeted_item("Rename…", "win.session-rename", &id));
-        if record.worktree_path.is_some() || record.cwd.is_some() {
-            edit_section.append_item(&menus::targeted_item(
-                "Change Worktree…",
-                "win.session-worktree",
-                &id,
-            ));
-        }
-        if matches!(record.kind, SessionKind::Claude | SessionKind::Codex) {
-            edit_section.append_item(&menus::targeted_item(
-                "Resume Conversation",
-                "win.session-resume",
-                &id,
-            ));
-            edit_section.append_item(&menus::targeted_item(
-                "Fork Conversation",
-                "win.session-fork",
-                &id,
-            ));
-            edit_section.append_item(&menus::targeted_item(
-                "Restart Agent",
-                "win.session-restart",
-                &id,
-            ));
-        }
-        if record.project_root.is_some() {
-            edit_section.append_item(&menus::targeted_item(
-                "Launch in This Worktree…",
-                "win.session-launch-here",
-                &id,
-            ));
-            edit_section.append_item(&menus::targeted_item(
-                "Open Pull Request",
-                "win.session-open-pr",
-                &id,
-            ));
-        }
-        menu.append_section(None, &edit_section);
-        let pin_menu = gio::Menu::new();
-        pin_menu.append_item(&pinned_ui::pin_menu_item(&id, false));
-        menu.append_section(None, &pin_menu);
-        let close_section = gio::Menu::new();
-        close_section.append_item(&menus::targeted_item(
-            "Close Session",
-            "win.session-close",
-            &id,
-        ));
-        menu.append_section(None, &close_section);
-        let actions = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .menu_model(&menu)
-            .valign(gtk::Align::Center)
-            .tooltip_text("Session actions")
-            .build();
-        actions.add_css_class("flat");
-        content.append(&actions);
-        row.set_child(Some(&content));
-        menus::open_menu_on_right_click(&row, &actions);
-        self.enable_session_drag(&row, &id);
+        let rows = self
+            .windows
+            .borrow()
+            .iter()
+            .map(|window| {
+                (
+                    window.window_id,
+                    window.build_session_row(&record, &terminal),
+                )
+            })
+            .collect();
 
         self.sessions.borrow_mut().insert(
             id.clone(),
@@ -1413,16 +1448,7 @@ impl Workspace {
                 record,
                 terminal,
                 page,
-                row: row.clone(),
-                label,
-                pin_mark,
-                pin_menu,
-                worktree_label,
-                state_label,
-                elapsed_label,
-                pr_button,
-                pr_attention_dot,
-                pr_approved_mark,
+                rows,
                 history: Vec::new(),
                 typed_history_pending: 0,
                 input_tracker,
@@ -1439,8 +1465,8 @@ impl Workspace {
         self.refresh_session_pr_button(&id);
         self.remember_project(project_root.as_deref());
         self.rebuild_sidebar();
-        if select {
-            self.list.select_row(Some(&row));
+        if select && let Some(row) = self.session_row(&id) {
+            self.list.select_row(Some(&row.row));
         }
         Ok(())
     }

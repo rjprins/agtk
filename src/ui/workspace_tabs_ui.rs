@@ -309,12 +309,7 @@ impl Workspace {
         if self.is_pinned(session_id) {
             return;
         }
-        let Some(row) = self
-            .sessions
-            .borrow()
-            .get(session_id)
-            .map(|session| session.row.clone())
-        else {
+        let Some(row) = self.session_row(session_id).map(|row| row.row) else {
             return;
         };
         let context = self.context_key_for_session(session_id);
@@ -1316,11 +1311,7 @@ impl Workspace {
                     let session_id = session_id.clone();
                     button.connect_clicked(move |_| {
                         // Release the borrow first: selecting a row re-enters the sessions map.
-                        let row = workspace
-                            .sessions
-                            .borrow()
-                            .get(&session_id)
-                            .map(|s| s.row.clone());
+                        let row = workspace.session_row(&session_id).map(|row| row.row);
                         if let Some(row) = row {
                             workspace.list.select_row(Some(&row));
                         }
