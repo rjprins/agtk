@@ -189,6 +189,7 @@ impl Workspace {
         self.windows
             .borrow_mut()
             .retain(|window| window.window_id != self.window_id);
+        main.refresh_window_titles();
         let ids = self.sessions.borrow().keys().cloned().collect::<Vec<_>>();
         for id in &ids {
             let held_here = self.is_pinned(id)
@@ -213,6 +214,21 @@ impl Workspace {
             && let Some(id) = main.selected_session_id()
         {
             main.activate_session(&id);
+        }
+    }
+
+    /// Numbers the window titles while more than one is open, so the
+    /// application switcher tells them apart.
+    pub(super) fn refresh_window_titles(&self) {
+        let windows = self.all_windows();
+        let numbered = windows.len() > 1;
+        for window in windows {
+            let title = if numbered {
+                format!("agtk {}", window.window_number)
+            } else {
+                "agtk".to_string()
+            };
+            window.window.set_title(Some(&title));
         }
     }
 
