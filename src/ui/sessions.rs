@@ -478,6 +478,7 @@ impl Workspace {
                         workspace.launch_welcome_session();
                     }
                     workspace.offer_to_resume_lost_sessions(&lost);
+                    workspace.restore_restart_windows();
                 }
                 Err(error) => workspace.show_error(&format!("Could not load workspace: {error}")),
             },

@@ -7,6 +7,24 @@ use super::*;
 /// What a window shows while its selected session is open in another window.
 pub(super) const ELSEWHERE_PAGE: &str = "elsewhere";
 
+/// The further windows open when agtk rebuilt itself, reopened once it is back.
+const RESTART_WINDOWS_PREFERENCE: &str = "restartWindows";
+
+/// A further window as it was when agtk restarted. The main window keeps its
+/// layout in its own preferences.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WindowSnapshot {
+    focus: crate::focus::FocusMode,
+    selected: Option<String>,
+    pinned: Option<String>,
+    collapsed_projects: BTreeSet<String>,
+    inactive_projects_expanded: bool,
+    size: window_size::WindowSize,
+    /// The window used last, which gets the focus back.
+    active: bool,
+}
+
 impl Workspace {
     pub(super) fn install_window_actions(&self) {
         self.add_action("new-window", true, |workspace| workspace.open_new_window());
@@ -38,9 +56,27 @@ impl Workspace {
 
     /// Opens another window over the same sessions, with nothing selected yet.
     pub(super) fn open_new_window(&self) {
+        self.open_window(None);
+    }
+
+    /// Opens another window, as `snapshot` describes or else like this one.
+    fn open_window(&self, snapshot: Option<&WindowSnapshot>) -> Workspace {
         let window = build_window(SharedState::of(self));
         window.copy_layout_from(self);
         window.copy_project_collapse_from(self);
+        if let Some(snapshot) = snapshot {
+            *window.collapsed_projects.borrow_mut() = Some(snapshot.collapsed_projects.clone());
+            window
+                .inactive_projects_expanded
+                .set(snapshot.inactive_projects_expanded);
+            window.load_focus_mode(snapshot.focus.clone());
+            window
+                .window
+                .set_default_size(snapshot.size.width, snapshot.size.height);
+            if snapshot.size.maximized {
+                window.window.maximize();
+            }
+        }
         let sessions = self
             .sessions
             .borrow()
@@ -64,9 +100,78 @@ impl Workspace {
         window.launch_button.set_sensitive(true);
         // The main window enables focus mode once the sessions load; they already have.
         window.settle_focus_mode();
+        if let Some(snapshot) = snapshot {
+            if let Some(id) = &snapshot.pinned {
+                window.pin_session(id, false);
+            }
+            if let Some(id) = &snapshot.selected
+                && !window.focus_hides(id)
+            {
+                window.activate_session(id);
+            }
+        }
         // A new window takes the focus, so control requests go to it.
         window.last_active_window.set(window.window_id);
         window.window.present();
+        window
+    }
+
+    /// Keeps the further windows for the restarted agtk to reopen.
+    pub(super) fn save_restart_windows(&self) {
+        let last = self.last_active_window.get();
+        let snapshots = self
+            .all_windows()
+            .into_iter()
+            .skip(1)
+            .map(|window| {
+                let (width, height) = window.window.default_size();
+                WindowSnapshot {
+                    focus: window.focus.borrow().clone(),
+                    selected: window.selected_session_id(),
+                    pinned: window.pinned_session.borrow().clone(),
+                    collapsed_projects: window
+                        .collapsed_projects
+                        .borrow()
+                        .clone()
+                        .unwrap_or_default(),
+                    inactive_projects_expanded: window.inactive_projects_expanded.get(),
+                    size: window_size::WindowSize {
+                        width,
+                        height,
+                        maximized: window.window.is_maximized(),
+                    },
+                    active: window.window_id == last,
+                }
+            })
+            .collect::<Vec<_>>();
+        if let Some(store) = self.store.borrow().as_ref() {
+            let value = serde_json::to_value(snapshots).unwrap_or(serde_json::Value::Null);
+            let _ = store.set_preference(RESTART_WINDOWS_PREFERENCE, &value);
+        }
+    }
+
+    /// Reopens the further windows open before agtk rebuilt itself, once.
+    pub(super) fn restore_restart_windows(&self) {
+        let Some(store) = self.store.borrow().clone() else {
+            return;
+        };
+        let Ok(Some(value)) = store.preference(RESTART_WINDOWS_PREFERENCE) else {
+            return;
+        };
+        let _ = store.set_preference(RESTART_WINDOWS_PREFERENCE, &serde_json::Value::Null);
+        let snapshots: Vec<WindowSnapshot> = serde_json::from_value(value).unwrap_or_default();
+        if snapshots.is_empty() {
+            return;
+        }
+        let mut active = self.clone();
+        for snapshot in &snapshots {
+            let window = self.open_window(Some(snapshot));
+            if snapshot.active {
+                active = window;
+            }
+        }
+        active.last_active_window.set(active.window_id);
+        active.window.present();
     }
 
     /// Starts a new window laid out like this one.
