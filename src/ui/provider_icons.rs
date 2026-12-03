@@ -5,12 +5,13 @@ use gtk::prelude::*;
 use crate::providers::AgentProvider;
 use crate::session::SessionKind;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProviderIcon {
     Zsh,
     Claude,
     Codex,
     Gemini,
+    Antigravity,
     Grok,
     Custom,
 }
@@ -40,6 +41,12 @@ impl ProviderIcon {
                     "/data/provider-gemini.svg"
                 ))
             }
+            Self::Antigravity => {
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/provider-antigravity.svg"
+                ))
+            }
             Self::Grok => include_bytes!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/data/provider-grok.svg"
@@ -57,30 +64,29 @@ impl ProviderIcon {
             Self::Claude => "Claude",
             Self::Codex => "Codex",
             Self::Gemini => "Gemini",
+            Self::Antigravity => "Antigravity CLI",
             Self::Grok => "Grok",
             Self::Custom => "Custom terminal",
+        }
+    }
+
+    fn for_session(kind: SessionKind, program: &Path) -> Self {
+        match kind {
+            SessionKind::Shell => Self::Zsh,
+            SessionKind::Codex => Self::Codex,
+            SessionKind::Claude => Self::Claude,
+            SessionKind::Gemini => Self::Gemini,
+            SessionKind::Antigravity => Self::Antigravity,
+            SessionKind::Custom => match program.file_stem().and_then(|name| name.to_str()) {
+                Some(name) if name.eq_ignore_ascii_case("grok") => Self::Grok,
+                _ => Self::Custom,
+            },
         }
     }
 }
 
 pub(super) fn session_icon(kind: SessionKind, program: &Path) -> gtk::Image {
-    let icon = match kind {
-        SessionKind::Shell => ProviderIcon::Zsh,
-        SessionKind::Codex => ProviderIcon::Codex,
-        SessionKind::Claude => ProviderIcon::Claude,
-        SessionKind::Gemini => ProviderIcon::Gemini,
-        SessionKind::Antigravity => {
-            let image = gtk::Image::from_icon_name("utilities-terminal-symbolic");
-            image.add_css_class("provider-icon");
-            image.set_tooltip_text(Some("Antigravity CLI"));
-            return image;
-        }
-        SessionKind::Custom => match program.file_stem().and_then(|name| name.to_str()) {
-            Some(name) if name.eq_ignore_ascii_case("grok") => ProviderIcon::Grok,
-            _ => ProviderIcon::Custom,
-        },
-    };
-    image(icon)
+    image(ProviderIcon::for_session(kind, program))
 }
 
 pub(super) fn agent_icon(provider: AgentProvider) -> gtk::Image {
@@ -111,4 +117,35 @@ fn image(icon: ProviderIcon) -> gtk::Image {
     image.add_css_class("provider-icon");
     image.set_tooltip_text(Some(icon.tooltip()));
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_sessions_use_the_antigravity_provider_icon() {
+        let icon = ProviderIcon::for_session(SessionKind::Antigravity, Path::new("agy"));
+        assert_eq!(icon, ProviderIcon::Antigravity);
+        assert_eq!(icon.tooltip(), "Antigravity CLI");
+    }
+
+    #[test]
+    fn embedded_provider_svgs_decode_as_textures() {
+        for icon in [
+            ProviderIcon::Zsh,
+            ProviderIcon::Claude,
+            ProviderIcon::Codex,
+            ProviderIcon::Gemini,
+            ProviderIcon::Antigravity,
+            ProviderIcon::Grok,
+            ProviderIcon::Custom,
+        ] {
+            let bytes = glib::Bytes::from_static(icon.svg());
+            let texture = gtk::gdk::Texture::from_bytes(&bytes)
+                .unwrap_or_else(|err| panic!("failed to decode {:?}: {err}", icon.tooltip()));
+            assert!(texture.width() > 0);
+            assert!(texture.height() > 0);
+        }
+    }
 }
