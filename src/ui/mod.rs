@@ -257,6 +257,8 @@ struct Workspace {
     windows: Rc<RefCell<Vec<Workspace>>>,
     /// Keys this window's rows in `SessionView::rows`.
     window_id: u64,
+    /// Shown in the title when more windows are open; the lowest number free when it opened.
+    window_number: usize,
     /// The window used last, which control requests act on.
     last_active_window: Rc<Cell<u64>>,
 }
@@ -878,6 +880,15 @@ fn build_window(shared: SharedState) -> Workspace {
     let prs = azure_ui::PrDialog::build(&window);
     let agents = agents_ui::AgentDialog::build(&window);
     let focus_dialog = focus_ui::FocusDialog::build(&window);
+    let window_number = {
+        let taken = shared
+            .windows
+            .borrow()
+            .iter()
+            .map(|window| window.window_number)
+            .collect::<Vec<_>>();
+        (1..).find(|number| !taken.contains(number)).unwrap_or(1)
+    };
     let workspace = Workspace {
         status_bar,
         application: shared.application,
@@ -918,6 +929,7 @@ fn build_window(shared: SharedState) -> Workspace {
         brief_collapsed_sections: shared.brief_collapsed_sections,
         windows: shared.windows,
         window_id: next_window_id(),
+        window_number,
         last_active_window: shared.last_active_window,
         window: window.clone(),
         list: list.clone(),
@@ -1268,6 +1280,7 @@ fn build_window(shared: SharedState) -> Workspace {
         Some(windows_ui::ELSEWHERE_PAGE),
     );
     workspace.windows.borrow_mut().push(workspace.clone());
+    workspace.refresh_window_titles();
     workspace
 }
 
