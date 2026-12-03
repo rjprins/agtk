@@ -76,6 +76,7 @@ mod provider_icons;
 mod quota_chart;
 mod rebuild_ui;
 mod resume_ui;
+mod review_ui;
 pub use rebuild_ui::take_restart_executable;
 mod search_ui;
 mod session_worktree_ui;
@@ -139,6 +140,7 @@ struct Workspace {
     file_rendered: Rc<RefCell<Option<(String, usize)>>>,
     image_rendered: Rc<RefCell<Option<(String, u32, u32)>>>,
     diff_error: Rc<RefCell<Option<(String, String)>>>,
+    review_shown: Rc<RefCell<Option<review_ui::ReviewShown>>>,
     file_tabs: Rc<RefCell<HashMap<crate::workspace_tabs::FileTabKey, file_tabs_ui::FileTabState>>>,
     changes: changes_ui::ChangesSidebar,
     changes_io: IoWorker,
@@ -958,6 +960,7 @@ fn build_window(shared: SharedState) -> Workspace {
         stale_diff_tabs: Rc::new(RefCell::new(HashSet::new())),
         diff_view_states: Rc::new(RefCell::new(HashMap::new())),
         diff_request_sequence: Rc::new(Cell::new(0)),
+        review_shown: Rc::new(RefCell::new(None)),
         diff_current_request: Rc::new(RefCell::new(None)),
         diff_rendered: Rc::new(RefCell::new(None)),
         file_rendered: Rc::new(RefCell::new(None)),
@@ -1124,6 +1127,12 @@ fn build_window(shared: SharedState) -> Workspace {
     changes
         .refresh
         .connect_clicked(move |_| changes_workspace.refresh_changes());
+    let review_workspace = workspace.clone();
+    *changes.on_review.borrow_mut() = Some(Rc::new(move |scope| {
+        let workspace = review_workspace.clone();
+        // Leave the sidebar's click before its rows are rebuilt.
+        glib::idle_add_local_once(move || workspace.open_review(scope));
+    }));
     let reload_workspace = workspace.clone();
     diff_reload_button.connect_clicked(move |_| reload_workspace.reload_active_document());
     let reload_workspace = workspace.clone();

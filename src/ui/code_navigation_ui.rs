@@ -246,7 +246,7 @@ impl Workspace {
                 }
                 shown
             }
-            WorkspaceTabId::Session(_) => false,
+            WorkspaceTabId::Session(_) | WorkspaceTabId::Review(_) => false,
         }
     }
 }
@@ -255,6 +255,7 @@ fn place_context(place: &Place) -> String {
     match &place.tab {
         WorkspaceTabId::File(key) => key.worktree_root.clone(),
         WorkspaceTabId::Diff(key) => key.worktree_root.clone(),
+        WorkspaceTabId::Review(key) => key.worktree_root.clone(),
         WorkspaceTabId::Session(id) => id.clone(),
     }
 }

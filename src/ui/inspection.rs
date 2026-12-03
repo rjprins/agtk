@@ -370,6 +370,16 @@ impl Workspace {
                         children: Vec::new(),
                     }
                 }
+                crate::workspace_tabs::WorkspaceTabId::Review(key) => UiNode {
+                    id: crate::workspace_tabs::WorkspaceTabs::review_tab_id(key),
+                    role: "tab".to_owned(),
+                    label: Some(format!("Review ({:?})", key.scope)),
+                    is_visible: self.center_tabs.is_visible(),
+                    is_enabled: true,
+                    is_selected: active_tab.as_ref() == Some(&tab),
+                    bounds: widget_bounds(&self.center_tabs, &self.window),
+                    children: Vec::new(),
+                },
                 crate::workspace_tabs::WorkspaceTabId::File(key) => UiNode {
                     id: crate::workspace_tabs::WorkspaceTabs::file_tab_id(key),
                     role: "tab".to_owned(),

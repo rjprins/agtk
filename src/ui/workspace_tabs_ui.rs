@@ -848,6 +848,7 @@ impl Workspace {
         match active {
             Some(WorkspaceTabId::Diff(_)) => self.reload_active_diff(),
             Some(WorkspaceTabId::File(key)) => self.reload_active_file(&key),
+            Some(WorkspaceTabId::Review(_)) => self.reload_active_review(),
             _ => {}
         }
     }
@@ -1205,6 +1206,7 @@ impl Workspace {
             Some(WorkspaceTabId::Session(id)) => self.activate_session(&id),
             Some(WorkspaceTabId::Diff(key)) => self.activate_diff_tab(&key),
             Some(WorkspaceTabId::File(key)) => self.activate_file_tab(&key),
+            Some(WorkspaceTabId::Review(key)) => self.activate_review_tab(&key),
             None => {
                 if let Some(viewer) = self.code_viewer.borrow().as_ref() {
                     viewer.clear();
@@ -1235,7 +1237,7 @@ impl Workspace {
             let title = match previous {
                 WorkspaceTabId::Diff(key) => diff_tab_tooltip(key),
                 WorkspaceTabId::File(key) => file_tabs_ui::file_tab_title(key),
-                WorkspaceTabId::Session(_) => continue,
+                WorkspaceTabId::Session(_) | WorkspaceTabId::Review(_) => continue,
             };
             let item = gio::MenuItem::new(Some(&title.replace('_', "__")), None);
             item.set_icon(&gio::ThemedIcon::new("text-x-generic-symbolic"));
@@ -1341,6 +1343,30 @@ impl Workspace {
                     let key_for_close = key.clone();
                     close.connect_clicked(move |_| workspace.close_diff_tab(&key_for_close));
                     row.append(&self.buffer_history_menu(&tab));
+                    row.append(&button);
+                    row.append(&close);
+                    self.center_tabs.append(&row);
+                }
+                WorkspaceTabId::Review(key) => {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    row.add_css_class("linked");
+                    let title = review_ui::review_title(&key.scope);
+                    let button = gtk::ToggleButton::with_label(&title);
+                    button.add_css_class("workspace-tab-file");
+                    button.set_active(active.as_ref() == Some(&tab));
+                    button.set_tooltip_text(Some(&title));
+                    button.set_accessible_role(gtk::AccessibleRole::Tab);
+                    let workspace = self.clone();
+                    let key_for_click = key.clone();
+                    button.connect_clicked(move |_| workspace.activate_review_tab(&key_for_click));
+                    let close = gtk::Button::builder()
+                        .icon_name("window-close-symbolic")
+                        .tooltip_text("Close review tab")
+                        .build();
+                    close.add_css_class("flat");
+                    let workspace = self.clone();
+                    let key_for_close = key.clone();
+                    close.connect_clicked(move |_| workspace.close_review_tab(&key_for_close));
                     row.append(&button);
                     row.append(&close);
                     self.center_tabs.append(&row);

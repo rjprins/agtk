@@ -42,7 +42,11 @@ pub(super) struct ChangesSidebar {
     pub updating_base: Rc<std::cell::Cell<bool>>,
     /// Set while switching to a worktree's remembered page, so the switch is not remembered.
     pub restoring_page: Rc<std::cell::Cell<bool>>,
+    /// Opens the review of every file in a scope.
+    pub on_review: Rc<RefCell<Option<ReviewCallback>>>,
 }
+
+pub(super) type ReviewCallback = Rc<dyn Fn(DiffScope)>;
 
 #[derive(Default)]
 pub(crate) struct ChangesSidebarState {
@@ -219,6 +223,7 @@ impl ChangesSidebar {
             state: Rc::new(RefCell::new(ChangesSidebarState::default())),
             updating_base: Rc::new(std::cell::Cell::new(false)),
             restoring_page: Rc::new(std::cell::Cell::new(false)),
+            on_review: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -542,7 +547,11 @@ impl ChangesSidebar {
         scope: DiffScope,
         open_file: impl Fn(ChangedFile) + Clone + 'static,
     ) {
-        let expander = append_file_group(parent, title, files, expanded, scope, open_file);
+        // Conflicts list under the All scope, which already has its own review.
+        let review = (key != "conflicts")
+            .then(|| self.on_review.borrow().clone())
+            .flatten();
+        let expander = append_file_group(parent, title, files, expanded, scope, open_file, review);
         self.remember_expansion(&expander, key);
     }
 
@@ -690,6 +699,7 @@ fn append_file_group(
     expanded: bool,
     scope: DiffScope,
     open_file: impl Fn(ChangedFile) + Clone + 'static,
+    review: Option<ReviewCallback>,
 ) -> gtk::Expander {
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header.append(&gtk::Label::new(Some(&format!(
@@ -698,6 +708,17 @@ fn append_file_group(
     ))));
     if let Some(counts) = line_counts_label(files.iter().filter_map(|file| file.lines).sum()) {
         header.append(&counts);
+    }
+    if let Some(review) = review.filter(|_| !files.is_empty()) {
+        let button = gtk::Button::with_label("Review");
+        button.add_css_class("flat");
+        button.add_css_class("changes-review");
+        button.set_tooltip_text(Some("Scroll through the diffs of all these files"));
+        button.set_hexpand(true);
+        button.set_halign(gtk::Align::End);
+        let scope = scope.clone();
+        button.connect_clicked(move |_| review(scope.clone()));
+        header.append(&button);
     }
     let expander = gtk::Expander::new(None);
     expander.set_label_widget(Some(&header));
