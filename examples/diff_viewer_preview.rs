@@ -78,6 +78,19 @@ fn main() -> glib::ExitCode {
                 "dataUrl": document.data_url,
                 "metadata": [glib::format_size(document.byte_size).to_string()],
             })).expect("image fixture should fit in the bridge limit");
+        } else if std::env::var("AGTK_DIFF_MARKDOWN").as_deref() == Ok("diff") {
+            viewer
+                .show_diff(&serde_json::json!({
+                    "requestId": "preview-request",
+                    "tabId": "preview-tab",
+                    "path": "docs/guide.md",
+                    "originalLabel": "commit 0123456",
+                    "modifiedLabel": "Working tree",
+                    "presentation": "preview",
+                    "original": markdown_original(),
+                    "modified": MARKDOWN_FIXTURE,
+                }))
+                .expect("preview fixture should fit in the bridge limit");
         } else if std::env::var_os("AGTK_DIFF_MARKDOWN").is_some() {
             viewer
                 .show_file(&serde_json::json!({
@@ -138,6 +151,18 @@ fn main() -> glib::ExitCode {
         });
     });
     app.run()
+}
+
+/// An older version of the Markdown fixture: the diff from it edits, adds and removes blocks.
+fn markdown_original() -> String {
+    MARKDOWN_FIXTURE
+        .replace("## Usage\n\n", "")
+        .replace("- [ ] Configure `agtk`", "- [ ] Configure `agtk` by hand")
+        .replace("| `Ctrl+C` | Copy |\n", "")
+        .replace(
+            "> A quoted note.\n",
+            "> A quoted note.\n\nA paragraph that the change removes.\n",
+        )
 }
 
 const MARKDOWN_FIXTURE: &str = r#"# Guide

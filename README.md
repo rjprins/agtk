@@ -178,7 +178,7 @@ A second window shows the same sessions, for example on another monitor.
 - Select text in a file or diff to comment on it. A box opens under the selection: start typing, pick one of the worktree's agent sessions, and press `Enter` to send the file path, line numbers, selected text and comment to that session. In a rendered Markdown preview it sends the selected words without line numbers. `Shift+Enter` adds a line and `Escape` closes the box. Shell sessions are not offered, and the box only opens when the worktree has an agent session.
 - Press `Alt+Left` to go back to where you were before a jump, and `Alt+Right` to go forward again. The mouse's back and forward buttons do the same.
 - In a diff, lookups read the new version of the file as you see it. Other files come from the worktree on disk. Python lookups use the worktree's `.venv`, or the one in the main checkout when the worktree has none.
-- Markdown files show rendered, with a switch between Source and Preview. File tabs start in Preview and diffs in Source, and agtk remembers your choice for each. Links to other files open them in the viewer, at the line for links like `main.rs#L12`. Web links open in the browser. Images show as placeholders, because the viewer cannot read files or reach the network.
+- Markdown files show rendered, with a switch between Source and Preview. File tabs start in Preview and diffs in Source, and agtk remembers your choice for each. In a diff, Preview marks changed blocks with a bar in the margin: green for added, amber for edited. A red dot marks where text was removed; hover it to read the removed lines. Previous and next change step through these marks. Links to other files open them in the viewer, at the line for links like `main.rs#L12`. Web links open in the browser. Images show as placeholders, because the viewer cannot read files or reach the network.
 
 ### Worktrees
 
@@ -417,7 +417,7 @@ The UI tests use the same kind of compositor. Start one, then run:
 AGTK_TEST_DISPLAY=$XDG_RUNTIME_DIR/DISPLAY_NAME cargo test --test native_ui -- --ignored --test-threads=1
 ```
 
-Run `scripts/test-image-viewer.sh` to check image rendering, sizing, errors, and file switching in a private WebKit window. For a screenshot, run `AGTK_DIFF_IMAGE=/absolute/path/to/image.png scripts/diff-viewer-preview.sh`.
+Run `scripts/test-image-viewer.sh` to check image rendering, sizing, errors, and file switching in a private WebKit window. For a screenshot, run `AGTK_DIFF_IMAGE=/absolute/path/to/image.png scripts/diff-viewer-preview.sh`. `AGTK_DIFF_MARKDOWN=diff scripts/diff-viewer-preview.sh` captures the Markdown preview of a diff.
 
 ## Acknowledgements
 
