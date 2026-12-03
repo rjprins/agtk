@@ -55,6 +55,7 @@ impl Workspace {
                                     return;
                                 }
                                 workspace.save_window_size(true);
+                                workspace.save_restart_windows();
                                 // Stop the old listener before the replacement binds this instance's socket.
                                 workspace.control_server.borrow_mut().take();
                                 RESTART_EXECUTABLE
