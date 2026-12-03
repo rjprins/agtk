@@ -418,7 +418,9 @@ impl WorktreeManager {
             arguments.push(path.as_os_str().to_owned());
             arguments.push(branch.into());
         } else {
-            arguments.extend([OsString::from("-b"), branch.into()]);
+            // A new branch tracks nothing until pushed: tracking a remote base
+            // would link it to that branch's PR and make `git pull` rebase onto it.
+            arguments.extend(os_args(&["--no-track", "-b", branch]));
             arguments.push(path.as_os_str().to_owned());
             arguments.push(base.clone().into());
         }

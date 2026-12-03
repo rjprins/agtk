@@ -429,6 +429,53 @@ fn create_records_purpose_and_base_and_groups_worktrees_by_repository_under_home
 }
 
 #[test]
+fn a_new_branch_from_a_remote_base_tracks_nothing_until_pushed() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let clone = fixture.root().parent().unwrap().join("clone");
+    git(fixture.root(), &["branch", "feature/base"]);
+    git(
+        fixture.root(),
+        &[
+            "clone",
+            "-q",
+            fixture.root().to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+
+    let created = manager
+        .create(&clone, "stacked-work", Some("origin/feature/base"), "stack")
+        .expect("create worktree");
+
+    assert!(
+        git(
+            &clone,
+            &["config", "--get-regexp", "^branch\\.stacked-work\\."]
+        )
+        .lines()
+        .all(|line| !line.starts_with("branch.stacked-work.remote")
+            && !line.starts_with("branch.stacked-work.merge")),
+        "a new branch must not track its base"
+    );
+    assert_eq!(
+        git(
+            &clone,
+            &["config", "--get", "branch.stacked-work.agtk-base-branch"]
+        )
+        .trim(),
+        "origin/feature/base"
+    );
+    let worktree = manager
+        .linked_worktrees(&clone)
+        .unwrap()
+        .into_iter()
+        .find(|worktree| worktree.path == created.path)
+        .expect("listed worktree");
+    assert_eq!(worktree.upstream, None);
+}
+
+#[test]
 fn configured_templates_place_worktrees_and_reviews_alike() {
     let fixture = Repository::new();
     let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
