@@ -13,6 +13,13 @@ const WORKTREE_PLACEHOLDER: &str = "Search worktrees…";
 // One width for every location control so their edges line up.
 const LOCATION_CONTROL_WIDTH: i32 = 320;
 const BRANCH_TOOLTIP: &str = "Used as the branch and worktree name";
+const LAUNCH_AGENTS: [(SessionKind, &str); 5] = [
+    (SessionKind::Claude, "Claude"),
+    (SessionKind::Codex, "Codex"),
+    (SessionKind::Gemini, "Gemini"),
+    (SessionKind::Antigravity, "Antigravity"),
+    (SessionKind::Shell, "Shell"),
+];
 pub(super) const INVALID_BRANCH_TOOLTIP: &str =
     "Use lowercase letters, digits and single hyphens, like fix-login-timeout";
 
@@ -76,6 +83,9 @@ pub(super) struct LaunchDialog {
     pub(super) codex_bypass: adw::SwitchRow,
     pub(super) gemini_approval: adw::ComboRow,
     pub(super) gemini_yolo: adw::SwitchRow,
+    antigravity_model: adw::EntryRow,
+    antigravity_effort: adw::ComboRow,
+    antigravity_mode: adw::ComboRow,
     pub(super) claude_models: ModelPicker,
     pub(super) codex_models: ModelPicker,
     pub(super) gemini_models: ModelPicker,
@@ -128,7 +138,7 @@ impl LaunchDialog {
         pr_review_group.set_visible(false);
         page.add(&pr_review_group);
 
-        let agent_choices = gtk::StringList::new(&["claude", "codex", "gemini", "shell"]);
+        let agent_choices = gtk::StringList::new(&LAUNCH_AGENTS.map(|(kind, _)| kind.as_str()));
         let agent_dropdown =
             gtk::DropDown::new(Some(agent_choices.clone()), None::<&gtk::Expression>);
         agent_dropdown.set_selected(0);
@@ -138,12 +148,7 @@ impl LaunchDialog {
         agent_box.set_valign(gtk::Align::Center);
         let mut agent_buttons = Vec::new();
         let mut previous: Option<gtk::ToggleButton> = None;
-        for (kind, label) in [
-            (SessionKind::Claude, "Claude"),
-            (SessionKind::Codex, "Codex"),
-            (SessionKind::Gemini, "Gemini"),
-            (SessionKind::Shell, "Shell"),
-        ] {
+        for (kind, label) in LAUNCH_AGENTS {
             let button = gtk::ToggleButton::with_label(label);
             if let Some(previous) = previous.as_ref() {
                 button.set_group(Some(previous));
@@ -163,6 +168,20 @@ impl LaunchDialog {
         let (claude_permission, claude_danger) = claude_launch_options();
         let (codex_approval, codex_sandbox, codex_full_auto, codex_bypass) = codex_launch_options();
         let (gemini_approval, gemini_yolo) = gemini_launch_options();
+        let antigravity_model = adw::EntryRow::builder()
+            .title("Model (optional)")
+            .tooltip_text("Use a model listed by agy models. Leave blank for the CLI default.")
+            .build();
+        let antigravity_effort = combo_row(
+            "Reasoning effort",
+            "--effort",
+            &["default", "low", "medium", "high", "xhigh", "max"],
+        );
+        let antigravity_mode = combo_row(
+            "Execution mode",
+            "--mode",
+            &["default", "accept-edits", "auto", "plan"],
+        );
         // Codex's models come from its cache once the dialog opens.
         let claude_models = ModelPicker::new();
         let codex_models = ModelPicker::new();
@@ -215,6 +234,14 @@ impl LaunchDialog {
                 gemini_yolo.upcast_ref(),
             ]),
             Some("gemini"),
+        );
+        agent_options.add_named(
+            &option_list(&[
+                antigravity_model.upcast_ref(),
+                antigravity_effort.upcast_ref(),
+                antigravity_mode.upcast_ref(),
+            ]),
+            Some("antigravity"),
         );
         agent_options.add_named(&gtk::Box::new(gtk::Orientation::Vertical, 0), Some("shell"));
         let options_group = adw::PreferencesGroup::builder().title("Options").build();
@@ -371,6 +398,9 @@ impl LaunchDialog {
             codex_bypass,
             gemini_approval,
             gemini_yolo,
+            antigravity_model,
+            antigravity_effort,
+            antigravity_mode,
             claude_models,
             codex_models,
             gemini_models,
@@ -1304,6 +1334,20 @@ impl Workspace {
                     Value::Bool(self.launch.gemini_yolo.is_active()),
                 );
             }
+            SessionKind::Antigravity => {
+                flags.insert(
+                    "--model".to_owned(),
+                    Value::String(self.launch.antigravity_model.text().to_string()),
+                );
+                flags.insert(
+                    "--effort".to_owned(),
+                    Value::String(dropdown_value(&self.launch.antigravity_effort)),
+                );
+                flags.insert(
+                    "--mode".to_owned(),
+                    Value::String(dropdown_value(&self.launch.antigravity_mode)),
+                );
+            }
             SessionKind::Shell | SessionKind::Custom => {}
         }
         flags
@@ -1314,7 +1358,7 @@ impl Workspace {
             SessionKind::Claude => Some(&self.launch.claude_models),
             SessionKind::Codex => Some(&self.launch.codex_models),
             SessionKind::Gemini => Some(&self.launch.gemini_models),
-            SessionKind::Shell | SessionKind::Custom => None,
+            SessionKind::Shell | SessionKind::Custom | SessionKind::Antigravity => None,
         }
     }
 
@@ -1333,8 +1377,10 @@ impl Workspace {
     }
 
     fn all_launch_flags(&self) -> BTreeMap<String, BTreeMap<String, Value>> {
-        [SessionKind::Claude, SessionKind::Codex, SessionKind::Gemini]
+        LAUNCH_AGENTS
             .into_iter()
+            .map(|(kind, _)| kind)
+            .filter(|kind| *kind != SessionKind::Shell)
             .map(|kind| (kind.as_str().to_owned(), self.current_launch_flags(kind)))
             .collect()
     }
@@ -1380,6 +1426,15 @@ impl Workspace {
             set_dropdown_value(&self.launch.gemini_approval, values.get("--approval-mode"));
             set_check_value(&self.launch.gemini_yolo, values.get("--yolo"));
         }
+        let antigravity = flags.get("antigravity");
+        let value = |key| antigravity.and_then(|values| values.get(key));
+        self.launch
+            .antigravity_model
+            .set_text(value("--model").and_then(Value::as_str).unwrap_or_default());
+        self.launch.antigravity_effort.set_selected(0);
+        self.launch.antigravity_mode.set_selected(0);
+        set_dropdown_value(&self.launch.antigravity_effort, value("--effort"));
+        set_dropdown_value(&self.launch.antigravity_mode, value("--mode"));
     }
 }
 

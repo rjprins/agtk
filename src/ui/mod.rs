@@ -745,7 +745,7 @@ fn build_window(shared: SharedState) -> Workspace {
         .icon_name("list-add-symbolic")
         .sensitive(false)
         .build();
-    launch_button.set_tooltip_text(Some("Launch a shell, Codex, Claude, or Gemini session"));
+    launch_button.set_tooltip_text(Some("Launch an agent or shell session"));
 
     let history_list = boxed_list();
     let history_group = adw::PreferencesGroup::builder()

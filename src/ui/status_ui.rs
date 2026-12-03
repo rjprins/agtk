@@ -346,7 +346,7 @@ fn state_since(record: &SessionRecord) -> u64 {
 pub(super) const fn is_agent(kind: SessionKind) -> bool {
     matches!(
         kind,
-        SessionKind::Codex | SessionKind::Claude | SessionKind::Gemini
+        SessionKind::Codex | SessionKind::Claude | SessionKind::Gemini | SessionKind::Antigravity
     )
 }
 

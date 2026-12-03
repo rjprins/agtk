@@ -141,26 +141,45 @@ static GEMINI: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
     ],
 });
 
-/// Tools without rules still get quiet detection over the whole screen.
-static GENERIC: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
-    activity_cutoff: None,
-    whole_screen_region: true,
-    turn_end: None,
-    chrome_line: None,
-    interrupted_line: None,
-    trailing_note: None,
-    busy_line: None,
-    limit_line: None,
-    dialog_footer: None,
-    update_notice: None,
-    rules: Vec::new(),
+static ANTIGRAVITY: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
+    rules: vec![
+        rule(
+            Signal::Waiting,
+            r"(?m)^[ \t│]*(?:Trust this folder\?|Run this command\?)[ \t│]*$",
+        ),
+        rule(
+            Signal::Working,
+            r"(?im)^[ \t]*Press esc to interrupt generation\.?[ \t]*$",
+        ),
+    ],
+    ..tool_defaults()
 });
+
+/// Tools without rules still get quiet detection over the whole screen.
+static GENERIC: LazyLock<ToolRules> = LazyLock::new(tool_defaults);
+
+fn tool_defaults() -> ToolRules {
+    ToolRules {
+        activity_cutoff: None,
+        whole_screen_region: true,
+        turn_end: None,
+        chrome_line: None,
+        interrupted_line: None,
+        trailing_note: None,
+        busy_line: None,
+        limit_line: None,
+        dialog_footer: None,
+        update_notice: None,
+        rules: Vec::new(),
+    }
+}
 
 pub fn rules_for(kind: SessionKind) -> &'static ToolRules {
     match kind {
         SessionKind::Claude => &CLAUDE,
         SessionKind::Codex => &CODEX,
         SessionKind::Gemini => &GEMINI,
+        SessionKind::Antigravity => &ANTIGRAVITY,
         SessionKind::Shell | SessionKind::Custom => &GENERIC,
     }
 }

@@ -69,6 +69,12 @@ pub(super) fn session_icon(kind: SessionKind, program: &Path) -> gtk::Image {
         SessionKind::Codex => ProviderIcon::Codex,
         SessionKind::Claude => ProviderIcon::Claude,
         SessionKind::Gemini => ProviderIcon::Gemini,
+        SessionKind::Antigravity => {
+            let image = gtk::Image::from_icon_name("utilities-terminal-symbolic");
+            image.add_css_class("provider-icon");
+            image.set_tooltip_text(Some("Antigravity CLI"));
+            return image;
+        }
         SessionKind::Custom => match program.file_stem().and_then(|name| name.to_str()) {
             Some(name) if name.eq_ignore_ascii_case("grok") => ProviderIcon::Grok,
             _ => ProviderIcon::Custom,

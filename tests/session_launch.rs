@@ -375,9 +375,18 @@ fn agent_plan_passes_the_first_prompt_as_an_argument_instead_of_typing_it() {
         initial_input: Some("-fix the\nbuild".to_owned()),
     };
 
-    let plan = SessionLaunchPlan::new(params).expect("valid launch plan");
+    let plan = SessionLaunchPlan::new(params.clone()).expect("valid launch plan");
 
     assert_eq!(plan.args, ["--model", "haiku"]);
     assert_eq!(plan.prompt_args, ["--", "-fix the\nbuild"]);
+    assert_eq!(plan.initial_input, None);
+
+    let plan = SessionLaunchPlan::new(CreateSessionParams {
+        kind: SessionKind::Antigravity,
+        ..params
+    })
+    .expect("valid Antigravity launch plan");
+    assert_eq!(plan.args, ["--model", "haiku"]);
+    assert_eq!(plan.prompt_args, ["--prompt-interactive=-fix the\nbuild"]);
     assert_eq!(plan.initial_input, None);
 }

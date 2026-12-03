@@ -25,7 +25,13 @@ fn welcome_falls_back_to_codex() {
 }
 
 #[test]
-fn welcome_needs_claude_or_codex() {
+fn welcome_falls_back_to_antigravity() {
+    let params = session_params(Path::new("/work/agtk"), |kind| {
+        kind == SessionKind::Antigravity
+    })
+    .expect("Antigravity is installed");
+
+    assert_eq!(params.kind, SessionKind::Antigravity);
     assert!(session_params(Path::new("/work/agtk"), |kind| kind == SessionKind::Gemini).is_none());
 }
 

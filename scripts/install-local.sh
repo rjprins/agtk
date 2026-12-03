@@ -80,6 +80,14 @@ if [ -z "$task_destdir" ]; then
             printf '%s\n' "Could not add the agtk MCP server to Codex" >&2
         fi
     fi
+    task_antigravity=${AGTK_ANTIGRAVITY_BIN:-agy}
+    if command -v "$task_antigravity" >/dev/null 2>&1; then
+        if "$task_antigravity" mcp add agtk "$task_mcp" >/dev/null 2>&1; then
+            printf '%s\n' "Added the agtk MCP server to Antigravity CLI"
+        else
+            printf '%s\n' "Could not add the agtk MCP server to Antigravity CLI" >&2
+        fi
+    fi
 fi
 
 if [ -n "$task_destdir" ]; then

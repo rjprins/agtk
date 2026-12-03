@@ -151,7 +151,10 @@ pub fn provider_args(
     if let Some(model) = chosen("--model")
         && matches!(
             kind,
-            SessionKind::Claude | SessionKind::Codex | SessionKind::Gemini
+            SessionKind::Claude
+                | SessionKind::Codex
+                | SessionKind::Gemini
+                | SessionKind::Antigravity
         )
     {
         args.extend(["--model".to_owned(), model.to_owned()]);
@@ -209,6 +212,13 @@ pub fn provider_args(
             }
             if enabled("--yolo") {
                 args.push("--yolo".to_owned());
+            }
+        }
+        SessionKind::Antigravity => {
+            for flag in ["--mode", "--effort"] {
+                if let Some(value) = chosen(flag) {
+                    args.extend([flag.to_owned(), value.to_owned()]);
+                }
             }
         }
         SessionKind::Shell | SessionKind::Custom => {}
