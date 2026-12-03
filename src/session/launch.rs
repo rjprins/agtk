@@ -88,7 +88,12 @@ impl SessionLaunchPlan {
         }
         // Typed input would race the agent's startup and stay unsent in its prompt box.
         let (initial_input, prompt_args) = match params.initial_input {
-            Some(prompt) if matches!(params.kind, SessionKind::Codex | SessionKind::Claude) => {
+            Some(prompt)
+                if matches!(
+                    params.kind,
+                    SessionKind::Codex | SessionKind::Claude | SessionKind::Antigravity
+                ) =>
+            {
                 if prompt.contains('\0') {
                     return Err(LaunchPlanError(
                         "initial input cannot contain NUL bytes".to_owned(),
@@ -96,6 +101,8 @@ impl SessionLaunchPlan {
                 }
                 let prompt_args = if prompt.trim().is_empty() {
                     Vec::new()
+                } else if params.kind == SessionKind::Antigravity {
+                    vec![format!("--prompt-interactive={prompt}")]
                 } else {
                     vec!["--".to_owned(), prompt]
                 };
@@ -205,6 +212,9 @@ fn default_command(kind: SessionKind) -> String {
         SessionKind::Codex => env::var("AGTK_CODEX_BIN").unwrap_or_else(|_| "codex".to_owned()),
         SessionKind::Claude => env::var("AGTK_CLAUDE_BIN").unwrap_or_else(|_| "claude".to_owned()),
         SessionKind::Gemini => env::var("AGTK_GEMINI_BIN").unwrap_or_else(|_| "gemini".to_owned()),
+        SessionKind::Antigravity => {
+            env::var("AGTK_ANTIGRAVITY_BIN").unwrap_or_else(|_| "agy".to_owned())
+        }
         SessionKind::Custom => String::new(),
     }
 }

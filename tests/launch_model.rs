@@ -303,12 +303,21 @@ fn model_and_effort_map_to_each_agents_flags() {
         provider_args(SessionKind::Gemini, &flags),
         args(&["--model", "opus"])
     );
+    let mut antigravity_flags = flags;
+    antigravity_flags.insert("--mode".to_owned(), json!("plan"));
+    antigravity_flags.insert("--yolo".to_owned(), json!(true));
+    assert_eq!(
+        provider_args(SessionKind::Antigravity, &antigravity_flags),
+        args(&["--model", "opus", "--mode", "plan", "--effort", "high"])
+    );
     let defaults = [
         ("--model".to_owned(), json!("")),
         ("--effort".to_owned(), json!("default")),
+        ("--mode".to_owned(), json!("default")),
     ]
     .into_iter()
     .collect();
     assert!(provider_args(SessionKind::Claude, &defaults).is_empty());
     assert!(provider_args(SessionKind::Codex, &defaults).is_empty());
+    assert!(provider_args(SessionKind::Antigravity, &defaults).is_empty());
 }

@@ -34,14 +34,18 @@ pub fn source_dir() -> Option<PathBuf> {
         .then(|| source.to_owned())
 }
 
-/// Claude in `source`, or Codex when only Codex is installed.
+/// The first installed agent in preference order, launched in `source`.
 pub fn session_params(
     source: &Path,
     is_installed: impl Fn(SessionKind) -> bool,
 ) -> Option<CreateSessionParams> {
-    let kind = [SessionKind::Claude, SessionKind::Codex]
-        .into_iter()
-        .find(|kind| is_installed(*kind))?;
+    let kind = [
+        SessionKind::Claude,
+        SessionKind::Codex,
+        SessionKind::Antigravity,
+    ]
+    .into_iter()
+    .find(|kind| is_installed(*kind))?;
     Some(CreateSessionParams {
         kind,
         command: None,

@@ -78,7 +78,7 @@ pub fn model_options(kind: SessionKind, codex_home: &Path) -> Vec<ModelOption> {
         ]
         .map(|(value, label)| ModelOption::new(value, label, &[]))
         .to_vec(),
-        SessionKind::Shell | SessionKind::Custom => Vec::new(),
+        SessionKind::Shell | SessionKind::Custom | SessionKind::Antigravity => Vec::new(),
     }
 }
 

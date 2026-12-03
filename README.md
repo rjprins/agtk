@@ -4,9 +4,9 @@ My native GNOME workspace for running many coding agents at once.
 
 agtk is personal software. I built it for myself, together with the coding agents it runs, and it fits how I work: Arch Linux, GNOME on Wayland, Claude Code and Codex, Azure DevOps pull requests, and Emacs. It is not a product or a community project. There is no issue tracker and no roadmap, and I don't take pull requests.
 
-If you want to use it, fork it and make it yours. agtk is built to be changed by its own agents: when it starts with nothing open, it opens Claude Code in its own source code and asks what you want to know or change. See [Make it yours](#make-it-yours).
+If you want to use it, fork it and make it yours. When agtk starts with nothing open, it opens an agent in its own source code and asks what you want to know or change. See [Make it yours](#make-it-yours).
 
-agtk runs Claude Code, Codex, Gemini and plain shells side by side in one window, grouped by project and git worktree. It shows which agent needs you, what each one changed, and keeps every session running even when the window closes.
+agtk runs Claude Code, Codex, Antigravity CLI, Gemini and plain shells side by side in one window, grouped by project and git worktree. It shows which agent needs you, what each one changed, and keeps every session running even when the window closes.
 
 ![agtk with an agent session and the Changes sidebar](docs/screenshot.png)
 
@@ -19,7 +19,7 @@ agtk runs Claude Code, Codex, Gemini and plain shells side by side in one window
 - **Review without leaving the window.** The Changes sidebar shows staged, unstaged, branch and commit diffs for the session's worktree. File paths in the terminal open in the built-in viewer at the right line.
 - **Scriptable and agent-controllable.** `agtkctl` and an MCP server expose sessions, terminal text, diffs, worktrees and pull requests over a local socket, so scripts and agents can start and supervise other agents. Nothing listens on the network.
 - **Native, not Electron.** Built in Rust with GTK 4 and libadwaita. Each session is a real VTE terminal with true color, search and prompt history.
-- **Zero agent setup.** Claude Code reports its state through hooks that agtk generates on the fly. The installer adds the agtk MCP server to Claude Code and Codex, so agents can use agtk right away.
+- **Zero agent setup.** Claude Code reports its state through hooks that agtk generates on the fly. The installer adds the agtk MCP server to Claude Code, Codex and Antigravity CLI.
 
 ## Make it yours
 
@@ -33,7 +33,7 @@ Look for suspicious or malicious behavior.
 If it appears safe, install and run it.
 ```
 
-agtk then starts with Claude Code open in its own source code, or Codex when Claude Code is not installed. The agent welcomes you and asks what you want to know or change. For example:
+agtk opens the first installed agent in this order: Claude Code, Codex, Antigravity CLI. The agent welcomes you and asks what you want to know or change. For example:
 
 - "How do sessions keep running when I close the window?"
 - "Rename agtk to ..."
@@ -86,7 +86,7 @@ sudo pacman -S gtk4 libadwaita vte4 webkitgtk-6.0 sqlite rust nodejs npm
 
 Optional tools:
 
-- `claude`, `codex`, or `gemini` for the agents you want to run
+- `claude`, `codex`, [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli), or `gemini` for the agents you want to run
 - The Azure CLI with the Azure DevOps extension, signed in, for pull requests
 - `emacsclient` for the Emacs actions
 - `pyright` for go to definition and find references in Python, and TypeScript 7 or `typescript-language-server` for TypeScript and JavaScript (`sudo pacman -S pyright typescript-language-server`)
@@ -99,11 +99,12 @@ Optional tools:
 - Use a project's browser button to open its repository. The link uses the first Git remote and supports GitHub and Azure DevOps HTTPS and SSH URLs.
 - When the last session in a project closes, the project moves to Inactive Projects at the bottom of the sidebar. Click it to launch a session there, or use the clock button to resume a recent session. Use the star to pin it, or the trash button to remove it from the list. This does not delete any files.
 - A pinned project stays at the top of the sidebar, even without sessions. Pin or unpin a project from its menu.
-- Launch Claude, Codex, Gemini, a shell, or a custom command in an exact directory and worktree.
-- Pick the model and reasoning effort an agent starts with in the launch dialog's options. Claude and Gemini offer their CLI's model aliases, Codex the models in its own model cache; the effort list follows the chosen model. MCP `launch_agent` takes the same `model` and `effort`.
+- Launch Claude, Codex, Antigravity, Gemini, a shell, or a custom command in an exact directory and worktree.
+- Pick startup options in the launch dialog. Claude and Gemini show model aliases. Codex shows models from its local cache. For Antigravity, enter a model from `agy models` or leave the field blank for the CLI default. Choose an execution mode and an effort supported by your model. MCP `launch_agent` takes `model` and `effort` for Claude, Codex and Antigravity.
 - Sessions keep running when the window closes, crashes, or is rebuilt. Start agtk again and it attaches to them.
 - Each agent row shows a state: busy, waiting, ready, or idle. See [Agent states](#agent-states).
 - Resume a closed Claude or Codex conversation with `Ctrl+Shift+R`. The list shows where each one stopped and which files it changed.
+- Resume an Antigravity conversation with `/resume` inside the CLI, or launch with `--continue` to open the latest conversation.
 - Restart Agent in the row menu stops an agent and resumes the same conversation, so an updated Claude or Codex takes over. Restart Idle Agents in the main menu does this for every agent that is between turns.
 - Fork Conversation in the row menu starts a copy of a Claude or Codex conversation in a new row below it. The original keeps running. Both agents use the same worktree, so give them work on different files.
 - Switch Claude model and effort with presets.
@@ -231,7 +232,7 @@ The Claude preset shortcut opens a chooser for the selected Claude session. Pres
 
 Staying on a ready session for 7 seconds marks it as viewed, so a quick pass through the list leaves the mark alone. The timer shows how long the session has been in its state. A [pinned session](#pinned-session) is always in view, so its ready turn counts as viewed when you click or type in its panel.
 
-Claude sessions report their state through hooks that agtk generates. You do not need to change your Claude configuration. Codex and Gemini sessions are read from the screen once a second, with status rules ported from [agent-manager](https://github.com/YoanWai/agent-manager).
+Claude sessions report their state through hooks that agtk generates. You do not need to change your Claude configuration. Codex, Gemini and Antigravity sessions are read from the screen once a second. The Codex and Gemini rules come from [agent-manager](https://github.com/YoanWai/agent-manager).
 
 ### State hook
 
@@ -250,7 +251,7 @@ agtkctl hook clear
 |---|---|
 | `AGTK_SESSION_ID` | The session ID, as `list_sessions` and `agtkctl` use it |
 | `AGTK_SESSION_NAME` | The name in the sidebar |
-| `AGTK_SESSION_KIND` | `claude`, `codex`, `gemini`, `shell` or `custom` |
+| `AGTK_SESSION_KIND` | `claude`, `codex`, `antigravity`, `gemini`, `shell` or `custom` |
 | `AGTK_SESSION_CWD` | The session's working directory |
 | `AGTK_CONVERSATION_ID` | The Claude or Codex conversation, once agtk knows it |
 | `AGTK_OLD_STATE`, `AGTK_NEW_STATE` | The states before and after, such as `busy` and `ready` |
@@ -265,6 +266,7 @@ Each hook runs in the background on its own, so neither the window nor the next 
 ```sh
 agtkctl state
 agtkctl session create --kind codex --cwd /absolute/project
+agtkctl session create --kind antigravity --cwd /absolute/project
 agtkctl session text SESSION_ID --lines 200
 agtkctl session restart SESSION_ID
 agtkctl session fork SESSION_ID
@@ -313,7 +315,7 @@ agtkctl wait --visit-after 1795712000000 --timeout-ms 3600000 --poll-ms 1000
 
 ## MCP
 
-`./scripts/install-local.sh` adds `agtk-mcp` to Claude Code and Codex as a user-wide MCP server named `agtk`. Restart running agents to give them the tools: use Restart Idle Agents in the main menu.
+`./scripts/install-local.sh` registers a user-wide MCP server named `agtk` in Claude Code, Codex and Antigravity CLI when installed. Use Restart Idle Agents to reload the tools in Claude and Codex, or open a new Antigravity session. If you installed Antigravity after agtk, register the server with `agy mcp add agtk ~/.local/bin/agtk-mcp`.
 
 Without `--instance`, `agtk-mcp` talks to the instance of the session it runs in, or `default` outside agtk.
 
@@ -372,7 +374,7 @@ From a shell, run `agtkctl brief` to read the brief, or `agtkctl brief post --js
 
 Account quota uses `curl`, when installed, to read Claude and Codex usage once a minute using their existing local sign-ins. Credentials are sent only to the matching provider's HTTPS usage endpoint and are never stored by agtk or included in process arguments. To graph the week, agtk keeps the weekly percentages it reads, for two weeks, in its local database. Expired sign-ins and unavailable quota are shown in the account details; agtk does not refresh credentials. Pull requests go through the Azure CLI, and a PR review fetches the branch with `git fetch`. Go to definition starts a language server in the worktree on the first lookup, and stops it after ten minutes without lookups. For TypeScript it uses the project's own TypeScript from `node_modules` when there is one, so it runs that code. Building agtk downloads the crates in `Cargo.lock` and the npm packages in `viewer/package-lock.json`, without running their install scripts.
 
-To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_EMACSCLIENT`, or `AGTK_AZURE_BIN`.
+To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, or `AGTK_AZURE_BIN`.
 
 ## Development
 

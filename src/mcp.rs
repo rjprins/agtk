@@ -235,11 +235,17 @@ impl<B: ControlBackend> McpServer<B> {
             }
             "launch_agent" => {
                 let params: LaunchAgentArgs = parse_args(arguments)?;
+                if !matches!(
+                    params.provider,
+                    SessionKind::Codex | SessionKind::Claude | SessionKind::Antigravity
+                ) {
+                    return Err("provider must be codex, claude or antigravity".to_owned());
+                }
                 if params.branch.is_some() {
                     return self.launch_agent_in_new_worktree(params);
                 }
                 ControlCommand::SessionCreate(CreateSessionParams {
-                    kind: params.provider.kind(),
+                    kind: params.provider,
                     command: None,
                     args: params.agent_args(),
                     cwd: params.cwd,
@@ -409,7 +415,7 @@ impl<B: ControlBackend> McpServer<B> {
         let session = self
             .backend
             .call(ControlCommand::SessionCreate(CreateSessionParams {
-                kind: params.provider.kind(),
+                kind: params.provider,
                 command: None,
                 args,
                 cwd: Some(path.clone()),
@@ -672,7 +678,7 @@ struct SpawnShellArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LaunchAgentArgs {
-    provider: AgentProvider,
+    provider: SessionKind,
     #[serde(default)]
     args: Vec<String>,
     cwd: Option<PathBuf>,
@@ -695,10 +701,7 @@ impl LaunchAgentArgs {
             .filter_map(|(flag, value)| Some((flag.to_owned(), json!(value.as_ref()?))))
             .collect();
         let mut args = self.args.clone();
-        args.extend(crate::launch_model::provider_args(
-            self.provider.kind(),
-            &flags,
-        ));
+        args.extend(crate::launch_model::provider_args(self.provider, &flags));
         args
     }
 }
@@ -748,7 +751,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "launch_agent",
             "Launch agent",
-            "Launch Codex or Claude directly with optional arguments and initial input. Missing projectRoot and worktreePath are inferred from the Git checkout containing cwd; explicit associations take precedence. The session opens in the background and does not take the selection. Give branch, purpose and projectRoot to create a new worktree first and start the agent inside it; the result then holds both the session and the worktree. model picks the model the agent starts with, such as opus or gpt-6-astra. effort sets the reasoning effort: low, medium, high, xhigh or max for Claude; minimal, low, medium, high, xhigh, max or ultra for Codex. Leave either out for the agent's default.",
+            "Launch Codex, Claude or Antigravity directly with optional arguments and initial input. Missing projectRoot and worktreePath are inferred from the Git checkout containing cwd; explicit associations take precedence. The session opens in the background and does not take the selection. Give branch, purpose and projectRoot to create a new worktree first and start the agent inside it; the result then holds both the session and the worktree. model picks the model the agent starts with. effort sets the reasoning effort: low, medium, high, xhigh or max for Claude and Antigravity; minimal, low, medium, high, xhigh, max or ultra for Codex. Available efforts depend on the model. Leave either out for the agent's default.",
             launch_schema(true),
         ),
         tool(
@@ -1168,7 +1171,10 @@ fn launch_schema(agent: bool) -> Value {
     ];
     let mut required = Vec::new();
     if agent {
-        properties.insert(0, ("provider", enum_values(&["codex", "claude"])));
+        properties.insert(
+            0,
+            ("provider", enum_values(&["codex", "claude", "antigravity"])),
+        );
         properties.push(("args", json!({"type":"array","items":{"type":"string"}})));
         properties.push(("initialInput", string()));
         properties.push(("model", string()));

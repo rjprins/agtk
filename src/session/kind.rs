@@ -10,6 +10,7 @@ pub enum SessionKind {
     Codex,
     Claude,
     Gemini,
+    Antigravity,
     Custom,
 }
 
@@ -21,6 +22,7 @@ impl SessionKind {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
             Self::Custom => "custom",
         }
     }
@@ -41,6 +43,7 @@ impl FromStr for SessionKind {
             Self::Codex,
             Self::Claude,
             Self::Gemini,
+            Self::Antigravity,
             Self::Custom,
         ]
         .into_iter()
@@ -73,6 +76,7 @@ mod tests {
             SessionKind::Codex,
             SessionKind::Claude,
             SessionKind::Gemini,
+            SessionKind::Antigravity,
             SessionKind::Custom,
         ] {
             assert_eq!(kind.as_str().parse::<SessionKind>(), Ok(kind));

@@ -398,6 +398,46 @@ fn setting_a_session_worktree_maps_to_the_typed_local_control_protocol() {
 }
 
 #[test]
+fn launching_antigravity_over_mcp_passes_its_native_flags() {
+    let mut server = McpServer::new(MockBackend::default());
+    let response = server
+        .handle(request(
+            9,
+            "tools/call",
+            json!({
+                "name":"launch_agent",
+                "arguments":{
+                    "provider":"antigravity",
+                    "cwd":"/work/agtk",
+                    "args":["--mode","plan"],
+                    "model":"gemini-3.8-flash",
+                    "effort":"high",
+                    "initialInput":"Read the README"
+                }
+            }),
+        ))
+        .unwrap();
+    assert_eq!(response["result"]["isError"], false);
+    let calls = server.backend().calls.borrow();
+    let [ControlCommand::SessionCreate(params)] = calls.as_slice() else {
+        panic!("expected one session launch");
+    };
+    assert_eq!(params.kind, SessionKind::Antigravity);
+    assert_eq!(
+        params.args,
+        [
+            "--mode",
+            "plan",
+            "--model",
+            "gemini-3.8-flash",
+            "--effort",
+            "high"
+        ]
+    );
+    assert_eq!(params.initial_input.as_deref(), Some("Read the README"));
+}
+
+#[test]
 fn launching_an_agent_with_a_branch_creates_the_worktree_first() {
     let backend = MockBackend::default();
     backend.results.borrow_mut().push_back(Ok(json!({
