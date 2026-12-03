@@ -38,6 +38,7 @@ import DOMPurify from 'dompurify';
 
 import { languageForFence, languageForPath } from './language.js';
 import { headingSlug, renderMarkdown } from './markdown.js';
+import { previewChanges } from './preview-changes.js';
 import { createImageView, isImageDataUrl } from './image.js';
 import { answerLocations, historyDirection } from './lookup.js';
 import { commentEvent, commentSessions, createCommentBox, selectedLines } from './comment.js';
@@ -366,7 +367,11 @@ function sendViewState() {
 }
 
 function moveToChange(next) {
-  if (mode !== 'diff' || presentation === 'preview') return;
+  if (mode !== 'diff') return;
+  if (presentation === 'preview') {
+    moveToPreviewChange(next);
+    return;
+  }
   const changes = diffEditor.getLineChanges() || [];
   if (changes.length === 0) return;
 
@@ -460,6 +465,8 @@ function setPresentation(next) {
   if (mode === null || previewText === null) return;
   const wanted = next === 'preview' ? 'preview' : 'source';
   if (wanted === presentation) return;
+  // Source and preview count their changes differently.
+  activeChangeIndex = -1;
   if (wanted === 'preview') {
     const line = previewEditor()?.getVisibleRanges()[0]?.startLineNumber;
     showPreview();
@@ -537,6 +544,74 @@ function renderPreview() {
       })
       .catch(() => {});
   }
+  markPreviewChanges();
+}
+
+const PREVIEW_CHANGE_CLASSES = ['preview-added', 'preview-modified'];
+const PREVIEW_CHANGE_SELECTOR = '.preview-added, .preview-modified, .preview-deleted';
+// The most removed lines a deletion marker's tooltip quotes.
+const DELETED_TOOLTIP_LINES = 30;
+
+// Marks the preview blocks the diff changed, and where it removed lines.
+function markPreviewChanges() {
+  for (const element of markdownBodyElement.querySelectorAll('.preview-added, .preview-modified')) {
+    element.classList.remove(...PREVIEW_CHANGE_CLASSES);
+  }
+  for (const marker of markdownBodyElement.querySelectorAll('.preview-deleted')) marker.remove();
+  // A deleted file previews its old text, which has nothing to compare with.
+  if (mode !== 'diff' || previewIsOriginal || !previewRendered) return;
+  const lineChanges = diffEditor.getLineChanges();
+  const models = diffEditor.getModel();
+  if (!lineChanges || !models) return;
+
+  const elements = [...markdownBodyElement.querySelectorAll('[data-source-line]')];
+  const blocks = elements.map((element) => ({
+    start: Number(element.dataset.sourceLine),
+    end: Number(element.dataset.sourceEnd),
+  }));
+  const { changed, deletions } = previewChanges(
+    blocks,
+    lineChanges,
+    (line) => models.original.getLineContent(line),
+    (line) => models.modified.getLineContent(line),
+  );
+  for (const [index, kind] of changed) {
+    previewChangeTarget(elements[index], false).classList.add(`preview-${kind}`);
+  }
+  for (const deletion of deletions) {
+    const marker = document.createElement('span');
+    marker.className = 'preview-deleted';
+    marker.title = removedText(models.original, deletion.lines);
+    if (deletion.before === null) markdownBodyElement.append(marker);
+    else previewChangeTarget(elements[deletion.before], true).before(marker);
+  }
+}
+
+// The element that shows a block's change: code blocks mark their `pre`. A
+// changed row stays a row, but a deletion marker cannot sit inside a table, so
+// removed rows show before the whole table.
+function previewChangeTarget(element, deletion) {
+  if (element.tagName === 'CODE' && element.parentElement?.tagName === 'PRE') {
+    return element.parentElement;
+  }
+  const tablePart = ['THEAD', 'TBODY', 'TR'].includes(element.tagName);
+  if (tablePart && (deletion || element.tagName !== 'TR')) return element.closest('table');
+  return element;
+}
+
+function removedText(model, lines) {
+  const quoted = lines.slice(0, DELETED_TOOLTIP_LINES).map((line) => model.getLineContent(line));
+  if (lines.length > quoted.length) quoted.push(`… ${lines.length - quoted.length} more lines`);
+  return `Removed ${lines.length === 1 ? '1 line' : `${lines.length} lines`}:\n${quoted.join('\n')}`;
+}
+
+function moveToPreviewChange(next) {
+  const marks = [...markdownBodyElement.querySelectorAll(PREVIEW_CHANGE_SELECTOR)];
+  if (marks.length === 0) return;
+  activeChangeIndex = next
+    ? (activeChangeIndex + 1) % marks.length
+    : (activeChangeIndex - 1 + marks.length) % marks.length;
+  marks[activeChangeIndex].scrollIntoView({ block: 'center' });
 }
 
 // The block that starts at or before a source line.
@@ -961,6 +1036,7 @@ window.agtkViewer = Object.freeze({
 
 diffEditor.onDidUpdateDiff(() => {
   if (mode !== 'diff' || !currentTabId) return;
+  markPreviewChanges();
   const lineChanges = diffEditor.getLineChanges() || [];
   const characterChanges = lineChanges.reduce(
     (count, change) => count + (change.charChanges?.length || 0),

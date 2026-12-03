@@ -82,6 +82,7 @@ body {
 }
 
 #markdown-body {
+  position: relative;
   max-width: 880px;
   margin: 0 auto;
   padding: 24px 32px 48px;
@@ -434,4 +435,70 @@ body[data-theme='dark'] .comment-box {
 
 body[data-theme='dark'] .comment-box option {
   background: #252526;
+}
+
+/* Changes in the rendered Markdown of a diff: a tint with a bar in the margin. */
+#markdown {
+  --added-tint: rgb(46 160 67 / 12%);
+  --added-bar: #2da44e;
+  --modified-tint: rgb(212 167 44 / 16%);
+  --modified-bar: #bf8700;
+  --deleted: #cf222e;
+}
+
+body[data-theme='dark'] #markdown {
+  --added-tint: rgb(46 160 67 / 18%);
+  --added-bar: #3fb950;
+  --modified-tint: rgb(187 128 9 / 22%);
+  --modified-bar: #d29922;
+  --deleted: #f85149;
+}
+
+#markdown-body .preview-added,
+#markdown-body .preview-modified {
+  background: var(--tint);
+  box-shadow: -8px 0 0 var(--tint), 8px 0 0 var(--tint), -12px 0 0 var(--bar);
+}
+
+#markdown-body .preview-added {
+  --tint: var(--added-tint);
+  --bar: var(--added-bar);
+}
+
+#markdown-body .preview-modified {
+  --tint: var(--modified-tint);
+  --bar: var(--modified-bar);
+}
+
+/* Rows cannot carry shadows: tint their cells instead. */
+#markdown-body tr.preview-added,
+#markdown-body tr.preview-modified {
+  box-shadow: none;
+}
+
+#markdown-body tr.preview-added > *,
+#markdown-body tr.preview-modified > * {
+  background: var(--tint);
+}
+
+/* Where lines were removed: a dot in the margin, in line with the bars, between
+   the blocks around them. */
+#markdown-body .preview-deleted {
+  display: block;
+  position: absolute;
+  left: 17px;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--deleted);
+  cursor: help;
+}
+
+#markdown-body > .preview-deleted:first-child + * {
+  margin-top: 0;
+}
+
+#markdown-body .preview-deleted + li {
+  margin-top: 0.25em;
 }

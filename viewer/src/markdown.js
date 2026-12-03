@@ -5,7 +5,8 @@ const markdown = new MarkdownIt({ html: true, linkify: true });
 markdown.core.ruler.push('agtk_task_lists', renderTaskLists);
 markdown.core.ruler.push('agtk_source_lines', markSourceLines);
 
-// Markdown text as HTML. Each block names its first source line in `data-source-line`.
+// Markdown text as HTML. Each block names its first and last source line in
+// `data-source-line` and `data-source-end`.
 export function renderMarkdown(text) {
   return markdown.render(text);
 }
@@ -14,6 +15,7 @@ function markSourceLines(state) {
   for (const token of state.tokens) {
     if (token.map && token.nesting !== -1 && token.type !== 'inline') {
       token.attrSet('data-source-line', String(token.map[0] + 1));
+      token.attrSet('data-source-end', String(token.map[1]));
     }
   }
 }
