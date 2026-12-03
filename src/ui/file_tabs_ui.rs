@@ -487,7 +487,7 @@ impl Workspace {
                     WorkspaceTabs::diff_tab_id(key),
                 ))
             }
-            WorkspaceTabId::Session(_) => None,
+            WorkspaceTabId::Session(_) | WorkspaceTabId::Review(_) => None,
         }
     }
 

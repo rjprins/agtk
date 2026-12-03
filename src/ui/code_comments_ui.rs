@@ -2,7 +2,6 @@
 //! agent session in the same worktree.
 
 use super::*;
-use crate::changes::DiffScope;
 use crate::workspace_tabs::WorkspaceTabId;
 
 /// A comment on the selection, as the viewer sends it.
@@ -44,6 +43,7 @@ impl Workspace {
         let root = match tabs.visible_tab() {
             Some(WorkspaceTabId::Diff(key)) => key.worktree_root.clone(),
             Some(WorkspaceTabId::File(key)) => key.worktree_root.clone(),
+            Some(WorkspaceTabId::Review(key)) => key.worktree_root.clone(),
             _ => return (Vec::new(), None),
         };
         let sessions = self.sessions.borrow();
@@ -69,34 +69,16 @@ impl Workspace {
 
     fn deliver_code_comment(&self, comment: &SelectionComment) -> Result<(), String> {
         const NOT_SHOWN: &str = "This file is no longer shown";
-        if self.diff_current_request.borrow().as_deref() != Some(comment.document_id.as_str()) {
-            return Err(NOT_SHOWN.to_owned());
-        }
-        let (path, version) = match self.workspace_tabs.borrow().visible_tab() {
-            Some(WorkspaceTabId::File(key)) => (
-                key.path
-                    .strip_prefix(&key.worktree_root)
-                    .unwrap_or(&key.path)
-                    .display()
-                    .to_string(),
-                None,
-            ),
-            Some(WorkspaceTabId::Diff(key)) => {
-                let path = key.new_path.as_deref().or(key.old_path.as_deref());
-                let Some(path) = path else {
-                    return Err(NOT_SHOWN.to_owned());
-                };
-                let version = match &key.scope {
-                    DiffScope::Staged => Some("staged version".to_owned()),
-                    DiffScope::Commit { oid } => {
-                        Some(format!("as of commit {}", oid.get(..10).unwrap_or(oid)))
-                    }
-                    _ => None,
-                };
-                (String::from_utf8_lossy(path).into_owned(), version)
-            }
-            _ => return Err(NOT_SHOWN.to_owned()),
+        let review = matches!(
+            self.workspace_tabs.borrow().visible_tab(),
+            Some(WorkspaceTabId::Review(_))
+        );
+        let place = if review {
+            self.review_comment_place(&comment.document_id)
+        } else {
+            self.shown_document_place(&comment.document_id)
         };
+        let (path, version) = place.ok_or_else(|| NOT_SHOWN.to_owned())?;
         let (sessions, _) = self.comment_sessions();
         if !sessions.iter().any(|(id, _)| id == &comment.session_id) {
             return Err("That session no longer runs in this worktree".to_owned());
@@ -111,6 +93,31 @@ impl Workspace {
         self.send_session_input(&comment.session_id, &message, true)
             .map(|_| ())
             .ok_or_else(|| "That session no longer runs".to_owned())
+    }
+
+    /// The path and version of the diff or file the viewer shows as `document_id`.
+    fn shown_document_place(&self, document_id: &str) -> Option<(String, Option<String>)> {
+        if self.diff_current_request.borrow().as_deref() != Some(document_id) {
+            return None;
+        }
+        Some(match self.workspace_tabs.borrow().visible_tab() {
+            Some(WorkspaceTabId::File(key)) => (
+                key.path
+                    .strip_prefix(&key.worktree_root)
+                    .unwrap_or(&key.path)
+                    .display()
+                    .to_string(),
+                None,
+            ),
+            Some(WorkspaceTabId::Diff(key)) => {
+                let path = key.new_path.as_deref().or(key.old_path.as_deref())?;
+                (
+                    String::from_utf8_lossy(path).into_owned(),
+                    super::review_ui::comment_version(&key.scope),
+                )
+            }
+            _ => return None,
+        })
     }
 }
 

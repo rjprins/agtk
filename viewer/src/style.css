@@ -502,3 +502,87 @@ body[data-theme='dark'] #markdown {
 #markdown-body .preview-deleted + li {
   margin-top: 0.25em;
 }
+
+/* Review: every changed file's diff, stacked in one scroll. */
+
+#review {
+  display: none;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  outline: none;
+}
+
+#review.visible {
+  display: block;
+}
+
+.review-file {
+  border-bottom: 1px solid #d7d7d7;
+}
+
+.review-file-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid #d7d7d7;
+  background: #f6f8fa;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.review-file-header strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-file-header span {
+  color: #666666;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-file-header::before {
+  content: '▾';
+  color: #666666;
+}
+
+.review-file.collapsed .review-file-header::before {
+  content: '▸';
+}
+
+.review-file.collapsed .review-file-body {
+  display: none;
+}
+
+.review-file-body {
+  position: relative;
+}
+
+.review-placeholder {
+  margin: 0;
+  padding: 12px 16px;
+  color: #666666;
+}
+
+body[data-theme='dark'] .review-file,
+body[data-theme='dark'] .review-file-header {
+  border-color: #3c3c3c;
+}
+
+body[data-theme='dark'] .review-file-header {
+  background: #252526;
+}
+
+body[data-theme='dark'] .review-file-header span,
+body[data-theme='dark'] .review-file-header::before,
+body[data-theme='dark'] .review-placeholder {
+  color: #9d9d9d;
+}

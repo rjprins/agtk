@@ -19,19 +19,28 @@ pub struct FileTabKey {
     pub path: std::path::PathBuf,
 }
 
+/// Every changed file of one scope, stacked in one scrollable review.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReviewTabKey {
+    pub worktree_root: String,
+    pub scope: DiffScope,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WorkspaceTabId {
     Session(String),
     Diff(DiffTabKey),
     File(FileTabKey),
+    Review(ReviewTabKey),
 }
 
 #[derive(Debug, Default)]
 struct ContextTabs {
     sessions: Vec<String>,
-    /// Each context has one reusable diff buffer and one file buffer.
+    /// Each context has one reusable diff buffer, file buffer and review.
     diff: Option<DiffTabKey>,
     file: Option<FileTabKey>,
+    review: Option<ReviewTabKey>,
     active: Option<WorkspaceTabId>,
     recent: Vec<WorkspaceTabId>,
     /// Previously viewed files and diffs in first-opened order, without duplicates.
@@ -85,6 +94,16 @@ impl WorkspaceTabs {
         self.open_buffer(WorkspaceTabId::Diff(key), &worktree_root, context_owner)
     }
 
+    /// Shows `key` in the context's review tab.
+    pub fn open_review(
+        &mut self,
+        key: ReviewTabKey,
+        context_owner: &str,
+    ) -> Option<WorkspaceTabId> {
+        let worktree_root = key.worktree_root.clone();
+        self.open_buffer(WorkspaceTabId::Review(key), &worktree_root, context_owner)
+    }
+
     /// Shows `key` in the context's reusable file buffer.
     pub fn open_file(&mut self, key: FileTabKey, context_owner: &str) -> Option<WorkspaceTabId> {
         let worktree_root = key.worktree_root.clone();
@@ -114,7 +133,8 @@ impl WorkspaceTabs {
         match tab {
             WorkspaceTabId::Session(id) => self.select_session(id).is_some(),
             WorkspaceTabId::Diff(DiffTabKey { worktree_root, .. })
-            | WorkspaceTabId::File(FileTabKey { worktree_root, .. }) => {
+            | WorkspaceTabId::File(FileTabKey { worktree_root, .. })
+            | WorkspaceTabId::Review(ReviewTabKey { worktree_root, .. }) => {
                 let Some(context) = self.active_context.clone() else {
                     return false;
                 };
@@ -150,6 +170,14 @@ impl WorkspaceTabs {
         self.close_buffer(&key.worktree_root, WorkspaceTabId::File(key.clone()))
     }
 
+    pub fn close_review(&mut self, key: &ReviewTabKey) -> Option<WorkspaceTabId> {
+        let tabs = self.contexts.get_mut(&key.worktree_root)?;
+        if tabs.review.as_ref() == Some(key) {
+            tabs.review = None;
+        }
+        self.close_buffer(&key.worktree_root, WorkspaceTabId::Review(key.clone()))
+    }
+
     /// After a diff or file tab closes, falls back to the most recent remaining tab.
     fn close_buffer(&mut self, context: &str, closed: WorkspaceTabId) -> Option<WorkspaceTabId> {
         let selected_session = self.selected_session.clone();
@@ -171,7 +199,8 @@ impl WorkspaceTabs {
                         .map(|id| WorkspaceTabId::Session(id.clone()))
                 })
                 .or_else(|| tabs.diff.clone().map(WorkspaceTabId::Diff))
-                .or_else(|| tabs.file.clone().map(WorkspaceTabId::File));
+                .or_else(|| tabs.file.clone().map(WorkspaceTabId::File))
+                .or_else(|| tabs.review.clone().map(WorkspaceTabId::Review));
         }
         self.visible_tab = tabs.active.clone();
         tabs.active.clone()
@@ -193,7 +222,8 @@ impl WorkspaceTabs {
                 .cloned()
                 .or_else(|| tabs.sessions.first().cloned().map(WorkspaceTabId::Session))
                 .or_else(|| tabs.diff.clone().map(WorkspaceTabId::Diff))
-                .or_else(|| tabs.file.clone().map(WorkspaceTabId::File));
+                .or_else(|| tabs.file.clone().map(WorkspaceTabId::File))
+                .or_else(|| tabs.review.clone().map(WorkspaceTabId::Review));
         }
         if self.selected_session.as_deref() == Some(session_id) {
             self.selected_session = tabs.sessions.first().cloned();
@@ -222,6 +252,7 @@ impl WorkspaceTabs {
             .map(WorkspaceTabId::Session)
             .chain(tabs.diff.clone().map(WorkspaceTabId::Diff))
             .chain(tabs.file.clone().map(WorkspaceTabId::File))
+            .chain(tabs.review.clone().map(WorkspaceTabId::Review))
             .collect()
     }
 
@@ -235,7 +266,7 @@ impl WorkspaceTabs {
         let context = match tab {
             WorkspaceTabId::Diff(key) => &key.worktree_root,
             WorkspaceTabId::File(key) => &key.worktree_root,
-            WorkspaceTabId::Session(_) => return Vec::new(),
+            WorkspaceTabId::Session(_) | WorkspaceTabId::Review(_) => return Vec::new(),
         };
         self.contexts
             .get(context)
@@ -287,6 +318,12 @@ impl WorkspaceTabs {
         format!("file-{:016x}", hasher.finish())
     }
 
+    pub fn review_tab_id(key: &ReviewTabKey) -> String {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        format!("review-{:016x}", hasher.finish())
+    }
+
     fn record_visit(&mut self, session_id: &str) {
         self.session_history.retain(|id| id != session_id);
         self.session_history.push(session_id.to_owned());
@@ -294,7 +331,9 @@ impl WorkspaceTabs {
 
     fn activate(&mut self, context: &str, tab: WorkspaceTabId) {
         if let Some(tabs) = self.contexts.get_mut(context) {
-            if !matches!(tab, WorkspaceTabId::Session(_)) && !tabs.buffer_history.contains(&tab) {
+            if matches!(tab, WorkspaceTabId::Diff(_) | WorkspaceTabId::File(_))
+                && !tabs.buffer_history.contains(&tab)
+            {
                 tabs.buffer_history.push(tab.clone());
             }
             tabs.recent.retain(|previous| previous != &tab);
@@ -309,6 +348,7 @@ fn replace_buffer(tabs: &mut ContextTabs, tab: &WorkspaceTabId) {
     match tab {
         WorkspaceTabId::Diff(key) => tabs.diff = Some(key.clone()),
         WorkspaceTabId::File(key) => tabs.file = Some(key.clone()),
+        WorkspaceTabId::Review(key) => tabs.review = Some(key.clone()),
         WorkspaceTabId::Session(_) => return,
     }
     tabs.recent
@@ -320,12 +360,13 @@ fn tab_exists(tabs: &ContextTabs, tab: &WorkspaceTabId) -> bool {
         WorkspaceTabId::Session(id) => tabs.sessions.contains(id),
         WorkspaceTabId::Diff(key) => tabs.diff.as_ref() == Some(key),
         WorkspaceTabId::File(key) => tabs.file.as_ref() == Some(key),
+        WorkspaceTabId::Review(key) => tabs.review.as_ref() == Some(key),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DiffTabKey, FileTabKey, WorkspaceTabId, WorkspaceTabs};
+    use super::{DiffTabKey, FileTabKey, ReviewTabKey, WorkspaceTabId, WorkspaceTabs};
     use crate::changes::DiffScope;
     use std::path::PathBuf;
 
@@ -493,6 +534,38 @@ mod tests {
         tabs.remove_session("b");
         assert!(tabs.buffer_history(&first).is_empty());
         assert_eq!(tabs.buffer_history(&other_tab), [other_tab]);
+    }
+
+    #[test]
+    fn a_review_tab_replaces_the_previous_review_and_stays_out_of_history() {
+        let mut tabs = tabs_with(&["a"]);
+        tabs.select_session("a");
+        let review = |scope| ReviewTabKey {
+            worktree_root: "/repo".to_owned(),
+            scope,
+        };
+        tabs.open_file(file("/repo/one.rs"), "a");
+        tabs.open_review(review(DiffScope::Committed), "a");
+        tabs.open_review(review(DiffScope::Unstaged), "a");
+        let shown = WorkspaceTabId::Review(review(DiffScope::Unstaged));
+        assert_eq!(
+            tabs.context_tabs("/repo"),
+            [
+                WorkspaceTabId::Session("a".to_owned()),
+                WorkspaceTabId::File(file("/repo/one.rs")),
+                shown.clone(),
+            ]
+        );
+        assert_eq!(tabs.visible_tab(), Some(&shown));
+        assert!(tabs.buffer_history(&shown).is_empty());
+        assert_eq!(
+            tabs.buffer_history(&WorkspaceTabId::File(file("/repo/one.rs"))),
+            [WorkspaceTabId::File(file("/repo/one.rs"))]
+        );
+        assert_eq!(
+            tabs.close_review(&review(DiffScope::Unstaged)),
+            Some(WorkspaceTabId::File(file("/repo/one.rs")))
+        );
     }
 
     #[test]

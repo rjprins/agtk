@@ -57,6 +57,7 @@ self.MonacoEnvironment = {
 
 const editorElement = document.querySelector('#editor');
 const fileEditorElement = document.querySelector('#file-editor');
+const reviewElement = document.querySelector('#review');
 const fileNameElement = document.querySelector('#file-name');
 const versionLabelsElement = document.querySelector('#version-labels');
 const metadataElement = document.querySelector('#metadata');
@@ -92,7 +93,15 @@ let fileEditor = null;
 let appearance = { theme: 'vs', fontFamily: null, fontSize: null };
 
 let modelSequence = 0;
-// 'diff', 'file', 'image' or null while nothing is shown.
+// The files of the shown review, in order: `{ section, header, body, editor, models }`.
+// `editor` is null for a file shown as a placeholder.
+let reviewFiles = [];
+// The review file whose editor had the focus last.
+let reviewFocus = -1;
+// Where the last move to a change scrolled to, to continue from there.
+let reviewChangeMark = null;
+let reviewMountTimer = null;
+// 'diff', 'file', 'image', 'review' or null while nothing is shown.
 let mode = null;
 let currentTabId = null;
 let currentRequestId = null;
@@ -142,6 +151,7 @@ function ensureFileEditor() {
 function activeEditor() {
   if (mode === 'diff') return diffEditor.getModifiedEditor();
   if (mode === 'file') return fileEditor;
+  if (mode === 'review') return reviewFiles[reviewFocus]?.editor?.getModifiedEditor() ?? null;
   return null;
 }
 
@@ -175,6 +185,7 @@ function clear() {
     fileEditor.setModel(null);
     model?.dispose();
   }
+  clearReview();
 
   mode = null;
   currentTabId = null;
@@ -194,6 +205,229 @@ function clear() {
   fileEditorElement.classList.remove('visible');
   markdownElement.classList.remove('visible');
   emptyStateElement.hidden = false;
+}
+
+// Review: every changed file of a scope, stacked in one scroll
+
+const reviewEditorOptions = {
+  ...sharedOptions,
+  automaticLayout: false,
+  diffAlgorithm: 'advanced',
+  hideUnchangedRegions: {
+    enabled: true, contextLineCount: 3, minimumLineCount: 3, revealLineCount: 20,
+  },
+  ignoreTrimWhitespace: false,
+  originalEditable: false,
+  overviewRulerLanes: 0,
+  renderIndicators: true,
+  renderMarginRevertIcon: false,
+  renderOverviewRuler: false,
+  renderSideBySide: false,
+  // The page scrolls, not the editors: each is as tall as its text.
+  scrollbar: {
+    vertical: 'hidden',
+    verticalScrollbarSize: 0,
+    horizontalScrollbarSize: 10,
+    alwaysConsumeMouseWheel: false,
+  },
+  stickyScroll: { enabled: false },
+};
+
+function clearReview() {
+  clearTimeout(reviewMountTimer);
+  reviewMountTimer = null;
+  for (const file of reviewFiles) {
+    if (!file.editor) continue;
+    file.editor.setModel(null);
+    file.editor.dispose();
+    for (const model of file.models) model.dispose();
+  }
+  reviewFiles = [];
+  reviewFocus = -1;
+  reviewChangeMark = null;
+  reviewElement.replaceChildren();
+  reviewElement.classList.remove('visible');
+}
+
+function showReview({ requestId, tabId, title, files }) {
+  if (typeof tabId !== 'string' || !Array.isArray(files)) {
+    throw new TypeError('Review data must include files and a tab ID');
+  }
+  clear();
+  mode = 'review';
+  currentTabId = tabId;
+  currentRequestId = typeof requestId === 'string' ? requestId : tabId;
+  fileNameElement.textContent = typeof title === 'string' ? title : 'Review';
+  versionLabelsElement.textContent = files.length === 1 ? '1 file' : `${files.length} files`;
+  emptyStateElement.hidden = true;
+  reviewElement.classList.add('visible');
+  reviewFiles = files.map((file, index) => reviewSection(file, index));
+  reviewElement.replaceChildren(...reviewFiles.map((file) => file.section));
+  // Monaco takes a moment per editor: create them a few at a time, top first.
+  const pending = reviewFiles.filter((file) => file.data);
+  const generation = renderGeneration;
+  const mountSome = () => {
+    if (generation !== renderGeneration) return;
+    const started = performance.now();
+    while (pending.length > 0 && performance.now() - started < 30) mountReviewEditor(pending.shift());
+    reviewMountTimer = pending.length > 0 ? setTimeout(mountSome, 0) : null;
+  };
+  mountSome();
+  reviewElement.focus({ preventScroll: true });
+}
+
+function reviewSection(file, index) {
+  const section = document.createElement('section');
+  section.className = 'review-file';
+  const header = document.createElement('header');
+  header.className = 'review-file-header';
+  const name = document.createElement('strong');
+  name.textContent = typeof file?.path === 'string' ? file.path : 'Unknown file';
+  header.append(name);
+  const labels = document.createElement('span');
+  if (typeof file?.placeholder !== 'string') {
+    labels.textContent = `${file?.originalLabel || 'Original'} → ${file?.modifiedLabel || 'Current'}`;
+  }
+  const metadata = document.createElement('span');
+  metadata.textContent = Array.isArray(file?.metadata) ? file.metadata.join(' · ') : '';
+  header.append(labels, metadata);
+  const body = document.createElement('div');
+  body.className = 'review-file-body';
+  section.append(header, body);
+  const entry = { section, header, body, editor: null, models: [], index, data: null, path: name.textContent };
+  header.addEventListener('click', () => {
+    section.classList.toggle('collapsed');
+    reviewChangeMark = null;
+  });
+  if (typeof file?.placeholder === 'string') {
+    const message = document.createElement('p');
+    message.className = 'review-placeholder';
+    message.textContent = file.placeholder;
+    body.append(message);
+  } else if (typeof file?.original === 'string' && typeof file?.modified === 'string') {
+    entry.data = file;
+    // Room for the text until the editor has measured it.
+    const lines = Math.min(file.modified.split('\n').length, 12);
+    body.style.height = `${lines * 19}px`;
+  }
+  return entry;
+}
+
+function mountReviewEditor(entry) {
+  const file = entry.data;
+  entry.data = null;
+  modelSequence += 1;
+  const uriRoot = `inmemory://agtk/review/${modelSequence}`;
+  const language = file.language || languageForPath(file.path) || 'plaintext';
+  const original = monaco.editor.createModel(file.original, language, monaco.Uri.parse(`${uriRoot}/original`));
+  const modified = monaco.editor.createModel(
+    file.modified,
+    language,
+    shownModelUri(file.sourcePath, `${uriRoot}/modified`),
+  );
+  entry.models = [original, modified];
+  const editor = monaco.editor.createDiffEditor(entry.body, reviewEditorOptions);
+  entry.editor = editor;
+  applyAppearance(editor);
+  editor.setModel({ original, modified });
+  const inner = editor.getModifiedEditor();
+  const resize = () => {
+    const height = inner.getContentHeight() + inner.getLayoutInfo().horizontalScrollbarHeight;
+    entry.body.style.height = `${height}px`;
+    editor.layout({ width: entry.body.clientWidth, height });
+  };
+  inner.onDidContentSizeChange(resize);
+  editor.onDidUpdateDiff(resize);
+  resize();
+  const focused = () => {
+    reviewFocus = entry.index;
+  };
+  inner.onDidFocusEditorText(focused);
+  inner.onMouseDown(focused);
+  offerComments(inner);
+}
+
+// The review's editors follow the width of the page.
+new ResizeObserver(() => {
+  if (mode !== 'review') return;
+  for (const file of reviewFiles) {
+    if (!file.editor) continue;
+    file.editor.layout({ width: file.body.clientWidth, height: file.body.clientHeight });
+  }
+}).observe(reviewElement);
+
+// Each change in the review, by where it sits in the scroll.
+function reviewChanges() {
+  const changes = [];
+  for (const file of reviewFiles) {
+    if (!file.editor || file.section.classList.contains('collapsed')) continue;
+    const inner = file.editor.getModifiedEditor();
+    const top = file.body.offsetTop;
+    for (const change of file.editor.getLineChanges() || []) {
+      const line = Math.max(1, change.modifiedStartLineNumber || change.modifiedEndLineNumber || 1);
+      changes.push({ file, line, y: top + inner.getTopForLineNumber(line) });
+    }
+  }
+  return changes;
+}
+
+function moveToReviewChange(next) {
+  const changes = reviewChanges();
+  if (changes.length === 0) return;
+  const viewport = reviewElement.clientHeight;
+  // Continue from the last change unless the page scrolled since.
+  const reference = reviewChangeMark && Math.abs(reviewChangeMark.scrollTop - reviewElement.scrollTop) < 2
+    ? reviewChangeMark.y
+    : reviewElement.scrollTop + (reviewElement.scrollTop === 0 && next ? -1 : viewport / 3);
+  const target = next
+    ? changes.find((change) => change.y > reference + 1) ?? changes[0]
+    : changes.findLast((change) => change.y < reference - 1) ?? changes[changes.length - 1];
+  revealInReview(target.file, target.line, 1);
+  reviewChangeMark = { y: target.y, scrollTop: reviewElement.scrollTop };
+}
+
+// Scrolls the review so `line` of `file` sits a third down, and puts the cursor there.
+function revealInReview(file, line, column, selection) {
+  const inner = file.editor.getModifiedEditor();
+  const y = file.body.offsetTop + inner.getTopForLineNumber(line);
+  reviewElement.scrollTop = Math.max(0, y - reviewElement.clientHeight / 3);
+  if (selection) inner.setSelection(selection);
+  else inner.setPosition({ lineNumber: line, column });
+  reviewFocus = file.index;
+  inner.focus();
+}
+
+// Finds `query` in the current text of each file, from the focused file on.
+function findInReview(query, next) {
+  const files = reviewFiles.filter((file) => file.editor);
+  if (files.length === 0) return;
+  const matches = [];
+  for (const file of files) {
+    const model = file.editor.getModifiedEditor().getModel();
+    for (const match of model.findMatches(query, false, false, false, null, false, 1000)) {
+      matches.push({ file, range: match.range });
+    }
+  }
+  if (matches.length === 0) return;
+  if (query !== findState.query) {
+    const focus = Math.max(0, reviewFocus);
+    const line = reviewFiles[focus]?.editor?.getModifiedEditor().getPosition()?.lineNumber ?? 1;
+    const after = matches.findIndex((match) => match.file.index > focus
+      || (match.file.index === focus && match.range.startLineNumber >= line));
+    findState = {
+      query,
+      index: next
+        ? (after < 0 ? 0 : after)
+        : ((after < 0 ? 0 : after) - 1 + matches.length) % matches.length,
+    };
+  } else {
+    findState.index = next
+      ? (findState.index + 1) % matches.length
+      : (findState.index - 1 + matches.length) % matches.length;
+  }
+  const { file, range } = matches[findState.index];
+  file.section.classList.remove('collapsed');
+  revealInReview(file, range.startLineNumber, range.startColumn, range);
 }
 
 function showDiff({
@@ -337,6 +571,7 @@ function showFile({
 
 // Puts the cursor at a line and optional column and centers it.
 function reveal(line, column) {
+  if (mode === 'review') return;
   if (presentation === 'preview') {
     scrollPreviewToLine(line);
     return;
@@ -355,7 +590,7 @@ function reveal(line, column) {
 }
 
 function sendViewState() {
-  if (!currentTabId) return null;
+  if (!currentTabId || mode === 'review') return null;
   let state = mode === 'image'
     ? { agtkImage: imageView.saveViewState() }
     : mode === 'diff' ? diffEditor.saveViewState() : fileEditor?.saveViewState();
@@ -367,6 +602,10 @@ function sendViewState() {
 }
 
 function moveToChange(next) {
+  if (mode === 'review') {
+    moveToReviewChange(next);
+    return;
+  }
   if (mode !== 'diff') return;
   if (presentation === 'preview') {
     moveToPreviewChange(next);
@@ -391,6 +630,10 @@ function moveToChange(next) {
 
 function find(query, next) {
   if (typeof query !== 'string' || query.length === 0) return;
+  if (mode === 'review') {
+    findInReview(query, next);
+    return;
+  }
   if (presentation === 'preview') {
     // WebKit's find selects the match and scrolls to it.
     window.find(query, false, !next, true, false, false, false);
@@ -456,6 +699,7 @@ function setAppearance(theme, fontFamily, fontSize) {
   }
   applyAppearance(diffEditor);
   if (fileEditor) applyAppearance(fileEditor);
+  for (const file of reviewFiles) if (file.editor) applyAppearance(file.editor);
 }
 
 // Markdown preview
@@ -687,7 +931,8 @@ function lookupModel(path, text) {
 
 function lookUp(lookup, model, position, token) {
   const editor = activeEditor();
-  if (!editor || model !== editor.getModel() || !currentRequestId || presentation === 'preview') {
+  if (!editor || model !== editor.getModel() || !currentRequestId || presentation === 'preview'
+    || mode === 'review') {
     return null;
   }
   lookupSequence += 1;
@@ -737,7 +982,7 @@ monaco.editor.registerEditorOpener({
   openCodeEditor(source, resource, selectionOrPosition) {
     const editor = activeEditor();
     const model = editor?.getModel();
-    if (!model || source !== editor || !currentRequestId) return false;
+    if (!model || source !== editor || !currentRequestId || mode === 'review') return false;
     const target = selectionOrPosition && 'startLineNumber' in selectionOrPosition
       ? { lineNumber: selectionOrPosition.startLineNumber, column: selectionOrPosition.startColumn }
       : selectionOrPosition;
@@ -764,7 +1009,7 @@ monaco.editor.registerEditorOpener({
 
 function navigateHistory(forward) {
   const position = activeEditor()?.getPosition();
-  if (!position || !currentRequestId) return false;
+  if (!position || !currentRequestId || mode === 'review') return false;
   sendEvent({
     type: 'history',
     documentId: currentRequestId,
@@ -979,8 +1224,10 @@ function sendComment(comment, sessionId) {
   }
   commentSequence += 1;
   const commentId = commentSequence;
+  // A review's files are documents of their own, numbered after the review.
+  const documentId = mode === 'review' ? `${currentRequestId}#${reviewFocus}` : currentRequestId;
   const event = commentEvent({
-    commentId, documentId: currentRequestId, sessionId, comment, ...place,
+    commentId, documentId, sessionId, comment, ...place,
   });
   if (!('text' in event) && !('startLine' in event)) return 'The selection is too long to send';
   sendEvent(event);
@@ -1032,6 +1279,7 @@ window.agtkViewer = Object.freeze({
   setPresentation,
   showDiff,
   showFile,
+  showReview,
 });
 
 diffEditor.onDidUpdateDiff(() => {
@@ -1074,6 +1322,19 @@ if (demo === '1') {
       '        if action in ("create", "update", "delete") and not self.current_user.is_staff:',
       '            raise fr.Forbidden()',
     ].join('\n'),
+  });
+} else if (demo === 'review') {
+  const lines = (name, count, edit) => Array.from({ length: count }, (_, index) => edit(`${name}_${index + 1} = ${index + 1}`, index + 1)).join('\n');
+  showReview({
+    tabId: 'demo-review',
+    title: 'Review · Unstaged',
+    files: [1, 2, 3, 4, 5].map((n) => ({
+      path: `src/mod${n}.py`,
+      originalLabel: 'Index',
+      modifiedLabel: 'Working tree',
+      original: lines(`line_${n}`, 80, (text) => text),
+      modified: lines(`line_${n}`, 80, (text, line) => (line === 4 ? `line_${n} = 'changed'` : line === 60 ? '# removed' : text)),
+    })).concat([{ path: 'logo.png', placeholder: 'Binary file' }]),
   });
 } else if (demo === 'markdown') {
   showFile({

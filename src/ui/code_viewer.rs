@@ -20,6 +20,8 @@ const RESOURCE_PREFIX: &str = "/nl/rutger/Agtk/viewer/";
 const MESSAGE_HANDLER: &str = "agtk";
 const MAX_EVENT_BYTES: usize = 32 * 1024;
 const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024 + MAX_EVENT_BYTES;
+/// A review stacks many diffs, so it may carry more text than one diff.
+pub(super) const MAX_REVIEW_BYTES: usize = 24 * 1024 * 1024;
 const MAX_IMAGE_PAYLOAD_BYTES: usize =
     crate::changes::MAX_IMAGE_BYTES.div_ceil(3) * 4 + MAX_EVENT_BYTES;
 
@@ -143,7 +145,9 @@ struct ViewerState {
 impl ViewerState {
     fn remember(&mut self, command: &ViewerCommand) {
         match command {
-            ViewerCommand::ShowDiff(_) | ViewerCommand::ShowFile(_) => {
+            ViewerCommand::ShowDiff(_)
+            | ViewerCommand::ShowFile(_)
+            | ViewerCommand::ShowReview(_) => {
                 self.shown = Some(command.clone());
                 self.presentation = None;
             }
@@ -163,6 +167,7 @@ impl ViewerState {
 enum ViewerCommand {
     ShowDiff(String),
     ShowFile(String),
+    ShowReview(String),
     Reveal {
         line: u32,
         column: Option<u32>,
@@ -364,6 +369,17 @@ impl CodeViewer {
         Ok(())
     }
 
+    /// Stacks the diffs of many files in one scrollable view.
+    pub(super) fn show_review(&self, review: &Value) -> Result<(), String> {
+        let json = serde_json::to_string(review).map_err(|error| error.to_string())?;
+        if json.len() > MAX_REVIEW_BYTES + MAX_EVENT_BYTES {
+            return Err("review payload is too large".to_owned());
+        }
+        self.state.borrow_mut().preview = false;
+        self.enqueue(ViewerCommand::ShowReview(json));
+        Ok(())
+    }
+
     /// Moves the cursor of the shown text to `line`, and `column` when given.
     pub(super) fn reveal(&self, line: u32, column: Option<u32>) {
         self.enqueue(ViewerCommand::Reveal { line, column });
@@ -468,7 +484,9 @@ impl CodeViewer {
         if stopped
             && matches!(
                 command,
-                ViewerCommand::ShowDiff(_) | ViewerCommand::ShowFile(_)
+                ViewerCommand::ShowDiff(_)
+                    | ViewerCommand::ShowFile(_)
+                    | ViewerCommand::ShowReview(_)
             )
         {
             reload(&self.web_view, &self.state);
@@ -481,11 +499,15 @@ impl CodeViewer {
         let mut state = self.state.borrow_mut();
         match command {
             // Only the last shown document matters once the page is ready.
-            ViewerCommand::ShowDiff(_) | ViewerCommand::ShowFile(_) => {
+            ViewerCommand::ShowDiff(_)
+            | ViewerCommand::ShowFile(_)
+            | ViewerCommand::ShowReview(_) => {
                 state.queued.retain(|queued| {
                     !matches!(
                         queued,
-                        ViewerCommand::ShowDiff(_) | ViewerCommand::ShowFile(_)
+                        ViewerCommand::ShowDiff(_)
+                            | ViewerCommand::ShowFile(_)
+                            | ViewerCommand::ShowReview(_)
                     )
                 });
                 state.queued.push_back(command);
@@ -556,6 +578,7 @@ fn call_command(web_view: &WebView, command: ViewerCommand) {
     let (body, arguments) = match command {
         ViewerCommand::ShowDiff(json) => (show_script("showDiff"), Some(document_args(json))),
         ViewerCommand::ShowFile(json) => (show_script("showFile"), Some(document_args(json))),
+        ViewerCommand::ShowReview(json) => (show_script("showReview"), Some(document_args(json))),
         ViewerCommand::Reveal { line, column } => {
             let args = glib::VariantDict::new(None);
             args.insert("line", line);
