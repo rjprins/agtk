@@ -170,7 +170,7 @@ A second window shows the same sessions, for example on another monitor.
 ### Changes and files
 
 - The Changes sidebar shows staged, unstaged, untracked, branch, and commit diffs, with added and deleted line counts per file and per group. It is read only.
-- Choose what to compare with: a branch, or a number of commits back.
+- Choose what to compare with: a branch, or a number of commits back. Type to search the branch list. By default a branch is compared with origin's copy of its base branch, such as origin/main.
 - The Files page lists every file on disk in the worktree, including untracked, hidden and ignored files, with a filter. Git metadata stays hidden. Files open read only in the same viewer. The clock button next to the filter swaps the tree for a flat list with the most recently edited files first. That list leaves out Git-ignored files, so build output does not crowd the top, but keeps ignored notes: `CLAUDE.md`, `REVIEW.md` and anything in a `rut-notes` folder. agtk remembers the choice.
 - Review on a group in the Changes sidebar opens a review tab: the diffs of all the group's files stacked in one scroll, with unchanged lines folded away. Click a file's header to fold it. The previous and next change buttons move across files, and `Ctrl+F` searches all of them. Select text to send a comment on it to an agent.
 - Each worktree has one file tab and one diff tab. Use the arrow beside either tab to return to a previously opened file or diff. New entries appear at the top; reopening an existing entry leaves its position unchanged.
