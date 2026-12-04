@@ -124,8 +124,14 @@ impl ChangesSidebar {
         changes_page.append(&base_label);
         let base = gtk::DropDown::new(
             Some(gtk::StringList::new(&["Choose comparison base"])),
-            None::<&gtk::Expression>,
+            Some(gtk::PropertyExpression::new(
+                gtk::StringObject::static_type(),
+                None::<&gtk::Expression>,
+                "string",
+            )),
         );
+        base.set_enable_search(true);
+        base.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
         base.set_margin_start(12);
         base.set_margin_end(12);
         base.set_margin_bottom(8);
@@ -319,21 +325,26 @@ impl ChangesSidebar {
         if !options.iter().any(|reference| reference == selected) {
             options.push(selected.to_owned());
         }
-        let strings = options.iter().map(String::as_str).collect::<Vec<_>>();
+        let position = options
+            .iter()
+            .position(|reference| reference == selected)
+            .unwrap_or(0) as u32;
         self.updating_base.set(true);
         if let Some(count) = count
             && self.commits_ago.value_as_int() != count
         {
             self.commits_ago.set_value(f64::from(count));
         }
-        self.base.set_model(Some(&gtk::StringList::new(&strings)));
-        self.base.set_selected(
-            options
-                .iter()
-                .position(|reference| reference == selected)
-                .unwrap_or(0) as u32,
-        );
-        self.state.borrow_mut().base_refs = options;
+        // Each refresh reports the refs again: replacing an unchanged model
+        // would reset the open list's scroll position and search text.
+        if self.state.borrow().base_refs != options {
+            let strings = options.iter().map(String::as_str).collect::<Vec<_>>();
+            self.base.set_model(Some(&gtk::StringList::new(&strings)));
+            self.state.borrow_mut().base_refs = options;
+        }
+        if self.base.selected() != position {
+            self.base.set_selected(position);
+        }
         self.update_comparison_hint();
         self.updating_base.set(false);
     }

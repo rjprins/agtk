@@ -105,6 +105,24 @@ fn the_base_recorded_on_the_branch_is_compared_against() {
 }
 
 #[test]
+fn a_local_base_branch_is_compared_through_origins_copy() {
+    let dir = repository();
+    let root = dir.path();
+    git(root, &["branch", "develop", "HEAD~1"]);
+    git(root, &["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+    git(root, &["switch", "-c", "feature"]);
+    git(
+        root,
+        &["config", "branch.feature.agtk-base-branch", "develop"],
+    );
+
+    let snapshot = read_changes_snapshot(root, None, 0, 0).unwrap().unwrap();
+
+    assert_eq!(snapshot.context.base_ref.as_deref(), Some("origin/develop"));
+    assert!(snapshot.commits.is_empty());
+}
+
+#[test]
 fn unavailable_ancestor_keeps_selection_instead_of_falling_back_to_main() {
     let dir = repository();
     let snapshot = read_changes_snapshot(dir.path(), Some("HEAD~10"), 0, 0)

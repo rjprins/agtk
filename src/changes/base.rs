@@ -143,6 +143,7 @@ fn select_base(
         .map(|branch| crate::git::configured_bases(root, branch))
         .unwrap_or_default();
     for reference in configured {
+        let reference = remote_counterpart(root, &reference)?.unwrap_or(reference);
         if let Some(oid) = validate_base_ref(root, &reference)? {
             return Ok(Some((reference, oid)));
         }
@@ -165,12 +166,28 @@ fn select_base(
     }
 
     for branch in ["main", "master"] {
+        let remote = format!("origin/{branch}");
+        if let Some(oid) = validate_base_ref(root, &format!("refs/remotes/{remote}"))? {
+            return Ok(Some((remote, oid)));
+        }
         let reference = format!("refs/heads/{branch}");
         if let Some(oid) = validate_base_ref(root, &reference)? {
             return Ok(Some((branch.to_owned(), oid)));
         }
     }
     Ok(None)
+}
+
+/// A local base branch is compared through origin's copy when there is one:
+/// the local branch lags behind until it is pulled.
+fn remote_counterpart(root: &Path, reference: &str) -> Result<Option<String>, String> {
+    if reference.starts_with("refs/")
+        || validate_base_ref(root, &format!("refs/heads/{reference}"))?.is_none()
+    {
+        return Ok(None);
+    }
+    let remote = format!("origin/{reference}");
+    Ok(validate_base_ref(root, &format!("refs/remotes/{remote}"))?.map(|_| remote))
 }
 
 fn trim_line_ending(bytes: &[u8]) -> Vec<u8> {
