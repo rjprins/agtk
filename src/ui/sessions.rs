@@ -640,6 +640,17 @@ impl Workspace {
                 {
                     hook_args.push("--remote-control".into());
                 }
+                // Bypass mode is one Shift+Tab away in every Claude session,
+                // however it started, without being on by default. Not in the
+                // record, so every relaunch gets it too.
+                if record.kind == SessionKind::Claude
+                    && !record
+                        .args
+                        .iter()
+                        .any(|arg| arg.ends_with("dangerously-skip-permissions"))
+                {
+                    hook_args.push("--allow-dangerously-skip-permissions".into());
+                }
                 // The prompt goes last, and not in the record, so a relaunch does not repeat it.
                 hook_args.extend(plan.prompt_args.iter().map(OsString::from));
                 let host_plan = SessionHostLaunchPlan::detected(
