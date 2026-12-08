@@ -1422,18 +1422,6 @@ impl Workspace {
                 eof_workspace.persist_record(record);
             }
         });
-        terminal.connect_selection_changed(|terminal| {
-            let Some(selection) = terminal.text_selected(vte::Format::Text) else {
-                return;
-            };
-            if let Some(cleaned) = copyable_selection(selection.as_str()) {
-                // Keep the normal clipboard for Ctrl+V and the primary
-                // selection for Linux middle-click paste in sync.
-                terminal.clipboard().set_text(&cleaned);
-                terminal.primary_clipboard().set_text(&cleaned);
-            }
-        });
-
         let input_tracker = Rc::new(RefCell::new(InputTracker::default()));
         let tracker = input_tracker.clone();
         let history_workspace = self.clone();
@@ -1445,7 +1433,7 @@ impl Workspace {
             }
         });
 
-        let page = terminal_page(&terminal);
+        let page = self.terminal_page_with_comments(&terminal, &id);
         self.stack.add_named(&page, Some(&id));
 
         let rows = self
@@ -1573,7 +1561,7 @@ fn is_click(press: (f64, f64), release: (f64, f64)) -> bool {
     (press.0 - release.0).hypot(press.1 - release.1) <= CLICK_SLOP
 }
 
-fn terminal_page(terminal: &vte::Terminal) -> gtk::Widget {
+pub(super) fn terminal_page(terminal: &vte::Terminal) -> gtk::Widget {
     // VTE and GtkScrolledWindow have incompatible scrolling. Let VTE own its
     // buffer and share its adjustment with a sibling scrollbar instead.
     let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);

@@ -88,6 +88,7 @@ mod status_bar;
 mod status_bar_layout;
 mod status_ui;
 mod style;
+mod terminal_comments_ui;
 mod visits_ui;
 mod window_size;
 mod windows_ui;

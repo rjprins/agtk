@@ -130,6 +130,21 @@ button.brief-action.image-button.success {
   border-left: 2px solid var(--accent-bg-color);
   font-size: 0.9em;
 }
+.terminal-comment {
+  padding: 8px;
+  border-radius: 6px;
+  background-color: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px alpha(black, 0.25);
+}
+.terminal-comment-field {
+  border: 1px solid alpha(currentColor, 0.2);
+  border-radius: 4px;
+}
+.terminal-comment-field textview,
+.terminal-comment-field text {
+  background: transparent;
+}
 .brief-comment-box {
   border: 1px solid alpha(currentColor, 0.2);
   border-radius: 6px;

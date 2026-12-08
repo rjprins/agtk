@@ -5471,3 +5471,168 @@ fn ctrl_scroll_over_the_pinned_panel_resizes_only_its_terminal() {
         app.request("session.close", json!({"sessionId":id}));
     }
 }
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
+    use glib::variant::ToVariant;
+
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    // A maximized window starts at (0, 0), so its coordinates are the pointer's.
+    let mut app = App::new();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference(
+            "windowSize",
+            &json!({"width":1200,"height":800,"maximized":true}),
+        )
+        .unwrap();
+    app.start();
+    // Each typist shows a line to select and writes the keys it gets to its own file.
+    let typist = |name: &str, kind: &str| {
+        let input = app.directory.path().join(format!("{name}-input"));
+        let session = app.request(
+            "session.create",
+            json!({
+                "kind":kind,"command":"/bin/sh",
+                "args":["-c","stty raw -echo; printf 'select these words please\\r\\n__READY__'; cat > \"$1\"", name, input],
+                "cwd":app.directory.path(),"name":name
+            }),
+        );
+        let id = session["id"].as_str().unwrap().to_owned();
+        app.wait_text(&id, "__READY__");
+        (id, input)
+    };
+    let (agent, agent_input) = typist("agent", "codex");
+    let (shell, shell_input) = typist("shell", "custom");
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let tap = |code: u32| {
+        call("NotifyKeyboardKeycode", Some((code, true).to_variant()));
+        call("NotifyKeyboardKeycode", Some((code, false).to_variant()));
+    };
+    let button = |down: bool| {
+        call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        thread::sleep(Duration::from_millis(50));
+    };
+    // The terminal's first line, where the typist's text is.
+    let first_line = || {
+        let inspection = app.request("ui.inspect", json!({}));
+        let bounds = &find(&inspection["root"], "terminal-pane").unwrap()["bounds"];
+        (
+            bounds["x"].as_f64().unwrap() + 14.0,
+            bounds["y"].as_f64().unwrap() + 14.0,
+        )
+    };
+    let move_to = |x: f64, y: f64| {
+        call(
+            "NotifyPointerMotionRelative",
+            Some((-10000.0_f64, -10000.0_f64).to_variant()),
+        );
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+        thread::sleep(Duration::from_millis(100));
+    };
+    // Double-clicks the first word of the first line, which selects it.
+    let select_word = || {
+        let (x, y) = first_line();
+        move_to(x, y);
+        for _ in 0..2 {
+            call("NotifyPointerButton", Some((272_i32, true).to_variant()));
+            thread::sleep(Duration::from_millis(40));
+            call("NotifyPointerButton", Some((272_i32, false).to_variant()));
+            thread::sleep(Duration::from_millis(40));
+        }
+        thread::sleep(Duration::from_millis(300));
+    };
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let received = |input: &std::path::Path| std::fs::read_to_string(input).unwrap_or_default();
+
+    // A click makes the window the active one, so that it gets the keys.
+    thread::sleep(Duration::from_millis(700));
+    let (x, y) = first_line();
+    move_to(x, y + 200.0);
+    button(true);
+    button(false);
+    thread::sleep(Duration::from_millis(300));
+    // The virtual keyboard drops its first key, so spend one.
+    tap(42);
+
+    // In an agent session, the keys go to the comment box, and Enter sends the
+    // selection with the comment to that session.
+    app.request("session.select", json!({"sessionId":agent}));
+    thread::sleep(Duration::from_millis(300));
+    select_word();
+    tap(45);
+    tap(28);
+    wait_for("the comment did not reach the agent", &|| {
+        received(&agent_input).ends_with("x\r")
+    });
+    // A paste turns each newline into a carriage return.
+    assert_eq!(
+        received(&agent_input),
+        "Comment on this text from your terminal:\r```\rselect\r```\rx\r"
+    );
+
+    // In a shell, a selection only copies, and keys still go to the terminal.
+    app.request("session.select", json!({"sessionId":shell}));
+    thread::sleep(Duration::from_millis(300));
+    select_word();
+    tap(45);
+    wait_for("the key did not reach the shell", &|| {
+        received(&shell_input) == "x"
+    });
+
+    call("Stop", None);
+    for id in [&agent, &shell] {
+        app.request("session.close", json!({"sessionId":id}));
+    }
+}
