@@ -331,17 +331,19 @@ impl Workspace {
             }
             let shows = |session: &&SessionView| !self.focus_hides(&session.record.id);
             for project in projects {
-                let mut project_sessions = sessions
+                let members = sessions
                     .values()
                     .filter(|session| {
                         session.record.project_root.as_ref().is_some_and(|root| {
                             root.to_string_lossy().as_ref() == project.root.as_str()
                         })
                     })
-                    .filter(shows)
                     .collect::<Vec<_>>();
-                // In focus mode a project shows only for the sessions in focus.
-                if focus_active && project_sessions.is_empty() {
+                let had_members = !members.is_empty();
+                let mut project_sessions = members.into_iter().filter(shows).collect::<Vec<_>>();
+                // In focus mode a project shows only for the sessions in focus,
+                // and it leaves a window once another window's focus holds them all.
+                if project_sessions.is_empty() && (focus_active || had_members) {
                     continue;
                 }
                 let is_collapsed = self.project_collapsed(&project.root, project.is_collapsed);

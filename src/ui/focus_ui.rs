@@ -22,7 +22,8 @@ impl FocusDialog {
             .description(
                 "Only the sessions you check show in the session list, until you exit focus \
                  mode. Sessions that start while it is on join them. The pinned session always \
-                 shows.",
+                 shows. A session checked here leaves another window's focus, and other windows \
+                 hide it while this one is in focus.",
             )
             .build();
         let modal = modal::Modal::new(window, "Focus Mode", 520, 560, &page);
@@ -61,7 +62,8 @@ pub(super) fn hidden_session_refusal(request_id: String, session_id: &str) -> Co
     ControlResponse::failure(
         request_id,
         ErrorCode::OperationRefused,
-        "Focus mode hides this session; exit focus mode or add it to the focus set first",
+        "Focus mode hides this session in this window; exit focus mode, add it to the focus \
+         set, or use the agtk window whose focus holds it",
         Some(serde_json::json!({ "sessionId": session_id })),
     )
 }
@@ -76,6 +78,16 @@ pub(super) fn banner_title(shown: usize, hidden: usize) -> String {
         }
     };
     format!("Focus mode: {} shown, {hidden} hidden", sessions(shown))
+}
+
+/// The banner's line in a window out of focus mode while another window's
+/// focus holds some sessions.
+pub(super) fn elsewhere_banner_title(held_elsewhere: usize) -> String {
+    if held_elsewhere == 1 {
+        "1 session is in focus in another window".to_owned()
+    } else {
+        format!("{held_elsewhere} sessions are in focus in another window")
+    }
 }
 
 impl Workspace {
@@ -130,14 +142,36 @@ impl Workspace {
         self.rebuild_sidebar();
     }
 
-    /// Whether focus mode keeps this session out of the list. The pinned
-    /// session always shows: its panel is in view anyway.
+    /// Whether focus mode keeps this session out of the list: this window's
+    /// focus, or out of focus mode another window's. The pinned session
+    /// always shows: its panel is in view anyway.
     pub(super) fn focus_hides(&self, id: &str) -> bool {
-        self.focus.borrow().hides(id) && !self.is_pinned(id)
+        let held_elsewhere = !self.focus_is_active() && self.focus_holder(id).is_some();
+        self.focus.borrow().hides(id, held_elsewhere) && !self.is_pinned(id)
     }
 
     pub(super) fn focus_is_active(&self) -> bool {
         self.focus.borrow().active
+    }
+
+    /// Whether focus mode may hide sessions in this window: its own, or
+    /// another window's.
+    pub(super) fn focus_filters(&self) -> bool {
+        self.focus_is_active()
+            || self
+                .windows
+                .borrow()
+                .iter()
+                .any(|window| window.window_id != self.window_id && window.focus.borrow().active)
+    }
+
+    /// The number of the other window whose focus holds this session.
+    fn focus_holder(&self, id: &str) -> Option<usize> {
+        self.windows
+            .borrow()
+            .iter()
+            .find(|window| window.window_id != self.window_id && window.focus.borrow().holds(id))
+            .map(|window| window.window_number)
     }
 
     pub(super) fn focus_summary(&self) -> FocusSummary {
@@ -148,16 +182,25 @@ impl Workspace {
         }
     }
 
-    /// Turns focus mode on with exactly these sessions.
+    /// Turns focus mode on with exactly these sessions, taking them from
+    /// any other window's focus set.
     pub(super) fn enter_focus_mode(&self, ids: Vec<String>) {
+        let ids = ids.into_iter().collect::<BTreeSet<_>>();
+        for window in self.all_windows() {
+            if window.window_id != self.window_id && window.focus.borrow_mut().release(&ids) {
+                window.save_focus_mode();
+            }
+        }
         self.focus.borrow_mut().enter(ids);
-        self.apply_focus_change();
+        self.save_focus_mode();
+        self.refresh_focus_everywhere();
     }
 
     /// Shows every session again. The set stays for the next focus block.
     pub(super) fn exit_focus_mode(&self) {
         if self.focus.borrow_mut().exit() {
-            self.apply_focus_change();
+            self.save_focus_mode();
+            self.refresh_focus_everywhere();
         }
     }
 
@@ -186,22 +229,28 @@ impl Workspace {
             .get(id)
             .map(|session| session.record.name.clone())
             .unwrap_or_else(|| id.to_owned());
-        self.overlay.add_toast(plain_toast(&format!(
-            "{name} is hidden by focus mode. Exit focus mode to see it."
-        )));
+        let message = match self.focus_holder(id).filter(|_| !self.focus_is_active()) {
+            Some(number) => format!("{name} is in focus in agtk {number}."),
+            None => format!("{name} is hidden by focus mode. Exit focus mode to see it."),
+        };
+        self.overlay.add_toast(plain_toast(&message));
         true
     }
 
-    fn apply_focus_change(&self) {
-        self.save_focus_mode();
-        self.refresh_focus_controls();
+    /// A focus set changed or a window closed: every window's list, tabs
+    /// and selection follow, since one window's focus hides sessions in the
+    /// others.
+    pub(super) fn refresh_focus_everywhere(&self) {
         self.rebuild_sidebar();
-        self.render_workspace_tabs();
-        if self
-            .selected_session_id()
-            .is_some_and(|id| self.focus_hides(&id))
-        {
-            self.select_another_session(None);
+        for window in self.all_windows() {
+            window.refresh_focus_controls();
+            window.render_workspace_tabs();
+            if window
+                .selected_session_id()
+                .is_some_and(|id| window.focus_hides(&id))
+            {
+                window.select_another_session(None);
+            }
         }
     }
 
@@ -219,20 +268,33 @@ impl Workspace {
         {
             action.set_enabled(active);
         }
-        self.focus_banner.set_revealed(active);
+        self.refresh_focus_banner();
     }
 
     /// Keeps the banner's counts in step with the list; called on every rebuild.
     pub(super) fn refresh_focus_banner(&self) {
-        if !self.focus_is_active() {
-            return;
-        }
+        let active = self.focus_is_active();
         let (hidden, shown) = {
             let sessions = self.sessions.borrow();
             let hidden = sessions.keys().filter(|id| self.focus_hides(id)).count();
             (hidden, sessions.len() - hidden)
         };
-        self.focus_banner.set_title(&banner_title(shown, hidden));
+        let banner = &self.focus_banner;
+        if active {
+            banner.set_title(&banner_title(shown, hidden));
+            banner.set_button_label(Some("Exit"));
+            banner.set_tooltip_text(Some(
+                "Only the sessions in focus show. Exit to see every session again.",
+            ));
+        } else if hidden > 0 {
+            banner.set_title(&elsewhere_banner_title(hidden));
+            banner.set_button_label(None);
+            banner.set_tooltip_text(Some(
+                "They show in the window whose focus holds them, and come back here once it \
+                 exits focus mode or closes.",
+            ));
+        }
+        banner.set_revealed(active || hidden > 0);
     }
 
     /// Opens the dialog for `agtkctl ui show focus`, once the sessions have loaded.
@@ -293,14 +355,19 @@ impl Workspace {
                     .activatable_widget(&check)
                     .build();
                 row.set_widget_name(&format!("focus-{}", session.record.id));
-                if let Some(caption) = session
+                let place = session
                     .record
                     .worktree_path
                     .as_ref()
                     .or(session.record.cwd.as_ref())
                     .and_then(|path| path.file_name())
-                {
-                    row.set_subtitle(&caption.to_string_lossy());
+                    .map(|name| name.to_string_lossy().into_owned());
+                let holder = self
+                    .focus_holder(&session.record.id)
+                    .map(|number| format!("in focus in agtk {number}"));
+                let caption = [place, holder].into_iter().flatten().collect::<Vec<_>>();
+                if !caption.is_empty() {
+                    row.set_subtitle(&caption.join(" · "));
                 }
                 row.add_prefix(&check);
                 let refreshing = dialog.clone();
@@ -368,11 +435,19 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::banner_title;
+    use super::{banner_title, elsewhere_banner_title};
 
     #[test]
     fn the_banner_counts_shown_and_hidden_sessions() {
         assert_eq!(banner_title(1, 4), "Focus mode: 1 session shown, 4 hidden");
         assert_eq!(banner_title(3, 0), "Focus mode: 3 sessions shown, 0 hidden");
+        assert_eq!(
+            elsewhere_banner_title(1),
+            "1 session is in focus in another window"
+        );
+        assert_eq!(
+            elsewhere_banner_title(2),
+            "2 sessions are in focus in another window"
+        );
     }
 }
