@@ -193,6 +193,8 @@ struct Workspace {
     selected_session: Rc<RefCell<Option<String>>>,
     /// The session shown in the right sidebar's panel instead of the main area.
     pinned_session: Rc<RefCell<Option<String>>>,
+    /// The session shown in that panel, without a pin, since it got a comment.
+    side_session: Rc<RefCell<Option<String>>>,
     /// The sessions the list shows while focus mode is on.
     focus: Rc<RefCell<crate::focus::FocusMode>>,
     /// Over the session list while focus mode is on, with its way out.
@@ -905,6 +907,7 @@ fn build_window(shared: SharedState) -> Workspace {
         resume_prompt: shared.resume_prompt,
         close_prompt: shared.close_prompt,
         pinned_session: Rc::default(),
+        side_session: Rc::default(),
         sequence: shared.sequence,
         control_server: shared.control_server,
         io: shared.io,
@@ -1346,6 +1349,8 @@ impl Workspace {
         if let Some(holder) = holder {
             if holder.is_pinned(id) {
                 holder.forget_pinned_session();
+            } else if holder.in_panel(id) {
+                holder.forget_side_session();
             } else {
                 holder.stack.remove(&session.page);
             }

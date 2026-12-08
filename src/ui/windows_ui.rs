@@ -289,7 +289,7 @@ impl Workspace {
     pub(super) fn window_holding(&self, id: &str) -> Option<Workspace> {
         let page = self.sessions.borrow().get(id)?.page.clone();
         self.all_windows().into_iter().find(|window| {
-            window.is_pinned(id)
+            window.in_panel(id)
                 || window
                     .stack
                     .child_by_name(id)
@@ -320,14 +320,13 @@ impl Workspace {
     pub(super) fn shown_in_other_window(&self, id: &str) -> bool {
         self.window_holding(id).is_some_and(|holder| {
             holder.window_id != self.window_id
-                && (holder.is_pinned(id)
-                    || holder.stack.visible_child_name().as_deref() == Some(id))
+                && (holder.in_panel(id) || holder.stack.visible_child_name().as_deref() == Some(id))
         })
     }
 
     /// Whether some window has the session in its panel.
-    pub(super) fn pinned_in_any_window(&self, id: &str) -> bool {
-        self.all_windows().iter().any(|window| window.is_pinned(id))
+    pub(super) fn in_any_panel(&self, id: &str) -> bool {
+        self.all_windows().iter().any(|window| window.in_panel(id))
     }
 
     /// Takes the session's terminal out of whichever window holds it.
@@ -340,6 +339,11 @@ impl Workspace {
     /// Gives up the session's terminal, keeping the row. When it `moved` to
     /// another window, a window that was showing it says where it went.
     fn release_session_page(&self, id: &str, moved: bool) {
+        if self.side_session.borrow().as_deref() == Some(id) {
+            self.side_session.borrow_mut().take();
+            self.changes.pinned.clear();
+            return;
+        }
         if self.is_pinned(id) {
             self.pinned_session.borrow_mut().take();
             self.changes.pinned.clear();
@@ -378,7 +382,7 @@ impl Workspace {
         main.refresh_window_titles();
         let ids = self.sessions.borrow().keys().cloned().collect::<Vec<_>>();
         for id in &ids {
-            let held_here = self.is_pinned(id)
+            let held_here = self.in_panel(id)
                 || self.sessions.borrow().get(id).is_some_and(|session| {
                     self.stack
                         .child_by_name(id)

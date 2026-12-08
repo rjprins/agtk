@@ -97,8 +97,9 @@ impl Workspace {
             &comment.comment,
         );
         self.send_session_input(&comment.session_id, &message, true)
-            .map(|_| ())
-            .ok_or_else(|| "That session no longer runs".to_owned())
+            .ok_or_else(|| "That session no longer runs".to_owned())?;
+        self.show_session_beside(&comment.session_id);
+        Ok(())
     }
 
     /// The path and version of the diff or file the viewer shows as `document_id`.

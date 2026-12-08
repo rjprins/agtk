@@ -1,5 +1,7 @@
 //! The pinned session: one session whose terminal sits in a panel of the right
 //! sidebar, under its pages, so it stays in view next to the selected session.
+//! Without a pin, the panel shows the session that last got a comment on code,
+//! until that session is shown in the main area again.
 
 use super::*;
 
@@ -157,6 +159,19 @@ impl PinnedPanel {
         self.place_divider();
     }
 
+    /// Makes the header's button unpin, or move back a session that is not pinned.
+    pub fn set_pinned(&self, pinned: bool) {
+        if pinned {
+            self.unpin.set_icon_name("view-pin-symbolic");
+            self.unpin
+                .set_tooltip_text(Some("Unpin: move this session back to the main area"));
+        } else {
+            self.unpin.set_icon_name("window-close-symbolic");
+            self.unpin
+                .set_tooltip_text(Some("Hide: move this session back to the main area"));
+        }
+    }
+
     /// Shows a message above the header, or removes it.
     pub fn set_nudge(&self, text: Option<&str>) {
         self.nudge_text.set_text(text.unwrap_or_default());
@@ -219,9 +234,13 @@ impl Workspace {
     pub(super) fn install_pinned_panel(&self) {
         let panel = &self.changes.pinned;
         let workspace = self.clone();
-        panel
-            .unpin
-            .connect_clicked(move |_| drop(workspace.unpin_session(true)));
+        panel.unpin.connect_clicked(move |_| {
+            if workspace.pinned_session.borrow().is_some() {
+                workspace.unpin_session(true);
+            } else {
+                workspace.return_side_session();
+            }
+        });
         // Being in the panel's terminal is what counts as having seen its turn.
         let workspace = self.clone();
         panel
@@ -257,9 +276,73 @@ impl Workspace {
         self.pinned_session.borrow().as_deref() == Some(id)
     }
 
-    /// Whether the user is typing in the pinned session's panel.
+    /// The session in the panel: the pinned one, or else the one shown beside.
+    pub(super) fn panel_session_id(&self) -> Option<String> {
+        self.pinned_session_id()
+            .or_else(|| self.side_session.borrow().clone())
+    }
+
+    pub(super) fn in_panel(&self, id: &str) -> bool {
+        self.panel_session_id().as_deref() == Some(id)
+    }
+
+    /// Shows the session that just got a comment in the panel, so its answer is
+    /// in view next to the code. It stays in its worktree's tabs, and showing
+    /// it in the main area takes it back there. A pinned session keeps the panel.
+    pub(super) fn show_session_beside(&self, id: &str) {
+        if self.in_panel(id) {
+            self.reveal_pinned_panel();
+            return;
+        }
+        if self.pinned_session.borrow().is_some()
+            || self.stack.visible_child_name().as_deref() == Some(id)
+        {
+            return;
+        }
+        let view = self.sessions.borrow().get(id).and_then(|session| {
+            let row = session.row(self.window_id)?;
+            Some((
+                session.page.clone(),
+                row.label.clone(),
+                row.state_label.clone(),
+            ))
+        });
+        let Some((page, label, state_label)) = view else {
+            return;
+        };
+        self.return_side_session();
+        self.take_session_page(id);
+        *self.side_session.borrow_mut() = Some(id.to_owned());
+        self.changes.pinned.show(&page, &label, &state_label);
+        self.changes.pinned.set_pinned(false);
+        self.apply_session_font(id);
+        self.apply_session_state(id);
+        self.reveal_pinned_panel();
+    }
+
+    /// Puts the session shown beside back in the main area, behind what it shows.
+    pub(super) fn return_side_session(&self) {
+        let Some(id) = self.side_session.borrow_mut().take() else {
+            return;
+        };
+        self.changes.pinned.clear();
+        let page = self.sessions.borrow().get(&id).map(|s| s.page.clone());
+        if let Some(page) = page {
+            self.stack.add_named(&page, Some(&id));
+        }
+        self.apply_session_font(&id);
+    }
+
+    /// The session shown beside closed: empty the panel.
+    pub(super) fn forget_side_session(&self) {
+        if self.side_session.borrow_mut().take().is_some() {
+            self.changes.pinned.clear();
+        }
+    }
+
+    /// Whether the user is typing in the panel's session.
     pub(super) fn pinned_has_focus(&self) -> bool {
-        self.pinned_session.borrow().is_some()
+        self.panel_session_id().is_some()
             && self.window.is_active()
             && self.changes.pinned.focus.contains_focus()
     }
@@ -268,7 +351,7 @@ impl Workspace {
     /// has the focus, otherwise the selected one.
     pub(super) fn focused_session_id(&self) -> Option<String> {
         if self.pinned_has_focus() {
-            self.pinned_session_id()
+            self.panel_session_id()
         } else {
             self.selected_session_id()
         }
@@ -297,10 +380,12 @@ impl Workspace {
             return false;
         };
         self.unpin_session(false);
+        self.return_side_session();
         let was_selected = self.selected_session_id().as_deref() == Some(id);
         let fallback = self.detach_workspace_session(id);
         self.take_session_page(id);
         self.changes.pinned.show(&page, &label, &state_label);
+        self.changes.pinned.set_pinned(true);
         // The row stays in the list and now leads to the panel.
         self.list.unselect_row(&row);
         row.set_selectable(false);
@@ -434,7 +519,7 @@ impl Workspace {
 
     /// Copies the state colors of the pinned session's row to the panel's header.
     pub(super) fn sync_pinned_state(&self, id: &str, state: SessionState) {
-        if !self.is_pinned(id) {
+        if !self.in_panel(id) {
             return;
         }
         let label = &self.changes.pinned.state;

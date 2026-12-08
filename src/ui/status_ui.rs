@@ -215,14 +215,14 @@ impl Workspace {
     /// The user went into the pinned session's panel, which is always in view,
     /// so only that tells its finished turn was seen.
     pub(super) fn acknowledge_pinned_session(&self) {
-        if let Some(id) = self.pinned_session_id() {
+        if let Some(id) = self.panel_session_id() {
             self.mark_viewed(&id);
         }
     }
 
     /// Whether the user has stayed on this session long enough for it to count as viewed.
     fn has_viewed(&self, id: &str) -> bool {
-        if self.is_pinned(id) {
+        if self.in_panel(id) {
             return self.pinned_has_focus();
         }
         let dwelt = self
