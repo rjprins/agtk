@@ -456,7 +456,7 @@ impl Workspace {
             id: "pinned-panel".to_owned(),
             role: "group".to_owned(),
             label: self
-                .pinned_session_id()
+                .panel_session_id()
                 .map(|_| self.changes.pinned.title.text().to_string()),
             is_visible: self.changes.pinned.root.is_visible() && self.changes.split.shows_sidebar(),
             is_enabled: self.changes.pinned.root.is_sensitive(),

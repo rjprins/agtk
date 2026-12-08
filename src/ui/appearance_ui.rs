@@ -172,7 +172,7 @@ impl Workspace {
             .collect::<Vec<_>>();
         let terminals = terminals
             .into_iter()
-            .map(|(id, terminal)| (self.pinned_in_any_window(&id), terminal))
+            .map(|(id, terminal)| (self.in_any_panel(&id), terminal))
             .collect::<Vec<_>>();
         for (is_pinned, terminal) in terminals {
             let font = if is_pinned {
@@ -206,7 +206,7 @@ impl Workspace {
         };
         let font = {
             let preferences = self.appearance.borrow();
-            if self.pinned_in_any_window(id) {
+            if self.in_any_panel(id) {
                 pinned_terminal_font(&preferences)
             } else {
                 preferences.font.clone()

@@ -390,7 +390,7 @@ impl Workspace {
         if !self.pinned_has_focus() {
             return None;
         }
-        let id = self.pinned_session_id()?;
+        let id = self.panel_session_id()?;
         self.sessions
             .borrow()
             .get(&id)
