@@ -46,6 +46,10 @@ impl Workspace {
             Some(WorkspaceTabId::Review(key)) => key.worktree_root.clone(),
             _ => return (Vec::new(), None),
         };
+        // A pinned session left the main area's tabs, but still runs in its worktree.
+        let pinned = self
+            .pinned_session_id()
+            .filter(|id| self.context_key_for_session(id) == root);
         let sessions = self.sessions.borrow();
         let offered = tabs
             .context_tabs(&root)
@@ -54,6 +58,7 @@ impl Workspace {
                 WorkspaceTabId::Session(id) => Some(id),
                 _ => None,
             })
+            .chain(pinned.clone())
             .filter_map(|id| {
                 let record = &sessions.get(&id)?.record;
                 (status_ui::is_agent(record.kind) && record.state != SessionState::Exited)
@@ -62,8 +67,9 @@ impl Workspace {
             .collect::<Vec<_>>();
         let preferred = tabs
             .selected_session()
+            .map(str::to_owned)
             .filter(|selected| offered.iter().any(|(id, _)| id == selected))
-            .map(str::to_owned);
+            .or_else(|| pinned.filter(|id| offered.iter().any(|(offered, _)| offered == id)));
         (offered, preferred)
     }
 
