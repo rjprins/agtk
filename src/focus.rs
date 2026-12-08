@@ -23,9 +23,20 @@ impl FocusMode {
         serde_json::from_value(value).unwrap_or_default()
     }
 
-    /// Whether focus mode keeps this session out of the list.
-    pub fn hides(&self, id: &str) -> bool {
-        self.active && !self.session_ids.contains(id)
+    /// Whether focus mode keeps this session out of the list. A window in
+    /// focus mode shows exactly its set; any other window hides the sessions
+    /// another window holds in focus.
+    pub fn hides(&self, id: &str, held_elsewhere: bool) -> bool {
+        if self.active {
+            !self.session_ids.contains(id)
+        } else {
+            held_elsewhere
+        }
+    }
+
+    /// Whether this focus set is on and holds the session.
+    pub fn holds(&self, id: &str) -> bool {
+        self.active && self.session_ids.contains(id)
     }
 
     /// Turns focus mode on with exactly these sessions.
@@ -37,6 +48,21 @@ impl FocusMode {
     /// Turns focus mode off and keeps the set for next time.
     pub fn exit(&mut self) -> bool {
         std::mem::replace(&mut self.active, false)
+    }
+
+    /// Another window's focus took these sessions: a session is in at most
+    /// one focus set. Focus mode turns off once its set is empty. True when
+    /// the set changed.
+    pub fn release(&mut self, ids: &BTreeSet<String>) -> bool {
+        let before = self.session_ids.len();
+        self.session_ids.retain(|id| !ids.contains(id));
+        if self.session_ids.len() == before {
+            return false;
+        }
+        if self.session_ids.is_empty() {
+            self.active = false;
+        }
+        true
     }
 
     /// A session that starts while focus mode is on shows: it joins the set.
@@ -77,10 +103,18 @@ mod tests {
     #[test]
     fn only_sessions_outside_the_set_are_hidden_and_only_while_it_is_on() {
         let mut mode = focus(&["a"]);
-        assert!(!mode.hides("a"));
-        assert!(mode.hides("b"));
+        assert!(!mode.hides("a", false));
+        assert!(mode.hides("b", false));
+        assert!(
+            !mode.hides("a", true),
+            "a window in focus shows its own set"
+        );
         assert!(mode.exit());
-        assert!(!mode.hides("b"));
+        assert!(!mode.hides("b", false));
+        assert!(
+            mode.hides("b", true),
+            "out of focus, another window's set hides"
+        );
         assert!(!mode.exit(), "exiting twice changes nothing");
     }
 
@@ -90,7 +124,7 @@ mod tests {
         mode.exit();
         assert_eq!(mode.session_ids.len(), 2);
         mode.enter(["c".to_owned()]);
-        assert!(mode.hides("a"), "entering again replaces the set");
+        assert!(mode.hides("a", false), "entering again replaces the set");
     }
 
     #[test]
@@ -101,7 +135,7 @@ mod tests {
         let mut mode = focus(&["a"]);
         assert!(mode.join("new"));
         assert!(!mode.join("new"));
-        assert!(!mode.hides("new"));
+        assert!(!mode.hides("new", false));
     }
 
     #[test]
@@ -112,7 +146,22 @@ mod tests {
         assert!(mode.retain_live(|id| id != "b"));
         assert!(mode.session_ids.is_empty());
         assert!(mode.active);
-        assert!(mode.hides("c"));
+        assert!(mode.hides("c", false));
+    }
+
+    #[test]
+    fn another_focus_steals_sessions_and_an_emptied_focus_turns_off() {
+        let mut mode = focus(&["a", "b"]);
+        let taken = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        assert!(!mode.release(&taken(&["c"])));
+        assert!(mode.release(&taken(&["a"])));
+        assert!(mode.active && mode.holds("b") && !mode.holds("a"));
+        assert!(mode.release(&taken(&["b", "c"])));
+        assert!(!mode.active);
+        let mut kept = focus(&["a", "b"]);
+        kept.exit();
+        assert!(kept.release(&taken(&["a"])), "a kept set loses it too");
+        assert!(!kept.holds("b"), "an inactive set holds nothing");
     }
 
     #[test]

@@ -781,7 +781,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "enter_focus_mode",
             "Enter focus mode",
-            "Show only these sessions in agtk's session list, for a focus block. Every other session keeps running but is hidden: it leaves the list, the main area's tabs and session navigation, and select_session, open_diff and open_file refuse it. The pinned session always shows. Sessions started while focus mode is on, by the user or over MCP, join the set; a closed session leaves it. Calling this again replaces the set. Focus mode stays on, also across a restart of agtk, until exit_focus_mode or the user exits it. Every ID must be a live session from list_sessions. Returns focusMode.",
+            "Show only these sessions in agtk's session list, for a focus block. Every other session keeps running but is hidden: it leaves the list, the main area's tabs and session navigation, and select_session, open_diff and open_file refuse it. The pinned session always shows. Sessions started while focus mode is on, by the user or over MCP, join the set; a closed session leaves it. Calling this again replaces the set. It acts on the agtk window used last: a session is in at most one window's focus set, so these sessions leave any other window's set (a window whose set empties exits focus mode), and windows out of focus mode hide them while this focus is on. Focus mode stays on, also across a restart of agtk, until exit_focus_mode or the user exits it. Every ID must be a live session from list_sessions. Returns focusMode.",
             schema(
                 &[(
                     "sessionIds",

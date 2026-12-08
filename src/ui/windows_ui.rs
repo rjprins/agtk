@@ -270,7 +270,7 @@ impl Workspace {
                 row.row.set_selectable(true);
             }
             self.mark_pinned_row(id, false);
-            if self.focus_is_active() {
+            if self.focus_filters() {
                 self.window_rebuild_sidebar();
             }
             return;
@@ -313,6 +313,10 @@ impl Workspace {
         }
         for session in self.sessions.borrow_mut().values_mut() {
             session.rows.remove(&self.window_id);
+        }
+        // Sessions this window's focus held show in the others again.
+        if self.focus_is_active() {
+            main.refresh_focus_everywhere();
         }
         // The main window may have been showing where its session went.
         if main.stack.visible_child_name().as_deref() == Some(ELSEWHERE_PAGE)

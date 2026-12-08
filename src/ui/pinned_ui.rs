@@ -317,7 +317,7 @@ impl Workspace {
             self.reveal_pinned_panel();
         }
         // A pinned session always shows, even one that focus mode hid.
-        if self.focus_is_active() {
+        if self.focus_filters() {
             self.rebuild_sidebar();
         }
         true
@@ -339,7 +339,7 @@ impl Workspace {
             self.mark_pinned_row(&id, false);
             self.apply_session_font(&id);
             self.attach_workspace_session(&id);
-            if self.focus_is_active() {
+            if self.focus_filters() {
                 self.rebuild_sidebar();
             }
             if (select || self.selected_session_id().is_none()) && !self.focus_hides(&id) {
