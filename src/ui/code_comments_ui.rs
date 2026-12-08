@@ -146,16 +146,27 @@ fn comment_message(
         .unwrap_or_default();
     let mut message = format!("Comment on {}{version}{lines}:\n", printable(path));
     match text {
-        Some(text) => {
-            let text = printable(text);
-            let text = text.trim_end_matches('\n');
-            let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
-            message.push_str(&format!("{fence}\n{text}\n{fence}\n"));
-        }
+        Some(text) => push_quote(&mut message, text),
         None => message.push_str("(Too long to quote here: read these lines in the file.)\n"),
     }
     message.push_str(printable(comment).trim());
     message
+}
+
+/// The message an agent gets for text selected in its own terminal: the text and the comment.
+pub(super) fn terminal_comment_message(text: &str, comment: &str) -> String {
+    let mut message = "Comment on this text from your terminal:\n".to_owned();
+    push_quote(&mut message, text);
+    message.push_str(printable(comment).trim());
+    message
+}
+
+/// Adds `text` in a fence longer than any run of backticks in it.
+fn push_quote(message: &mut String, text: &str) {
+    let text = printable(text);
+    let text = text.trim_end_matches('\n');
+    let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
+    message.push_str(&format!("{fence}\n{text}\n{fence}\n"));
 }
 
 /// Drops control characters, so file contents cannot act as keys in the
@@ -238,6 +249,14 @@ mod tests {
         assert_eq!(
             message,
             "Comment on a.txt, line 1:\n```\na[201~b\tc\n```\nde"
+        );
+    }
+
+    #[test]
+    fn quotes_terminal_text_for_its_own_session() {
+        assert_eq!(
+            terminal_comment_message("error: oops\n", " Fix this \n"),
+            "Comment on this text from your terminal:\n```\nerror: oops\n```\nFix this"
         );
     }
 
