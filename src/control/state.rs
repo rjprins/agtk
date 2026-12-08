@@ -32,6 +32,8 @@ pub struct AppState {
 pub struct FocusSummary {
     pub active: bool,
     pub session_ids: Vec<String>,
+    /// The name the user gave the window, if any.
+    pub window_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

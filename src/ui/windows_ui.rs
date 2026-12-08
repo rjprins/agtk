@@ -10,12 +10,36 @@ pub(super) const ELSEWHERE_PAGE: &str = "elsewhere";
 /// The further windows open when agtk rebuilt itself, reopened once it is back.
 const RESTART_WINDOWS_PREFERENCE: &str = "restartWindows";
 
+/// The main window's name. A further window keeps its name across a restart
+/// in its snapshot.
+pub(super) const WINDOW_NAME_PREFERENCE: &str = "windowName";
+
+/// The longest window name, in characters.
+pub(super) const MAX_WINDOW_NAME: usize = 80;
+
+/// A window name as typed: trimmed and cut to length; none when blank.
+pub(super) fn tidy_window_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.chars().take(MAX_WINDOW_NAME).collect())
+}
+
+/// The window title: its name, else its number while more windows are open.
+fn window_title(name: Option<&str>, number: usize, numbered: bool) -> String {
+    match name {
+        Some(name) => format!("{name} — agtk"),
+        None if numbered => format!("agtk {number}"),
+        None => "agtk".to_owned(),
+    }
+}
+
 /// A further window as it was when agtk restarted. The main window keeps its
 /// layout in its own preferences.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WindowSnapshot {
     focus: crate::focus::FocusMode,
+    #[serde(default)]
+    name: Option<String>,
     selected: Option<String>,
     pinned: Option<String>,
     collapsed_projects: BTreeSet<String>,
@@ -30,6 +54,61 @@ impl Workspace {
         self.add_action("new-window", true, |workspace| workspace.open_new_window());
         self.application
             .set_accels_for_action("win.new-window", &["<Control><Shift>n"]);
+        self.add_action("rename-window", true, |workspace| {
+            workspace.open_rename_window_dialog()
+        });
+    }
+
+    /// What other windows call this one: its name, else "agtk" and its number.
+    pub(super) fn window_label(&self) -> String {
+        self.window_name
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| format!("agtk {}", self.window_number))
+    }
+
+    /// Takes the saved name before the window shows.
+    pub(super) fn load_window_name(&self, name: Option<String>) {
+        *self.window_name.borrow_mut() = name.as_deref().and_then(tidy_window_name);
+        self.refresh_window_titles();
+    }
+
+    /// Names the window, or clears its name with none.
+    pub(super) fn set_window_name(&self, name: Option<String>) {
+        let name = name.as_deref().and_then(tidy_window_name);
+        if *self.window_name.borrow() == name {
+            return;
+        }
+        self.save_window_preference(
+            WINDOW_NAME_PREFERENCE,
+            name.clone().map_or(serde_json::Value::Null, Into::into),
+        );
+        *self.window_name.borrow_mut() = name;
+        self.refresh_window_titles();
+    }
+
+    fn open_rename_window_dialog(&self) {
+        let entry = gtk::Entry::builder()
+            .text(self.window_name.borrow().as_deref().unwrap_or_default())
+            .placeholder_text(format!("agtk {}", self.window_number))
+            .max_length(MAX_WINDOW_NAME as i32)
+            .activates_default(true)
+            .build();
+        let dialog = adw::AlertDialog::new(
+            Some("Rename Window"),
+            Some("The name shows in the window title and the sidebar. Leave it empty to clear it."),
+        );
+        dialog.set_extra_child(Some(&entry));
+        dialog.add_responses(&[("cancel", "_Cancel"), ("rename", "_Rename")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("rename"));
+        dialog.set_close_response("cancel");
+        dialog.set_focus(Some(&entry));
+        let workspace = self.clone();
+        dialog.connect_response(Some("rename"), move |_, _| {
+            workspace.set_window_name(Some(entry.text().to_string()));
+        });
+        dialog.present(Some(&self.window));
     }
 
     /// The page with a button that brings the selected session back here.
@@ -70,6 +149,7 @@ impl Workspace {
                 .inactive_projects_expanded
                 .set(snapshot.inactive_projects_expanded);
             window.load_focus_mode(snapshot.focus.clone());
+            window.load_window_name(snapshot.name.clone());
             window
                 .window
                 .set_default_size(snapshot.size.width, snapshot.size.height);
@@ -127,6 +207,7 @@ impl Workspace {
                 let (width, height) = window.window.default_size();
                 WindowSnapshot {
                     focus: window.focus.borrow().clone(),
+                    name: window.window_name.borrow().clone(),
                     selected: window.selected_session_id(),
                     pinned: window.pinned_session.borrow().clone(),
                     collapsed_projects: window
@@ -332,12 +413,13 @@ impl Workspace {
         let windows = self.all_windows();
         let numbered = windows.len() > 1;
         for window in windows {
-            let title = if numbered {
-                format!("agtk {}", window.window_number)
-            } else {
-                "agtk".to_string()
-            };
+            let name = window.window_name.borrow().clone();
+            let title = window_title(name.as_deref(), window.window_number, numbered);
             window.window.set_title(Some(&title));
+            window
+                .sidebar_heading
+                .set_label(name.as_deref().unwrap_or("agtk"));
+            window.sidebar_heading.set_tooltip_text(name.as_deref());
         }
     }
 
@@ -366,5 +448,28 @@ impl Workspace {
         if self.is_main_window() {
             self.save_preference(key, value);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_WINDOW_NAME, tidy_window_name, window_title};
+
+    #[test]
+    fn a_blank_name_clears_and_a_long_one_is_cut() {
+        assert_eq!(tidy_window_name("  Billing  ").as_deref(), Some("Billing"));
+        assert_eq!(tidy_window_name("   "), None);
+        let long = "é".repeat(MAX_WINDOW_NAME + 5);
+        assert_eq!(
+            tidy_window_name(&long).map(|name| name.chars().count()),
+            Some(MAX_WINDOW_NAME)
+        );
+    }
+
+    #[test]
+    fn the_title_prefers_the_name_over_the_number() {
+        assert_eq!(window_title(Some("Billing"), 2, true), "Billing — agtk");
+        assert_eq!(window_title(None, 2, true), "agtk 2");
+        assert_eq!(window_title(None, 1, false), "agtk");
     }
 }

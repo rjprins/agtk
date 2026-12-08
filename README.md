@@ -145,7 +145,8 @@ Focus mode shows only the sessions you choose in the session list. The other ses
 - A closed session leaves the set. Restart Agent and a resume after a reboot keep the new session on the same side: in focus or hidden.
 - The [pinned session](#pinned-session) always shows, also when it is not in the set.
 - agtk remembers focus mode and the set when it restarts. When you exit, agtk keeps the set for the next time.
-- Run `agtkctl focus enter SESSION_ID...` and `agtkctl focus exit`. An agent can use the MCP tools `enter_focus_mode` and `exit_focus_mode`, for example at the start and end of a focus block. `agtkctl state` and `list_sessions` give `focusMode`, with `active` and `sessionIds`.
+- Run `agtkctl focus enter [--name NAME] SESSION_ID...` and `agtkctl focus exit`. An agent can use the MCP tools `enter_focus_mode` and `exit_focus_mode`, for example at the start and end of a focus block. `agtkctl state` and `list_sessions` give `focusMode`, with `active`, `sessionIds` and `windowName`.
+- Name a window with Rename Window… in the main menu, or in the Focus Mode dialog when you start a focus block. The name shows in the window title and the sidebar header, and stays across a restart.
 - While focus mode is on, `select_session`, `open_diff` and `open_file` refuse a hidden session.
 
 ### More windows

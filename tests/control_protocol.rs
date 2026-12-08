@@ -786,6 +786,7 @@ fn focus_mode_needs_one_to_two_hundred_valid_session_ids() {
     };
     let many = (0..200).map(|n| format!("shell-{n}")).collect::<Vec<_>>();
     assert!(decode(json!({ "sessionIds": many })).is_ok());
+    assert!(decode(json!({"sessionIds":["shell-1"],"windowName":"Billing"})).is_ok());
     let too_many = (0..201).map(|n| format!("shell-{n}")).collect::<Vec<_>>();
     for invalid in [
         json!({}),

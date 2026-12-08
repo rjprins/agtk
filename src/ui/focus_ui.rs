@@ -12,6 +12,8 @@ pub(super) struct FocusDialog {
     /// One group per project, rebuilt each time the dialog opens.
     groups: Rc<RefCell<Vec<adw::PreferencesGroup>>>,
     checks: Rc<RefCell<Vec<(String, gtk::CheckButton)>>>,
+    /// The window's name, a good thing to set at the start of a focus block.
+    name: adw::EntryRow,
     start: gtk::Button,
     exit: gtk::Button,
 }
@@ -26,6 +28,14 @@ impl FocusDialog {
                  hide it while this one is in focus.",
             )
             .build();
+        let name = adw::EntryRow::builder()
+            .title("Window Name")
+            .activates_default(true)
+            .build();
+        name.set_max_length(windows_ui::MAX_WINDOW_NAME as i32);
+        let name_group = adw::PreferencesGroup::new();
+        name_group.add(&name);
+        page.add(&name_group);
         let modal = modal::Modal::new(window, "Focus Mode", 520, 560, &page);
         let start = gtk::Button::with_label("Start Focus");
         start.add_css_class("suggested-action");
@@ -38,6 +48,7 @@ impl FocusDialog {
             page,
             groups: Rc::default(),
             checks: Rc::default(),
+            name,
             start,
             exit,
         }
@@ -108,11 +119,13 @@ impl Workspace {
                 return;
             }
             workspace.focus_dialog.modal.hide();
+            workspace.set_window_name(Some(workspace.focus_dialog.name.text().to_string()));
             workspace.enter_focus_mode(chosen);
         });
         let workspace = self.clone();
         self.focus_dialog.exit.connect_clicked(move |_| {
             workspace.focus_dialog.modal.hide();
+            workspace.set_window_name(Some(workspace.focus_dialog.name.text().to_string()));
             workspace.exit_focus_mode();
         });
     }
@@ -165,13 +178,13 @@ impl Workspace {
                 .any(|window| window.window_id != self.window_id && window.focus.borrow().active)
     }
 
-    /// The number of the other window whose focus holds this session.
-    fn focus_holder(&self, id: &str) -> Option<usize> {
+    /// The name of the other window whose focus holds this session.
+    fn focus_holder(&self, id: &str) -> Option<String> {
         self.windows
             .borrow()
             .iter()
             .find(|window| window.window_id != self.window_id && window.focus.borrow().holds(id))
-            .map(|window| window.window_number)
+            .map(|window| window.window_label())
     }
 
     pub(super) fn focus_summary(&self) -> FocusSummary {
@@ -179,6 +192,7 @@ impl Workspace {
         FocusSummary {
             active: focus.active,
             session_ids: focus.session_ids.iter().cloned().collect(),
+            window_name: self.window_name.borrow().clone(),
         }
     }
 
@@ -230,7 +244,7 @@ impl Workspace {
             .map(|session| session.record.name.clone())
             .unwrap_or_else(|| id.to_owned());
         let message = match self.focus_holder(id).filter(|_| !self.focus_is_active()) {
-            Some(number) => format!("{name} is in focus in agtk {number}."),
+            Some(window) => format!("{name} is in focus in {window}."),
             None => format!("{name} is hidden by focus mode. Exit focus mode to see it."),
         };
         self.overlay.add_toast(plain_toast(&message));
@@ -315,6 +329,9 @@ impl Workspace {
             dialog.page.remove(&group);
         }
         dialog.checks.borrow_mut().clear();
+        dialog
+            .name
+            .set_text(self.window_name.borrow().as_deref().unwrap_or_default());
 
         let active = self.focus_is_active();
         let chosen = {
@@ -364,7 +381,7 @@ impl Workspace {
                     .map(|name| name.to_string_lossy().into_owned());
                 let holder = self
                     .focus_holder(&session.record.id)
-                    .map(|number| format!("in focus in agtk {number}"));
+                    .map(|window| format!("in focus in {window}"));
                 let caption = [place, holder].into_iter().flatten().collect::<Vec<_>>();
                 if !caption.is_empty() {
                     row.set_subtitle(&caption.join(" · "));
@@ -413,6 +430,9 @@ impl Workspace {
                         Some(serde_json::json!({ "sessionIds": unknown })),
                     ));
                     return;
+                }
+                if let Some(name) = params.window_name {
+                    self.set_window_name(Some(name));
                 }
                 self.enter_focus_mode(params.session_ids);
             }

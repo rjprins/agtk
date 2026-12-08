@@ -17,6 +17,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
         focus_mode: FocusSummary {
             active: true,
             session_ids: vec!["shell-1".to_owned()],
+            window_name: Some("Billing".to_owned()),
         },
         appearance: AppearanceSummary {
             theme: ThemeKey::Neutral,
@@ -79,7 +80,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
             "selectedSessionId": "shell-1",
             "pinnedSessionId": null,
             "nudge": null,
-            "focusMode": {"active": true, "sessionIds": ["shell-1"]},
+            "focusMode": {"active": true, "sessionIds": ["shell-1"], "windowName": "Billing"},
             "appearance": {
                 "theme": "neutral",
                 "effectiveTheme": "neutral",

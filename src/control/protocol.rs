@@ -145,6 +145,9 @@ pub struct NudgePostParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FocusEnterParams {
     pub session_ids: Vec<String>,
+    /// Names the window as well; an empty name clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

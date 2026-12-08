@@ -33,6 +33,7 @@ impl Menus {
         agents.append(Some("Restart Idle Agents"), Some("win.restart-idle-agents"));
         let focus = gio::Menu::new();
         focus.append(Some("New Window"), Some("win.new-window"));
+        focus.append(Some("Rename Window…"), Some("win.rename-window"));
         focus.append(Some("Focus Mode…"), Some("win.focus-mode"));
         focus.append(Some("Exit Focus Mode"), Some("win.focus-exit"));
         let settings = gio::Menu::new();
