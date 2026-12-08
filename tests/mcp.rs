@@ -290,7 +290,7 @@ fn entering_and_exiting_focus_mode_map_to_the_typed_local_control_protocol() {
         (
             8,
             "enter_focus_mode",
-            json!({"sessionIds":["claude-1","shell-2"]}),
+            json!({"sessionIds":["claude-1","shell-2"],"windowName":"Billing"}),
         ),
         (9, "exit_focus_mode", json!({})),
     ] {
@@ -308,6 +308,7 @@ fn entering_and_exiting_focus_mode_map_to_the_typed_local_control_protocol() {
         [
             ControlCommand::FocusEnter(FocusEnterParams {
                 session_ids: vec!["claude-1".to_owned(), "shell-2".to_owned()],
+                window_name: Some("Billing".to_owned()),
             }),
             ControlCommand::FocusExit,
         ]

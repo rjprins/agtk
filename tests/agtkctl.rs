@@ -329,6 +329,14 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
         &["focus", "enter", "claude-7", "shell-42"],
         ControlCommand::FocusEnter(FocusEnterParams {
             session_ids: vec!["claude-7".to_owned(), "shell-42".to_owned()],
+            window_name: None,
+        }),
+    );
+    assert_fixture_command(
+        &["focus", "enter", "--name", "Billing", "claude-7"],
+        ControlCommand::FocusEnter(FocusEnterParams {
+            session_ids: vec!["claude-7".to_owned()],
+            window_name: Some("Billing".to_owned()),
         }),
     );
     assert_fixture_command(&["focus", "exit"], ControlCommand::FocusExit);

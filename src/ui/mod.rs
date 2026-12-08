@@ -198,6 +198,9 @@ struct Workspace {
     /// Over the session list while focus mode is on, with its way out.
     focus_banner: adw::Banner,
     focus_dialog: focus_ui::FocusDialog,
+    /// The name the user gave this window, shown in its title and sidebar header.
+    window_name: Rc<RefCell<Option<String>>>,
+    sidebar_heading: gtk::Label,
     suppress_session_activation: Rc<Cell<bool>>,
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
@@ -509,6 +512,7 @@ fn build_window(shared: SharedState) -> Workspace {
     let sidebar_brand_icon = provider_icons::brand_icon();
     let sidebar_heading = gtk::Label::new(Some("agtk"));
     sidebar_heading.add_css_class("title");
+    sidebar_heading.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let sidebar_header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     sidebar_header.append(&sidebar_brand_icon);
     sidebar_header.append(&sidebar_heading);
@@ -1011,6 +1015,8 @@ fn build_window(shared: SharedState) -> Workspace {
         focus: Rc::default(),
         focus_banner,
         focus_dialog,
+        window_name: Rc::default(),
+        sidebar_heading: sidebar_heading.clone(),
         suppress_session_activation: Rc::new(Cell::new(false)),
         pr_context_generation: Arc::new(AtomicU64::new(0)),
         brief_comment_drafts: Rc::default(),

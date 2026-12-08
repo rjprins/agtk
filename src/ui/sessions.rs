@@ -213,6 +213,9 @@ impl Workspace {
                     .preference(crate::focus::PREFERENCE_KEY)?
                     .map(crate::focus::FocusMode::from_value_lossy)
                     .unwrap_or_default();
+                let window_name = store
+                    .preference(windows_ui::WINDOW_NAME_PREFERENCE)?
+                    .and_then(|value| value.as_str().map(str::to_owned));
                 let pinned_session = store
                     .preference(pinned_ui::PINNED_SESSION_PREFERENCE)?
                     .and_then(|value| value.as_str().map(str::to_owned));
@@ -321,6 +324,7 @@ impl Workspace {
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
+                    window_name,
                     pinned_session,
                     pinned_share,
                     changes_sidebar_page,
@@ -354,6 +358,7 @@ impl Workspace {
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
+                    window_name,
                     pinned_session,
                     pinned_share,
                     changes_sidebar_page,
@@ -425,6 +430,7 @@ impl Workspace {
                     workspace.changes.pinned.set_share(pinned_share);
                     // Before the sessions attach, so hidden rows never show.
                     workspace.load_focus_mode(focus_mode);
+                    workspace.load_window_name(window_name);
                     let mut last = None;
                     for (record, connected) in recovered {
                         let (control, attachment) =
