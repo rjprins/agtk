@@ -11,6 +11,8 @@ const MAX_FIELD_HEIGHT: i32 = 160;
 /// Longer selections are cut, so a stray select-all stays a sensible message.
 const MAX_QUOTE_BYTES: usize = 30 * 1024;
 const HINT: &str = "Enter sends, Shift+Enter adds a line, Esc closes";
+/// How long after the mouse lets go an agent may still copy its own selection.
+const AGENT_COPY_WAIT: Duration = Duration::from_millis(1500);
 
 /// The box over one terminal.
 #[derive(Clone)]
@@ -26,6 +28,11 @@ struct TerminalComment {
     picked: Rc<RefCell<Option<String>>>,
     /// Where the mouse let go, in the terminal's coordinates.
     anchor: Rc<Cell<(f64, f64)>>,
+    /// While set, a change of the clipboard is an agent copying the text the
+    /// mouse just selected in its own fullscreen TUI, which VTE never sees.
+    copy_watch: Rc<RefCell<Option<glib::SignalHandlerId>>>,
+    /// Counts watches, so an old watch's timeout leaves a newer watch alone.
+    copy_watches: Rc<Cell<u64>>,
 }
 
 impl TerminalComment {
@@ -73,7 +80,26 @@ impl TerminalComment {
             selection: Rc::default(),
             picked: Rc::default(),
             anchor: Rc::default(),
+            copy_watch: Rc::default(),
+            copy_watches: Rc::default(),
         }
+    }
+
+    /// Stops waiting for an agent's copy.
+    fn stop_copy_watch(&self) {
+        if let Some(handler) = self.copy_watch.take() {
+            self.root.clipboard().disconnect(handler);
+        }
+    }
+
+    /// Shows the box for `selection`, under where the mouse let go.
+    fn open(&self, selection: String, position: (f64, f64)) {
+        *self.selection.borrow_mut() = selection;
+        self.anchor.set(position);
+        self.status.set_text(HINT);
+        self.root.set_visible(true);
+        self.root.queue_resize();
+        self.view.grab_focus();
     }
 
     fn comment(&self) -> String {
@@ -195,6 +221,7 @@ impl Workspace {
                 .is_some_and(|button| button.button() == gtk::gdk::BUTTON_PRIMARY);
             if primary && event.event_type() == gtk::gdk::EventType::ButtonPress {
                 comment.picked.replace(None);
+                comment.stop_copy_watch();
             }
             if !primary || event.event_type() != gtk::gdk::EventType::ButtonRelease {
                 return glib::Propagation::Proceed;
@@ -218,25 +245,51 @@ impl Workspace {
         overlay.upcast()
     }
 
-    /// Opens the box under text just selected in a running agent session, or
-    /// closes an empty one when the click selected nothing.
+    /// Opens the box under text just selected in a running agent session.
+    /// Without a selection in VTE it closes an empty box, and waits briefly for
+    /// the agent to copy a selection of its own: a fullscreen TUI that reports
+    /// the mouse selects and copies by itself.
     fn offer_terminal_comment(&self, id: &str, comment: &TerminalComment, position: (f64, f64)) {
         let selection = comment.picked.take();
         let commentable = self.sessions.borrow().get(id).is_some_and(|session| {
             status_ui::is_agent(session.record.kind) && session.record.state != SessionState::Exited
         });
-        let Some(selection) = selection.filter(|_| commentable) else {
-            if comment.comment().trim().is_empty() {
-                comment.close();
-            }
+        if !commentable {
             return;
-        };
-        *comment.selection.borrow_mut() = selection;
-        comment.anchor.set(position);
-        comment.status.set_text(HINT);
-        comment.root.set_visible(true);
-        comment.root.queue_resize();
-        comment.view.grab_focus();
+        }
+        if let Some(selection) = selection {
+            comment.open(selection, position);
+            return;
+        }
+        if comment.comment().trim().is_empty() {
+            comment.close();
+        }
+        comment.stop_copy_watch();
+        let clipboard = comment.root.clipboard();
+        let copied = comment.clone();
+        let handler = clipboard.connect_changed(move |clipboard| {
+            // wl-copy takes the keyboard for a moment, which first empties the clipboard.
+            if !clipboard.formats().contains_type(glib::Type::STRING) {
+                return;
+            }
+            copied.stop_copy_watch();
+            let comment = copied.clone();
+            clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
+                let text = text.ok().flatten();
+                if let Some(selection) = text.as_deref().and_then(copyable_text) {
+                    comment.open(selection, position);
+                }
+            });
+        });
+        comment.copy_watch.replace(Some(handler));
+        let watch = comment.copy_watches.get() + 1;
+        comment.copy_watches.set(watch);
+        let expired = comment.clone();
+        glib::timeout_add_local_once(AGENT_COPY_WAIT, move || {
+            if expired.copy_watches.get() == watch {
+                expired.stop_copy_watch();
+            }
+        });
     }
 
     fn send_terminal_comment(&self, id: &str, comment: &TerminalComment, terminal: &vte::Terminal) {
@@ -253,6 +306,12 @@ impl Workspace {
         comment.close();
         terminal.grab_focus();
     }
+}
+
+/// Text an agent copied, without trailing blanks, or nothing when it is blank.
+fn copyable_text(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    (!text.trim().is_empty()).then(|| text.to_owned())
 }
 
 /// The selection, cut at a character boundary when it is too long to send whole.
