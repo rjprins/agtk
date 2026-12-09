@@ -14,6 +14,8 @@ pub(super) struct FocusDialog {
     checks: Rc<RefCell<Vec<(String, gtk::CheckButton)>>>,
     /// The window's name, a good thing to set at the start of a focus block.
     name: adw::EntryRow,
+    /// Starts the focus block in a new window instead of this one.
+    new_window: adw::SwitchRow,
     start: gtk::Button,
     exit: gtk::Button,
 }
@@ -33,8 +35,13 @@ impl FocusDialog {
             .activates_default(true)
             .build();
         name.set_max_length(windows_ui::MAX_WINDOW_NAME as i32);
+        let new_window = adw::SwitchRow::builder()
+            .title("New Window")
+            .subtitle("Start this focus in a new agtk window, which takes the name above")
+            .build();
         let name_group = adw::PreferencesGroup::new();
         name_group.add(&name);
+        name_group.add(&new_window);
         page.add(&name_group);
         let modal = modal::Modal::new(window, "Focus Mode", 520, 560, &page);
         let start = gtk::Button::with_label("Start Focus");
@@ -49,6 +56,7 @@ impl FocusDialog {
             groups: Rc::default(),
             checks: Rc::default(),
             name,
+            new_window,
             start,
             exit,
         }
@@ -118,10 +126,26 @@ impl Workspace {
             if chosen.is_empty() {
                 return;
             }
-            workspace.focus_dialog.modal.hide();
-            workspace.set_window_name(Some(workspace.focus_dialog.name.text().to_string()));
-            workspace.enter_focus_mode(chosen);
+            let dialog = &workspace.focus_dialog;
+            dialog.modal.hide();
+            let name = Some(dialog.name.text().to_string());
+            if dialog.new_window.is_active() {
+                let first = chosen.first().cloned();
+                let window = workspace.open_new_window();
+                window.set_window_name(name);
+                window.enter_focus_mode(chosen);
+                if let Some(id) = first {
+                    window.activate_session(&id);
+                }
+            } else {
+                workspace.set_window_name(name);
+                workspace.enter_focus_mode(chosen);
+            }
         });
+        let workspace = self.clone();
+        self.focus_dialog
+            .new_window
+            .connect_active_notify(move |_| workspace.refresh_focus_dialog_mode());
         let workspace = self.clone();
         self.focus_dialog.exit.connect_clicked(move |_| {
             workspace.focus_dialog.modal.hide();
@@ -333,7 +357,6 @@ impl Workspace {
             .name
             .set_text(self.window_name.borrow().as_deref().unwrap_or_default());
 
-        let active = self.focus_is_active();
         let chosen = {
             let focus = self.focus.borrow();
             if focus.session_ids.is_empty() {
@@ -399,14 +422,31 @@ impl Workspace {
             dialog.groups.borrow_mut().push(group);
         }
         drop(sessions);
-        dialog.start.set_label(if active {
+        dialog.new_window.set_active(false);
+        self.refresh_focus_dialog_mode();
+        dialog.refresh_start();
+        dialog.modal.present();
+    }
+
+    /// The name and buttons follow whether the focus starts in a new window:
+    /// a new window starts unnamed and has no focus to update or exit.
+    fn refresh_focus_dialog_mode(&self) {
+        let dialog = &self.focus_dialog;
+        let new_window = dialog.new_window.is_active();
+        let current = self.window_name.borrow().clone().unwrap_or_default();
+        let text = dialog.name.text();
+        if new_window && text == current {
+            dialog.name.set_text("");
+        } else if !new_window && text.is_empty() {
+            dialog.name.set_text(&current);
+        }
+        let update = self.focus_is_active() && !new_window;
+        dialog.start.set_label(if update {
             "Update Focus"
         } else {
             "Start Focus"
         });
-        dialog.exit.set_visible(active);
-        dialog.refresh_start();
-        dialog.modal.present();
+        dialog.exit.set_visible(update);
     }
 
     pub(super) fn handle_focus_control(&self, pending: PendingRequest) {
