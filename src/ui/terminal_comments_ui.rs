@@ -26,18 +26,25 @@ enum Clip {
     Png(glib::Bytes),
 }
 
-/// A clipboard waiting to be written to `path` when the comment is sent.
+/// A clipboard waiting to be written to `folder` when the comment is sent, as
+/// `stem` with the extension in the box.
 struct Paste {
     clip: Clip,
-    path: PathBuf,
+    folder: PathBuf,
+    stem: String,
 }
 
 /// The box over one terminal.
 #[derive(Clone)]
 pub(super) struct TerminalComment {
     root: gtk::Box,
-    /// Says where a shared clipboard goes; hidden for a selection.
+    /// Says what the clipboard holds and where it goes; hidden for a selection.
+    header: gtk::Box,
     title: gtk::Label,
+    /// The file's name up to its extension.
+    name: gtk::Label,
+    /// The file's extension, as detected or typed over.
+    extension: gtk::Entry,
     view: gtk::TextView,
     status: gtk::Label,
     send: gtk::Button,
@@ -89,12 +96,26 @@ impl TerminalComment {
         footer.append(&send);
         let title = gtk::Label::new(None);
         title.set_xalign(0.0);
-        title.set_wrap(true);
-        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        title.set_visible(false);
+        let name = gtk::Label::new(None);
+        name.set_xalign(0.0);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        name.add_css_class("dim-label");
+        let extension = gtk::Entry::builder()
+            .width_chars(6)
+            .max_width_chars(8)
+            .tooltip_text("The file's extension")
+            .build();
+        extension.update_property(&[gtk::accessible::Property::Label("File extension")]);
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        name_row.append(&name);
+        name_row.append(&extension);
+        let header = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        header.append(&title);
+        header.append(&name_row);
+        header.set_visible(false);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.add_css_class("terminal-comment");
-        root.append(&title);
+        root.append(&header);
         root.append(&field);
         root.append(&footer);
         root.set_visible(false);
@@ -102,7 +123,10 @@ impl TerminalComment {
         view.buffer().connect_changed(move |_| hint.set_text(HINT));
         Self {
             root,
+            header,
             title,
+            name,
+            extension,
             view,
             status,
             send,
@@ -126,7 +150,7 @@ impl TerminalComment {
     fn open(&self, selection: String, position: (f64, f64)) {
         *self.selection.borrow_mut() = selection;
         self.paste.replace(None);
-        self.title.set_visible(false);
+        self.header.set_visible(false);
         self.send
             .set_tooltip_text(Some("Send the selection with the comment to this session"));
         self.show_at(position);
@@ -134,8 +158,19 @@ impl TerminalComment {
 
     /// Shows the box near the bottom of the terminal, to share `paste`.
     fn open_paste(&self, paste: Paste) {
-        self.title.set_text(&paste_title(&paste));
-        self.title.set_visible(true);
+        self.title.set_text(&paste_size(&paste.clip));
+        self.name.set_text(&format!("{NOTES_DIR}/{}.", paste.stem));
+        match &paste.clip {
+            Clip::Text(text) => {
+                self.extension.set_text(text_extension(text));
+                self.extension.set_visible(true);
+            }
+            Clip::Png(_) => {
+                self.name.set_text(&format!("{NOTES_DIR}/{}.png", paste.stem));
+                self.extension.set_visible(false);
+            }
+        }
+        self.header.set_visible(true);
         self.send.set_tooltip_text(Some(
             "Save the clipboard to this file and send its path with the comment",
         ));
@@ -243,7 +278,8 @@ impl Workspace {
                 _ => glib::Propagation::Proceed,
             }
         });
-        comment.view.add_controller(keys);
+        // On the box, so Enter and Escape also work in the extension field.
+        comment.root.add_controller(keys);
         let workspace = self.clone();
         let send_id = id.to_owned();
         let send_comment = comment.clone();
@@ -345,15 +381,14 @@ impl Workspace {
     }
 
     fn open_paste(&self, comment: &TerminalComment, folder: &Path, clip: Clip) {
-        let extension = match &clip {
-            Clip::Text(text) => text_extension(text),
-            Clip::Png(_) => "png",
-        };
         let stamp = glib::DateTime::now_local()
             .and_then(|now| now.format("%Y-%m-%d-%H%M%S"))
             .map_or_else(|_| "now".to_owned(), String::from);
-        let path = free_path(folder, &format!("paste-{stamp}"), extension);
-        comment.open_paste(Paste { clip, path });
+        comment.open_paste(Paste {
+            clip,
+            folder: folder.to_owned(),
+            stem: format!("paste-{stamp}"),
+        });
     }
 
     /// Opens the box under text just selected in a running agent session.
@@ -406,13 +441,18 @@ impl Workspace {
     fn send_terminal_comment(&self, id: &str, comment: &TerminalComment, terminal: &vte::Terminal) {
         let text = comment.comment();
         let message = if let Some(paste) = comment.paste.borrow().as_ref() {
-            if let Err(error) = write_paste(paste) {
+            let extension = match &paste.clip {
+                Clip::Text(_) => clean_extension(&comment.extension.text()),
+                Clip::Png(_) => "png".to_owned(),
+            };
+            let path = free_path(&paste.folder, &paste.stem, &extension);
+            if let Err(error) = write_paste(&paste.clip, &path) {
                 comment
                     .status
                     .set_text(&format!("Could not save the clipboard: {error}"));
                 return;
             }
-            paste_message(&paste.path, &text)
+            paste_message(&path, &text)
         } else {
             if text.trim().is_empty() {
                 return;
@@ -467,35 +507,89 @@ fn text_extension(text: &str) -> &'static str {
         || (start.starts_with("--- ") && text.contains("\n+++ "))
     {
         "diff"
+    } else if is_delimited(text, '\t') {
+        "tsv"
+    } else if is_delimited(text, ',') {
+        "csv"
     } else {
         "txt"
     }
 }
 
-fn write_paste(paste: &Paste) -> std::io::Result<()> {
-    if let Some(folder) = paste.path.parent() {
-        std::fs::create_dir_all(folder)?;
+/// True when every record has the same number of `delimiter`-separated
+/// fields, at least two, and there is more than a line or two of prose would
+/// give. Quoted fields may hold the delimiter, quotes and line breaks.
+fn is_delimited(text: &str, delimiter: char) -> bool {
+    let mut counts = Vec::new();
+    let mut fields = 1;
+    let mut quoted = false;
+    let mut blank = true;
+    for character in text.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            '\n' if !quoted => {
+                if !blank {
+                    counts.push(fields);
+                }
+                fields = 1;
+                blank = true;
+                continue;
+            }
+            character if character == delimiter && !quoted => fields += 1,
+            _ => {}
+        }
+        if !character.is_whitespace() || character == delimiter {
+            blank = false;
+        }
     }
-    match &paste.clip {
-        Clip::Text(text) => std::fs::write(&paste.path, text),
-        Clip::Png(bytes) => std::fs::write(&paste.path, bytes),
+    if !blank {
+        counts.push(fields);
+    }
+    let Some(&first) = counts.first() else {
+        return false;
+    };
+    !quoted
+        && first >= 2
+        && counts.iter().all(|&count| count == first)
+        && (counts.len() >= 3 || (counts.len() == 2 && first >= 3))
+}
+
+/// What was typed as an extension, without dots or characters that do not
+/// belong in a file name; `txt` when nothing is left.
+fn clean_extension(typed: &str) -> String {
+    let extension: String = typed
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|character| character.is_alphanumeric() || matches!(character, '-' | '_' | '+' | '.'))
+        .collect();
+    let extension = extension.trim_matches('.');
+    if extension.is_empty() {
+        "txt".to_owned()
+    } else {
+        extension.to_owned()
     }
 }
 
-/// The box's line about a clipboard: how much it holds and where it goes.
-fn paste_title(paste: &Paste) -> String {
-    let size = match &paste.clip {
+fn write_paste(clip: &Clip, path: &Path) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    match clip {
+        Clip::Text(text) => std::fs::write(path, text),
+        Clip::Png(bytes) => std::fs::write(path, bytes),
+    }
+}
+
+/// The box's line about how much the clipboard holds.
+fn paste_size(clip: &Clip) -> String {
+    match clip {
         Clip::Text(text) => match text.lines().count() {
-            1 => "1 line".to_owned(),
-            lines => format!("{lines} lines"),
+            1 => "Clipboard: 1 line".to_owned(),
+            lines => format!("Clipboard: {lines} lines"),
         },
-        Clip::Png(_) => "An image".to_owned(),
-    };
-    let name = paste
-        .path
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    format!("Clipboard: {size} → {NOTES_DIR}/{name}")
+        Clip::Png(_) => "Clipboard: an image".to_owned(),
+    }
 }
 
 /// What the agent gets: the comment, then where the clipboard is.
@@ -545,6 +639,21 @@ mod tests {
         assert_eq!(text_extension("--- a/x\n+++ b/x\n@@ -1 +1 @@\n"), "diff");
         assert_eq!(text_extension("--- just a rule"), "txt");
         assert_eq!(text_extension("plain words"), "txt");
+        assert_eq!(text_extension("id,name\n1,Ann\n2,\"Bo, Jr\"\n"), "csv");
+        assert_eq!(text_extension("id,name,city\r\n1,Ann,Delft\r\n"), "csv");
+        assert_eq!(text_extension("a\tb\n1\t2\n3\t4\n"), "tsv");
+        assert_eq!(text_extension("id,note\n1,\"two\nlines\"\n2,x\n"), "csv");
+        // Prose with a comma or two is not a table.
+        assert_eq!(text_extension("Hi, there\nBye, now\n"), "txt");
+        assert_eq!(text_extension("one, two\nthree\nfour, five\n"), "txt");
+    }
+
+    #[test]
+    fn keeps_a_typed_extension_to_file_name_characters() {
+        assert_eq!(clean_extension(" .CSV "), "CSV");
+        assert_eq!(clean_extension("tar.gz"), "tar.gz");
+        assert_eq!(clean_extension("../x/y"), "xy");
+        assert_eq!(clean_extension(" . "), "txt");
     }
 
     #[test]
