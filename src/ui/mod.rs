@@ -434,7 +434,6 @@ struct SessionRow {
     /// The worktree caption under the title; hidden when the session has no directory.
     worktree_label: gtk::Label,
     state_label: gtk::Label,
-    elapsed_label: gtk::Label,
     /// Opens the session's pull request; hidden until one is linked.
     pr_button: gtk::Button,
     pr_attention_dot: gtk::Box,

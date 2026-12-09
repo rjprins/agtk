@@ -63,6 +63,10 @@ quota-chart.warning { color: var(--warning-color); }
   background: color-mix(in srgb, var(--accent-bg-color) 42%, transparent);
 }
 .session-list row:selected .session-title { font-weight: bold; }
+/* Narrow trailing controls, so the session title gets the room. The PR button keeps
+   enough left padding for its approved mark. */
+.session-row > button.session-pr { min-width: 0; padding: 2px 4px 2px 12px; }
+.session-row > menubutton.session-actions > button { min-width: 0; padding: 4px 2px; }
 /* Where a dragged session will land. */
 .session-list row.drop-above { box-shadow: inset 0 3px var(--accent-bg-color); }
 .session-list row.drop-below { box-shadow: inset 0 -3px var(--accent-bg-color); }
