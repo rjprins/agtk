@@ -44,6 +44,9 @@ impl Workspace {
                 workspace.close_session(&id);
             }
         });
+        self.add_action("toggle-reader", true, |workspace| {
+            workspace.toggle_reader();
+        });
         self.add_action("toggle-sidebar", true, |workspace| {
             workspace.sidebar_toggle.emit_clicked();
         });

@@ -20,6 +20,7 @@ vte = { package = "vte4", version = "0.10.0", features = ["gtk_v4_18", "v0_84"] 
 regex = "1"
 memchr = "2"
 webkit6 = "=0.6.1"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dependencies.adw]
 package = "libadwaita"

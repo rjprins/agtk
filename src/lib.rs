@@ -30,6 +30,7 @@ pub mod navigation_history;
 pub mod persist;
 pub mod projects;
 pub mod providers;
+pub mod reader;
 pub mod rebuild;
 pub mod session;
 mod session_names;

@@ -74,6 +74,7 @@ mod projects_ui;
 mod prompt_log_ui;
 mod provider_icons;
 mod quota_chart;
+mod reader_ui;
 mod rebuild_ui;
 mod resume_ui;
 mod review_ui;
@@ -182,6 +183,10 @@ struct Workspace {
     sidebar_header: gtk::Box,
     sidebar_controls: gtk::Box,
     sidebar_toggle: gtk::Button,
+    /// Switches a Claude session between its reader and its terminal.
+    reader_toggle: gtk::ToggleButton,
+    /// Set while the toggle follows the selection, so that is no click.
+    reader_toggle_syncing: Rc<Cell<bool>>,
     surface_anchors: gtk::Box,
     paths: InstancePaths,
     host_binary: PathBuf,
@@ -458,6 +463,8 @@ struct SessionView {
     pending_agent_name: Option<String>,
     _pty: Option<vte::Pty>,
     control: Option<UnixStream>,
+    /// A Claude session's reader view; None for other kinds.
+    reader: Option<reader_ui::Reader>,
 }
 
 impl SessionView {
@@ -728,6 +735,12 @@ fn build_window(shared: SharedState) -> Workspace {
 
     let changes = changes_ui::ChangesSidebar::new(&main_pane);
     tabs_bar.pack_end(&changes.toggle);
+    let reader_toggle = gtk::ToggleButton::builder()
+        .icon_name("view-paged-symbolic")
+        .tooltip_text("Reader view")
+        .visible(false)
+        .build();
+    tabs_bar.pack_end(&reader_toggle);
 
     // A plain paned keeps the sidebar drag-resizable; .sidebar-pane gives it the libadwaita look.
     sidebar_panel.add_css_class("sidebar-pane");
@@ -1023,6 +1036,8 @@ fn build_window(shared: SharedState) -> Workspace {
         sidebar_header: sidebar_header.clone(),
         sidebar_controls: sidebar_controls.clone(),
         sidebar_toggle: sidebar_toggle.clone(),
+        reader_toggle,
+        reader_toggle_syncing: Rc::default(),
         surface_anchors: surface_anchors.clone(),
         selected_session: Rc::new(RefCell::new(None)),
         focus: Rc::default(),
@@ -1165,6 +1180,7 @@ fn build_window(shared: SharedState) -> Workspace {
     let emacs_workspace = workspace.clone();
     open_in_emacs_button.connect_clicked(move |_| emacs_workspace.open_visible_document_in_emacs());
     workspace.connect_explorer();
+    workspace.connect_reader_toggle();
     let changes_workspace = workspace.clone();
     changes.toggle.connect_toggled(move |toggle| {
         changes_workspace

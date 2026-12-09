@@ -308,6 +308,9 @@ impl Workspace {
         for window in self.all_windows() {
             window.sync_pinned_state(id, state);
         }
+        if let Some(reader) = &session.reader {
+            reader.set_state(state);
+        }
         refresh_state_label(session);
     }
 

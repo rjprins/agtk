@@ -17,13 +17,14 @@ pub enum ShortcutAction {
     ResumeSession,
     ReopenPrList,
     ClaudeModelPreset,
+    ToggleReader,
     IncreaseFontSize,
     DecreaseFontSize,
     ShareClipboard,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::LaunchInProject,
         Self::CloseSession,
         Self::ToggleSidebar,
@@ -34,6 +35,7 @@ impl ShortcutAction {
         Self::ResumeSession,
         Self::ReopenPrList,
         Self::ClaudeModelPreset,
+        Self::ToggleReader,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
         Self::ShareClipboard,
@@ -51,6 +53,7 @@ impl ShortcutAction {
             Self::ResumeSession => "resume-session",
             Self::ReopenPrList => "reopen-pr-list",
             Self::ClaudeModelPreset => "claude-model-preset",
+            Self::ToggleReader => "toggle-reader",
             Self::IncreaseFontSize => "increase-font-size",
             Self::DecreaseFontSize => "decrease-font-size",
             Self::ShareClipboard => "share-clipboard",
@@ -69,6 +72,7 @@ impl ShortcutAction {
             Self::ResumeSession => "Resume a closed agent session",
             Self::ReopenPrList => "Reopen PR list",
             Self::ClaudeModelPreset => "Switch Claude model",
+            Self::ToggleReader => "Switch Claude between reader and terminal",
             Self::IncreaseFontSize => "Increase UI and terminal font size",
             Self::DecreaseFontSize => "Decrease UI and terminal font size",
             Self::ShareClipboard => "Share the clipboard with the session as a file",
@@ -87,6 +91,7 @@ impl ShortcutAction {
             Self::ResumeSession => "<Control><Shift>r",
             Self::ReopenPrList => "<Alt><Shift>p",
             Self::ClaudeModelPreset => "<Control><Shift>m",
+            Self::ToggleReader => "<Control><Shift>t",
             Self::IncreaseFontSize => "<Control>plus",
             Self::DecreaseFontSize => "<Control>minus",
             Self::ShareClipboard => "<Control><Shift><Alt>v",
@@ -106,6 +111,7 @@ impl ShortcutAction {
                 | Self::ResumeSession
                 | Self::ReopenPrList
                 | Self::ClaudeModelPreset
+                | Self::ToggleReader
                 | Self::IncreaseFontSize
                 | Self::DecreaseFontSize
                 | Self::ShareClipboard

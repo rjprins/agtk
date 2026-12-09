@@ -187,4 +187,55 @@ button.brief-action.image-button.success {
   border-radius: 50%;
   background: var(--accent-bg-color);
 }
+/* The reader view of a Claude session: prose in the UI font, your prompts
+   as tinted bubbles, tool work folded into quiet lines. */
+.reader { background: var(--view-bg-color); }
+.reader-column { padding: 24px 20px 32px 20px; }
+.reader-prose { font-size: 1.07em; line-height: 1.4; }
+.reader-prompt {
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-bg-color) 45%, transparent);
+  font-size: 1.07em;
+  line-height: 1.45;
+}
+.reader-command {
+  font-family: monospace;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.reader-code {
+  font-family: monospace;
+  font-size: 0.92em;
+  line-height: 1.3;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.reader-quote {
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent);
+  opacity: 0.85;
+}
+.reader-table { padding: 4px 2px; }
+.reader-activity > box > title { opacity: 0.6; font-size: 0.92em; }
+.reader-activity > box > title:hover { opacity: 0.9; }
+.reader-steps { margin: 4px 0 0 18px; }
+.reader-step > box > title { font-size: 0.92em; }
+.reader-step-name { font-weight: bold; }
+.reader-tool-body { margin: 4px 0 8px 18px; }
+.reader-thinking { font-style: italic; opacity: 0.75; margin: 4px 0 8px 18px; }
+.reader-notice { font-style: italic; opacity: 0.6; font-size: 0.92em; }
+.reader-turn-end { font-size: 0.85em; opacity: 0.7; margin-bottom: 8px; }
+.reader-status { padding: 6px 20px; font-size: 0.92em; }
+.reader-status.needs-you { background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
+.reader-input-row { padding: 8px 20px 14px 20px; }
+.reader-composer-frame {
+  border-radius: 12px;
+  background: var(--card-bg-color);
+  border: 1px solid var(--border-color);
+}
+.reader-composer { background: transparent; font-size: 1.05em; }
 "#;

@@ -399,6 +399,8 @@ pub enum UiSurface {
     CloseSession,
     /// The dialog that picks the sessions focus mode shows.
     Focus,
+    /// The selected Claude session's reader view.
+    Reader,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

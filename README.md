@@ -110,11 +110,23 @@ Optional tools:
 - Switch Claude model and effort with presets.
 - Closing the last session in a worktree offers to remove the worktree too. Uncommitted changes are saved to the attic first, and the branch can go with it after an attic tag.
 
+- Read a Claude session as a conversation instead of a terminal. See [Reader view](#reader-view).
 - Pin one session to the right sidebar to keep it in view next to the session you work in. See [Pinned session](#pinned-session).
 - Show only the sessions you work on now, and hide the rest until you are done. See [Focus mode](#focus-mode).
 - Open a second window on the same sessions, for example on another monitor. See [More windows](#more-windows).
 
 Sessions do not survive a reboot, and terminal scrollback is not saved. After a reboot, agtk lists the sessions that were open and offers to start them again: agents resume their conversation, shells open in the same directory. Later, press Enter in the terminal of an exited agent to resume it.
+
+### Reader view
+
+A Claude session can show its conversation instead of its terminal: Claude's answers as prose in the UI font, your prompts as tinted bubbles, and tool calls folded into one quiet line per run.
+
+- Click the reader button in the header or press `Ctrl+Shift+T` to switch between the reader and the terminal. Each session remembers its choice. A new Claude session opens in the reader when the selected one shows it.
+- The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
+- Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
+- Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude.
+- The Claude terminal keeps running underneath. When Claude asks for permission or shows a dialog, the reader says so; open the terminal to answer. Slash commands that open a menu also need the terminal.
+- `agtkctl ui show reader` opens the reader for the selected Claude session.
 
 ### Pinned session
 
@@ -216,6 +228,7 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 | Resume a closed agent session | `Ctrl+Shift+R` |
 | Reopen PR list | `Alt+Shift+P` |
 | Switch Claude model preset | `Ctrl+Shift+M` |
+| Switch Claude between reader and terminal | `Ctrl+Shift+T` |
 | Copy or paste | `Ctrl+Shift+C` or `Ctrl+Shift+V` |
 | Search terminal | `Ctrl+Shift+F` |
 | Share the clipboard with the session as a file | `Ctrl+Shift+Alt+V` |

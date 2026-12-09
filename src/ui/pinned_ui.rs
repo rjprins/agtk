@@ -481,11 +481,11 @@ impl Workspace {
             return;
         };
         if was_open {
-            terminal.grab_focus();
+            super::reader_ui::focus_session_input(&terminal);
         } else {
             // The terminal takes the focus only once the opening sidebar shows it.
             glib::idle_add_local_once(move || {
-                terminal.grab_focus();
+                super::reader_ui::focus_session_input(&terminal);
             });
         }
     }
