@@ -65,6 +65,15 @@ impl FocusMode {
         true
     }
 
+    /// The user takes a session out of focus: it hides like any other.
+    /// Focus mode turns off once its set is empty. True when the set changed.
+    pub fn remove(&mut self, id: &str) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.release(&BTreeSet::from([id.to_owned()]))
+    }
+
     /// A session that starts while focus mode is on shows: it joins the set.
     /// True when the set changed.
     pub fn join(&mut self, id: &str) -> bool {
@@ -147,6 +156,20 @@ mod tests {
         assert!(mode.session_ids.is_empty());
         assert!(mode.active);
         assert!(mode.hides("c", false));
+    }
+
+    #[test]
+    fn removing_a_session_hides_it_and_removing_the_last_ends_focus() {
+        let mut mode = focus(&["a", "b"]);
+        assert!(mode.remove("a"));
+        assert!(mode.hides("a", false));
+        assert!(!mode.remove("a"), "removing twice changes nothing");
+        assert!(mode.remove("b"));
+        assert!(!mode.active);
+        let mut kept = focus(&["a"]);
+        kept.exit();
+        assert!(!kept.remove("a"), "out of focus mode there is nothing to remove");
+        assert!(kept.session_ids.contains("a"));
     }
 
     #[test]

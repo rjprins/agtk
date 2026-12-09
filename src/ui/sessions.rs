@@ -1256,6 +1256,9 @@ impl Workspace {
         let pin_menu = gio::Menu::new();
         pin_menu.append_item(&pinned_ui::pin_menu_item(&id, false));
         menu.append_section(None, &pin_menu);
+        let focus_section = gio::Menu::new();
+        focus_section.append_item(&focus_ui::unfocus_menu_item(&id));
+        menu.append_section(None, &focus_section);
         let close_section = gio::Menu::new();
         close_section.append_item(&menus::targeted_item(
             "Close Session",
