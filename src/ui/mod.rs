@@ -578,7 +578,7 @@ fn build_window(shared: SharedState) -> Workspace {
     diff_heading.set_hexpand(true);
     diff_heading.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     let open_in_emacs_button = gtk::Button::builder()
-        .icon_name("text-editor-symbolic")
+        .icon_name(menus::emacs_icon_name())
         .tooltip_text("Open this file in Emacs")
         .build();
     open_in_emacs_button.add_css_class("flat");
@@ -827,6 +827,7 @@ fn build_window(shared: SharedState) -> Workspace {
 
     session_context_bar.append(&claude_model_button);
     tabs_bar.pack_end(&menus.git_button);
+    tabs_bar.pack_end(&menus.share_clipboard_button);
     session_context_bar.append(&history_button);
     session_context_bar.append(&search_button);
     // Header bars only flatten their direct children, and these sit in a box.

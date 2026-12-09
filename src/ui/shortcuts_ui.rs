@@ -85,6 +85,13 @@ impl Workspace {
                 None => workspace.show_error("Select an agent session to share the clipboard with"),
             }
         });
+        // The header's button is about the session the main area shows.
+        let workspace = self.clone();
+        self.menus.share_clipboard_button.connect_clicked(move |_| {
+            if let Some(id) = workspace.selected_session_id() {
+                workspace.share_clipboard(&id);
+            }
+        });
 
         self.add_action("copy", true, |workspace| {
             if let Some(terminal) = workspace.pinned_terminal_in_focus() {

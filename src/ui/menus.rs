@@ -16,6 +16,8 @@ pub(super) struct Menus {
     surfaces: gio::Menu,
     pub(super) main_button: gtk::MenuButton,
     pub(super) git_button: gtk::MenuButton,
+    /// Beside the Emacs menu: shares the clipboard with the selected agent.
+    pub(super) share_clipboard_button: gtk::Button,
 }
 
 impl Menus {
@@ -59,11 +61,17 @@ impl Menus {
         emacs.append(Some("Magit"), Some("win.magit"));
         emacs.append(Some("Branch Review"), Some("win.branch-review"));
         let git_button = gtk::MenuButton::builder()
-            .icon_name("text-editor-symbolic")
+            .icon_name(emacs_icon_name())
             .menu_model(&emacs)
             .tooltip_text("Open the selected worktree in Emacs")
             .build();
         git_button.add_css_class("flat");
+        let share_clipboard_button = gtk::Button::builder()
+            .icon_name("edit-paste-symbolic")
+            .tooltip_text("Share the clipboard with this session as a file")
+            .visible(false)
+            .build();
+        share_clipboard_button.add_css_class("flat");
 
         Self {
             agents: action("show-agents"),
@@ -78,6 +86,7 @@ impl Menus {
             surfaces,
             main_button,
             git_button,
+            share_clipboard_button,
         }
     }
 
@@ -107,6 +116,14 @@ impl Menus {
 }
 
 /// A menu entry that passes a string, such as a session ID, to its action.
+/// The Emacs logo from the icon theme, or a plain editor icon without Emacs.
+/// The logo is not bundled: it is GPL artwork and agtk is MIT.
+pub(super) fn emacs_icon_name() -> &'static str {
+    let installed = gtk::gdk::Display::default()
+        .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon("emacs"));
+    if installed { "emacs" } else { "text-editor-symbolic" }
+}
+
 pub(super) fn targeted_item(label: &str, action: &str, target: &str) -> gio::MenuItem {
     let item = gio::MenuItem::new(Some(label), None);
     item.set_action_and_target_value(Some(action), Some(&target.to_variant()));
