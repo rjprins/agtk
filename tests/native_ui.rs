@@ -5472,6 +5472,22 @@ fn ctrl_scroll_over_the_pinned_panel_resizes_only_its_terminal() {
     }
 }
 
+/// A TUI that reports the mouse and copies with wl-copy on each release. It writes
+/// what it gets, without the mouse reports, to the file in its first argument.
+const FULLSCREEN_TUI: &str = r#"
+import os, re, subprocess, sys, tty
+tty.setraw(0)
+os.write(1, b"\x1b[?1000h\x1b[?1006hselect these words please\r\n__READY__")
+mouse = re.compile(rb"\x1b\[<\d+;\d+;\d+([Mm])")
+with open(sys.argv[1], "ab", buffering=0) as received:
+    while data := os.read(0, 4096):
+        for report in mouse.finditer(data):
+            if report.group(1) == b"m":
+                subprocess.run(["wl-copy", "these words"],
+                               env={**os.environ, "WAYLAND_DISPLAY": sys.argv[2]})
+        received.write(mouse.sub(b"", data))
+"#;
+
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
@@ -5518,6 +5534,21 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
     };
     let (agent, agent_input) = typist("agent", "codex");
     let (shell, shell_input) = typist("shell", "custom");
+    // Like Claude's fullscreen TUI: it takes the mouse, and copies what it
+    // selected with wl-copy when the mouse lets go.
+    let fullscreen_input = app.directory.path().join("fullscreen-input");
+    let fullscreen = app.request(
+        "session.create",
+        json!({
+            "kind":"claude","command":"/usr/bin/python3",
+            "args":["-c", FULLSCREEN_TUI, fullscreen_input, std::env::var("AGTK_TEST_DISPLAY").unwrap()],
+            "cwd":app.directory.path(),"name":"fullscreen"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_text(&fullscreen, "__READY__");
 
     let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
     let destination = "org.gnome.Mutter.RemoteDesktop";
@@ -5631,8 +5662,26 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
         received(&shell_input) == "x"
     });
 
+    // A TUI that selects and copies by itself gets the box for what it copied.
+    app.request("session.select", json!({"sessionId":fullscreen}));
+    thread::sleep(Duration::from_millis(300));
+    let (x, y) = first_line();
+    move_to(x, y);
+    button(true);
+    button(false);
+    thread::sleep(Duration::from_millis(1000));
+    tap(45);
+    tap(28);
+    wait_for("the comment did not reach the fullscreen agent", &|| {
+        received(&fullscreen_input).ends_with("x\r")
+    });
+    assert_eq!(
+        received(&fullscreen_input),
+        "Comment on this text from your terminal:\r```\rthese words\r```\rx\r"
+    );
+
     call("Stop", None);
-    for id in [&agent, &shell] {
+    for id in [&agent, &shell, &fullscreen] {
         app.request("session.close", json!({"sessionId":id}));
     }
 }
