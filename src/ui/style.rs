@@ -34,7 +34,7 @@ impl ChromeStyle {
 
 const CHROME_CSS: &str = r#"
 .usage-status-bar {
-  border-top: 1px solid var(--borders);
+  border-top: 1px solid var(--border-color);
   background: var(--headerbar-bg-color);
   font-size: 0.85em;
   padding: 2px 6px;
