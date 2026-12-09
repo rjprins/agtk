@@ -63,6 +63,13 @@ impl Workspace {
                 })
         });
         self.menus.git_button.set_sensitive(enabled);
+        let shareable = self.selected_session_id().is_some_and(|session_id| {
+            self.sessions
+                .borrow()
+                .get(&session_id)
+                .is_some_and(|session| status_ui::is_agent(session.record.kind))
+        });
+        self.menus.share_clipboard_button.set_visible(shareable);
         self.menus.magit.set_enabled(enabled);
         self.menus.branch_review.set_enabled(enabled);
     }
