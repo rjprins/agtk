@@ -76,6 +76,14 @@ impl FocusDialog {
     }
 }
 
+/// The row menu's entry that takes a session out of focus. It hides while
+/// the window is out of focus mode, when its action is disabled.
+pub(super) fn unfocus_menu_item(id: &str) -> gio::MenuItem {
+    let item = menus::targeted_item("Remove from Focus", "win.session-unfocus", id);
+    item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
+    item
+}
+
 /// Scripts get the same answer for every request that would show a hidden session.
 pub(super) fn hidden_session_refusal(request_id: String, session_id: &str) -> ControlResponse {
     ControlResponse::failure(
@@ -117,6 +125,10 @@ impl Workspace {
         self.add_action("focus-exit", false, |workspace| {
             workspace.exit_focus_mode();
         });
+        self.add_target_action("session-unfocus", |workspace, id| {
+            workspace.remove_from_focus(id);
+        });
+        self.refresh_focus_controls();
         let workspace = self.clone();
         self.focus_banner
             .connect_button_clicked(move |_| workspace.exit_focus_mode());
@@ -242,6 +254,14 @@ impl Workspace {
         }
     }
 
+    /// Takes one session out of this window's focus, so it hides here.
+    pub(super) fn remove_from_focus(&self, id: &str) {
+        if self.focus.borrow_mut().remove(id) {
+            self.save_focus_mode();
+            self.refresh_focus_everywhere();
+        }
+    }
+
     /// A session that starts while focus mode is on shows in the list.
     pub(super) fn focus_join(&self, id: &str) {
         if self.focus.borrow_mut().join(id) {
@@ -299,12 +319,14 @@ impl Workspace {
 
     fn refresh_focus_controls(&self) {
         let active = self.focus_is_active();
-        if let Some(action) = self
-            .window
-            .lookup_action("focus-exit")
-            .and_downcast::<gio::SimpleAction>()
-        {
-            action.set_enabled(active);
+        for name in ["focus-exit", "session-unfocus"] {
+            if let Some(action) = self
+                .window
+                .lookup_action(name)
+                .and_downcast::<gio::SimpleAction>()
+            {
+                action.set_enabled(active);
+            }
         }
         self.refresh_focus_banner();
     }

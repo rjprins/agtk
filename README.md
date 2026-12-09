@@ -141,7 +141,7 @@ Focus mode shows only the sessions you choose in the session list. The other ses
 - A bar over the session list says that focus mode is on and how many sessions it hides. Click Exit in the bar, or choose Exit Focus Mode in the main menu, to see every session again.
 - Only an exit brings the hidden sessions back. Next and previous session, Next ready session and Last session skip them. The main area's tabs leave them out, and so do projects that have no session in focus.
 - Turn on New Window in the dialog to start the focus block in a new agtk window instead. The new window takes the name in the dialog and opens the first checked session; the sessions leave any focus set they were in.
-- To change the set while focus mode is on, open Focus Mode in the main menu again and click Update Focus.
+- To change the set while focus mode is on, open Focus Mode in the main menu again and click Update Focus. To take one session out, choose Remove from Focus in its row menu. When you remove the last session, focus mode turns off.
 - A session that starts while focus mode is on joins the set and shows. This is also true for sessions an agent or script starts.
 - A closed session leaves the set. Restart Agent and a resume after a reboot keep the new session on the same side: in focus or hidden.
 - The [pinned session](#pinned-session) always shows, also when it is not in the set.
