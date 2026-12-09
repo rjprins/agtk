@@ -19,10 +19,11 @@ pub enum ShortcutAction {
     ClaudeModelPreset,
     IncreaseFontSize,
     DecreaseFontSize,
+    ShareClipboard,
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::LaunchInProject,
         Self::CloseSession,
         Self::ToggleSidebar,
@@ -35,6 +36,7 @@ impl ShortcutAction {
         Self::ClaudeModelPreset,
         Self::IncreaseFontSize,
         Self::DecreaseFontSize,
+        Self::ShareClipboard,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -51,6 +53,7 @@ impl ShortcutAction {
             Self::ClaudeModelPreset => "claude-model-preset",
             Self::IncreaseFontSize => "increase-font-size",
             Self::DecreaseFontSize => "decrease-font-size",
+            Self::ShareClipboard => "share-clipboard",
         }
     }
 
@@ -68,6 +71,7 @@ impl ShortcutAction {
             Self::ClaudeModelPreset => "Switch Claude model",
             Self::IncreaseFontSize => "Increase UI and terminal font size",
             Self::DecreaseFontSize => "Decrease UI and terminal font size",
+            Self::ShareClipboard => "Share the clipboard with the session as a file",
         }
     }
 
@@ -85,6 +89,7 @@ impl ShortcutAction {
             Self::ClaudeModelPreset => "<Control><Shift>m",
             Self::IncreaseFontSize => "<Control>plus",
             Self::DecreaseFontSize => "<Control>minus",
+            Self::ShareClipboard => "<Control><Shift><Alt>v",
         }
     }
 
@@ -103,6 +108,7 @@ impl ShortcutAction {
                 | Self::ClaudeModelPreset
                 | Self::IncreaseFontSize
                 | Self::DecreaseFontSize
+                | Self::ShareClipboard
         )
     }
 }

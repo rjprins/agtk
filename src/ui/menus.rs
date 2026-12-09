@@ -211,6 +211,11 @@ impl Workspace {
             workspace.restart_agent(id, None)
         });
         self.add_target_action("session-close", |workspace, id| workspace.close_session(id));
+        self.add_target_action("session-share-clipboard", |workspace, id| {
+            if workspace.show_session(id) {
+                workspace.share_clipboard(id);
+            }
+        });
         self.add_target_action("session-open-pr", |workspace, id| {
             workspace.open_session_pr(id)
         });

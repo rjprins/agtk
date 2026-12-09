@@ -1,6 +1,10 @@
 //! A comment box under text selected with the mouse in an agent's terminal. It
 //! sends the selection with the comment to that same session. Copying the
 //! selection stays as it is.
+//!
+//! The same box shares the clipboard with the session: on send, agtk writes the
+//! clipboard to a file in the project's `rut-notes` folder and gives the
+//! session its path with the comment.
 
 use super::*;
 
@@ -11,18 +15,36 @@ const MAX_FIELD_HEIGHT: i32 = 160;
 /// Longer selections are cut, so a stray select-all stays a sensible message.
 const MAX_QUOTE_BYTES: usize = 30 * 1024;
 const HINT: &str = "Enter sends, Shift+Enter adds a line, Esc closes";
+/// The folder, in the project's main checkout, that shared clipboards go to.
+const NOTES_DIR: &str = "rut-notes";
 /// How long after the mouse lets go an agent may still copy its own selection.
 const AGENT_COPY_WAIT: Duration = Duration::from_millis(1500);
 
+/// What the clipboard held when the box opened to share it.
+enum Clip {
+    Text(String),
+    Png(glib::Bytes),
+}
+
+/// A clipboard waiting to be written to `path` when the comment is sent.
+struct Paste {
+    clip: Clip,
+    path: PathBuf,
+}
+
 /// The box over one terminal.
 #[derive(Clone)]
-struct TerminalComment {
+pub(super) struct TerminalComment {
     root: gtk::Box,
+    /// Says where a shared clipboard goes; hidden for a selection.
+    title: gtk::Label,
     view: gtk::TextView,
     status: gtk::Label,
     send: gtk::Button,
     /// The selection the comment is about, taken when the mouse let go.
     selection: Rc<RefCell<String>>,
+    /// Set while the box shares the clipboard instead of a selection.
+    paste: Rc<RefCell<Option<Paste>>>,
     /// The text selected since the mouse went down. VTE drops its own selection
     /// once the copy below takes the primary selection, before the mouse lets go.
     picked: Rc<RefCell<Option<String>>>,
@@ -65,8 +87,14 @@ impl TerminalComment {
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer.append(&status);
         footer.append(&send);
+        let title = gtk::Label::new(None);
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        title.set_visible(false);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.add_css_class("terminal-comment");
+        root.append(&title);
         root.append(&field);
         root.append(&footer);
         root.set_visible(false);
@@ -74,10 +102,12 @@ impl TerminalComment {
         view.buffer().connect_changed(move |_| hint.set_text(HINT));
         Self {
             root,
+            title,
             view,
             status,
             send,
             selection: Rc::default(),
+            paste: Rc::default(),
             picked: Rc::default(),
             anchor: Rc::default(),
             copy_watch: Rc::default(),
@@ -95,6 +125,30 @@ impl TerminalComment {
     /// Shows the box for `selection`, under where the mouse let go.
     fn open(&self, selection: String, position: (f64, f64)) {
         *self.selection.borrow_mut() = selection;
+        self.paste.replace(None);
+        self.title.set_visible(false);
+        self.send
+            .set_tooltip_text(Some("Send the selection with the comment to this session"));
+        self.show_at(position);
+    }
+
+    /// Shows the box near the bottom of the terminal, to share `paste`.
+    fn open_paste(&self, paste: Paste) {
+        self.title.set_text(&paste_title(&paste));
+        self.title.set_visible(true);
+        self.send.set_tooltip_text(Some(
+            "Save the clipboard to this file and send its path with the comment",
+        ));
+        self.selection.borrow_mut().clear();
+        self.paste.replace(Some(paste));
+        let (width, height) = self
+            .root
+            .parent()
+            .map_or((0, 0), |overlay| (overlay.width(), overlay.height()));
+        self.show_at((f64::from(width) / 2.0, f64::from(height)));
+    }
+
+    fn show_at(&self, position: (f64, f64)) {
         self.anchor.set(position);
         self.status.set_text(HINT);
         self.root.set_visible(true);
@@ -112,6 +166,7 @@ impl TerminalComment {
     /// Drops the comment and hides the box.
     fn close(&self) {
         self.view.buffer().set_text("");
+        self.paste.replace(None);
         self.root.set_visible(false);
     }
 
@@ -137,15 +192,16 @@ impl TerminalComment {
 
 impl Workspace {
     /// The terminal's page, with a comment box that opens on text selected in an
-    /// agent session.
+    /// agent session, and the box itself.
     pub(super) fn terminal_page_with_comments(
         &self,
         terminal: &vte::Terminal,
         id: &str,
-    ) -> gtk::Widget {
+    ) -> (gtk::Widget, TerminalComment) {
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&sessions::terminal_page(terminal)));
         let comment = TerminalComment::new();
+        let page_comment = comment.clone();
         overlay.add_overlay(&comment.root);
         let placed = comment.clone();
         let line = terminal.clone();
@@ -242,7 +298,62 @@ impl Workspace {
             glib::Propagation::Proceed
         });
         terminal.add_controller(events);
-        overlay.upcast()
+        (overlay.upcast(), page_comment)
+    }
+
+    /// Opens the box over an agent session's terminal to share what the
+    /// clipboard holds with it, as a file in the project's `rut-notes` folder.
+    pub(super) fn share_clipboard(&self, id: &str) {
+        let target = self.sessions.borrow().get(id).and_then(|session| {
+            let shareable = status_ui::is_agent(session.record.kind)
+                && session.record.state != SessionState::Exited;
+            shareable.then(|| (session.comment_box.clone(), notes_dir(&session.record)))
+        });
+        let Some((comment, folder)) = target else {
+            self.show_error("Only a running agent session can get the clipboard");
+            return;
+        };
+        let Some(folder) = folder else {
+            self.show_error("This session has no project folder for the clipboard");
+            return;
+        };
+        let clipboard = self.window.clipboard();
+        let has_image = clipboard
+            .formats()
+            .mime_types()
+            .iter()
+            .any(|mime_type| mime_type.starts_with("image/"));
+        let workspace = self.clone();
+        if has_image {
+            clipboard.read_texture_async(None::<&gio::Cancellable>, move |texture| {
+                match texture.ok().flatten() {
+                    Some(texture) => {
+                        let clip = Clip::Png(texture.save_to_png_bytes());
+                        workspace.open_paste(&comment, &folder, clip);
+                    }
+                    None => workspace.show_error("The clipboard image could not be read"),
+                }
+            });
+        } else {
+            clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
+                match text.ok().flatten().filter(|text| !text.trim().is_empty()) {
+                    Some(text) => workspace.open_paste(&comment, &folder, Clip::Text(text.into())),
+                    None => workspace.show_error("The clipboard holds no text or image"),
+                }
+            });
+        }
+    }
+
+    fn open_paste(&self, comment: &TerminalComment, folder: &Path, clip: Clip) {
+        let extension = match &clip {
+            Clip::Text(text) => text_extension(text),
+            Clip::Png(_) => "png",
+        };
+        let stamp = glib::DateTime::now_local()
+            .and_then(|now| now.format("%Y-%m-%d-%H%M%S"))
+            .map_or_else(|_| "now".to_owned(), String::from);
+        let path = free_path(folder, &format!("paste-{stamp}"), extension);
+        comment.open_paste(Paste { clip, path });
     }
 
     /// Opens the box under text just selected in a running agent session.
@@ -294,17 +405,107 @@ impl Workspace {
 
     fn send_terminal_comment(&self, id: &str, comment: &TerminalComment, terminal: &vte::Terminal) {
         let text = comment.comment();
-        if text.trim().is_empty() {
-            return;
-        }
-        let message =
-            code_comments_ui::terminal_comment_message(&quoted(&comment.selection.borrow()), &text);
+        let message = if let Some(paste) = comment.paste.borrow().as_ref() {
+            if let Err(error) = write_paste(paste) {
+                comment
+                    .status
+                    .set_text(&format!("Could not save the clipboard: {error}"));
+                return;
+            }
+            paste_message(&paste.path, &text)
+        } else {
+            if text.trim().is_empty() {
+                return;
+            }
+            code_comments_ui::terminal_comment_message(&quoted(&comment.selection.borrow()), &text)
+        };
         if self.send_session_input(id, &message, true).is_none() {
             comment.status.set_text("This session no longer runs");
             return;
         }
         comment.close();
         terminal.grab_focus();
+    }
+}
+
+/// The `rut-notes` folder in the main checkout of the session's project.
+fn notes_dir(record: &SessionRecord) -> Option<PathBuf> {
+    let checkout = record
+        .worktree_path
+        .as_ref()
+        .or(record.cwd.as_ref())
+        .or(record.project_root.as_ref())?;
+    let main = crate::git::primary_worktree(checkout)
+        .or_else(|| record.project_root.clone())
+        .unwrap_or_else(|| checkout.clone());
+    Some(main.join(NOTES_DIR))
+}
+
+/// `folder/stem.extension`, or with a number added when that file exists.
+fn free_path(folder: &Path, stem: &str, extension: &str) -> PathBuf {
+    (1..)
+        .map(|number| {
+            let name = if number == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{number}.{extension}")
+            };
+            folder.join(name)
+        })
+        .find(|path| !path.exists())
+        .expect("some numbered name is free")
+}
+
+/// An extension that tells the agent, and editors, what the text is.
+fn text_extension(text: &str) -> &'static str {
+    let start = text.trim_start();
+    if (start.starts_with('{') || start.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok()
+    {
+        "json"
+    } else if start.starts_with("diff --git ")
+        || (start.starts_with("--- ") && text.contains("\n+++ "))
+    {
+        "diff"
+    } else {
+        "txt"
+    }
+}
+
+fn write_paste(paste: &Paste) -> std::io::Result<()> {
+    if let Some(folder) = paste.path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    match &paste.clip {
+        Clip::Text(text) => std::fs::write(&paste.path, text),
+        Clip::Png(bytes) => std::fs::write(&paste.path, bytes),
+    }
+}
+
+/// The box's line about a clipboard: how much it holds and where it goes.
+fn paste_title(paste: &Paste) -> String {
+    let size = match &paste.clip {
+        Clip::Text(text) => match text.lines().count() {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        },
+        Clip::Png(_) => "An image".to_owned(),
+    };
+    let name = paste
+        .path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    format!("Clipboard: {size} → {NOTES_DIR}/{name}")
+}
+
+/// What the agent gets: the comment, then where the clipboard is.
+fn paste_message(path: &Path, comment: &str) -> String {
+    let comment = comment.trim();
+    let line = format!("Clipboard contents: {}", path.display());
+    if comment.is_empty() {
+        line
+    } else {
+        format!("{comment}\n\n{line}")
     }
 }
 
@@ -334,5 +535,39 @@ mod tests {
         assert!(quote.ends_with("\n[…]"));
         assert!(quote.len() <= MAX_QUOTE_BYTES + "\n[…]".len());
         assert_eq!(quoted("short"), "short");
+    }
+
+    #[test]
+    fn names_text_by_what_it_holds() {
+        assert_eq!(text_extension("  {\"a\": [1, 2]}\n"), "json");
+        assert_eq!(text_extension("[1, 2"), "txt");
+        assert_eq!(text_extension("diff --git a/x b/x\n"), "diff");
+        assert_eq!(text_extension("--- a/x\n+++ b/x\n@@ -1 +1 @@\n"), "diff");
+        assert_eq!(text_extension("--- just a rule"), "txt");
+        assert_eq!(text_extension("plain words"), "txt");
+    }
+
+    #[test]
+    fn numbers_a_name_already_taken() {
+        let folder = std::env::temp_dir().join(format!("agtk-paste-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let first = free_path(&folder, "paste-x", "txt");
+        assert_eq!(first, folder.join("paste-x.txt"));
+        std::fs::write(&first, "taken").unwrap();
+        assert_eq!(free_path(&folder, "paste-x", "txt"), folder.join("paste-x-2.txt"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn puts_the_comment_before_the_path() {
+        let path = Path::new("/p/rut-notes/paste-x.txt");
+        assert_eq!(
+            paste_message(path, "  "),
+            "Clipboard contents: /p/rut-notes/paste-x.txt"
+        );
+        assert_eq!(
+            paste_message(path, "Why does this fail?\n"),
+            "Why does this fail?\n\nClipboard contents: /p/rut-notes/paste-x.txt"
+        );
     }
 }
