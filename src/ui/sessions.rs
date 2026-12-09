@@ -1144,9 +1144,12 @@ impl Workspace {
             }
         });
         row.add_controller(repeat_click);
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        // Tight spacing, so the trailing PR button, state dot and menu leave the title room.
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        content.add_css_class("session-row");
         let kind = provider_icons::session_icon(record.kind, &record.program);
         kind.set_valign(gtk::Align::Center);
+        kind.set_margin_end(8);
         content.append(&kind);
         let mainline = gtk::Box::new(gtk::Orientation::Vertical, 2);
         mainline.set_hexpand(true);
@@ -1194,21 +1197,13 @@ impl Workspace {
         pr_button.add_css_class("flat");
         pr_button.add_css_class("accent");
         pr_button.add_css_class("caption");
+        pr_button.add_css_class("session-pr");
         pr_button.set_valign(gtk::Align::Center);
         pr_button.set_visible(false);
         let pr_workspace = self.clone();
         let pr_id = id.clone();
         pr_button.connect_clicked(move |_| pr_workspace.open_session_pr(&pr_id));
         content.append(&pr_button);
-        let elapsed_label = gtk::Label::new(None);
-        elapsed_label.add_css_class("caption");
-        elapsed_label.add_css_class("dim-label");
-        elapsed_label.add_css_class("numeric");
-        // A fixed width, so the PR button stays put and lines up across rows.
-        elapsed_label.set_width_chars(3);
-        elapsed_label.set_xalign(1.0);
-        elapsed_label.set_valign(gtk::Align::Center);
-        content.append(&elapsed_label);
         let state_label = gtk::Label::new(None);
         state_label.add_css_class("session-state");
         state_label.set_valign(gtk::Align::Center);
@@ -1282,6 +1277,7 @@ impl Workspace {
             .tooltip_text("Session actions")
             .build();
         actions.add_css_class("flat");
+        actions.add_css_class("session-actions");
         content.append(&actions);
         row.set_child(Some(&content));
         menus::open_menu_on_right_click(&row, &actions);
@@ -1293,7 +1289,6 @@ impl Workspace {
             pin_menu,
             worktree_label,
             state_label,
-            elapsed_label,
             pr_button,
             pr_attention_dot,
             pr_approved_mark,

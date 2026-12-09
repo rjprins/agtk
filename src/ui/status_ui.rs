@@ -321,20 +321,17 @@ impl Workspace {
     }
 }
 
+/// How long the session has been in its state shows on hovering its row.
 fn refresh_state_label(session: &SessionView) {
     let since = state_since(&session.record);
-    let elapsed = elapsed_since(since);
     let tooltip = match session.record.state {
-        SessionState::Running | SessionState::Exited | SessionState::Reconnecting => {
-            session_state_name(session.record.state).to_owned()
-        }
+        SessionState::Reconnecting => session_state_name(session.record.state).to_owned(),
         state => format!("{} for {}", session_state_name(state), elapsed_long(since)),
     };
     for row in session.all_rows() {
-        if row.elapsed_label.text() != elapsed {
-            row.elapsed_label.set_text(&elapsed);
+        if row.row.tooltip_text().as_deref() != Some(tooltip.as_str()) {
+            row.row.set_tooltip_text(Some(&tooltip));
         }
-        row.state_label.set_tooltip_text(Some(&tooltip));
     }
 }
 
