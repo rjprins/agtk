@@ -191,6 +191,9 @@ impl Workspace {
                         serde_json::from_value::<HashMap<String, crate::azure::AzurePr>>(value).ok()
                     })
                     .unwrap_or_default();
+                let sent_pr_comments = store.preference_or_default::<BTreeSet<(u64, u64, u64)>>(
+                    azure_ui::SENT_PR_COMMENTS_PREFERENCE,
+                )?;
                 let claude_presets = store
                     .preference("claudeModelPresets")?
                     .map(crate::claude_presets::ClaudePresetPreferences::from_value_lossy)
@@ -318,6 +321,7 @@ impl Workspace {
                     quick_launch,
                     pr_preferences,
                     session_pr_cache,
+                    sent_pr_comments,
                     claude_presets,
                     brief,
                     brief_hidden_expanded,
@@ -352,6 +356,7 @@ impl Workspace {
                     quick_launch,
                     pr_preferences,
                     session_pr_cache,
+                    sent_pr_comments,
                     claude_presets,
                     brief,
                     brief_hidden_expanded,
@@ -388,6 +393,7 @@ impl Workspace {
                     workspace.load_quick_launch(quick_launch);
                     *workspace.pr_preferences.borrow_mut() = pr_preferences;
                     *workspace.session_pr_cache.borrow_mut() = session_pr_cache;
+                    *workspace.sent_pr_comments.borrow_mut() = sent_pr_comments;
                     workspace.update_pr_indicator();
                     workspace.load_claude_presets(claude_presets);
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
