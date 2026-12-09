@@ -51,7 +51,9 @@ struct WindowSnapshot {
 
 impl Workspace {
     pub(super) fn install_window_actions(&self) {
-        self.add_action("new-window", true, |workspace| workspace.open_new_window());
+        self.add_action("new-window", true, |workspace| {
+            workspace.open_new_window();
+        });
         self.application
             .set_accels_for_action("win.new-window", &["<Control><Shift>n"]);
         self.add_action("rename-window", true, |workspace| {
@@ -134,8 +136,8 @@ impl Workspace {
     }
 
     /// Opens another window over the same sessions, with nothing selected yet.
-    pub(super) fn open_new_window(&self) {
-        self.open_window(None);
+    pub(super) fn open_new_window(&self) -> Workspace {
+        self.open_window(None)
     }
 
     /// Opens another window, as `snapshot` describes or else like this one.
