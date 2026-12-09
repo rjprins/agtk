@@ -1252,6 +1252,13 @@ impl Workspace {
                 &id,
             ));
         }
+        if status_ui::is_agent(record.kind) {
+            edit_section.append_item(&menus::targeted_item(
+                "Share Clipboard as File…",
+                "win.session-share-clipboard",
+                &id,
+            ));
+        }
         menu.append_section(None, &edit_section);
         let pin_menu = gio::Menu::new();
         pin_menu.append_item(&pinned_ui::pin_menu_item(&id, false));
@@ -1442,7 +1449,7 @@ impl Workspace {
             }
         });
 
-        let page = self.terminal_page_with_comments(&terminal, &id);
+        let (page, comment_box) = self.terminal_page_with_comments(&terminal, &id);
         self.stack.add_named(&page, Some(&id));
 
         let rows = self
@@ -1463,6 +1470,7 @@ impl Workspace {
                 record,
                 terminal,
                 page,
+                comment_box,
                 rows,
                 history: Vec::new(),
                 typed_history_pending: 0,

@@ -440,6 +440,8 @@ struct SessionView {
     record: SessionRecord,
     terminal: vte::Terminal,
     page: gtk::Widget,
+    /// The box over the terminal for comments and a shared clipboard.
+    comment_box: terminal_comments_ui::TerminalComment,
     /// The session's row in each window, by window id.
     rows: HashMap<u64, SessionRow>,
     history: Vec<String>,

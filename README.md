@@ -165,6 +165,7 @@ A second window shows the same sessions, for example on another monitor.
 
 - True color, search, copy and paste, and prompt history.
 - Selected text is copied to the clipboard.
+- Share the clipboard with an agent as a file: press `Ctrl+Shift+Alt+V`, or choose Share Clipboard as File in the session's menu. A box opens at the bottom of the terminal that names the file. Type a comment if you like and press `Enter`: agtk saves the clipboard to the `rut-notes` folder in the project's main checkout and sends the file's path with your comment to the session. Text is saved as `.json`, `.diff` or `.txt`, images as `.png`. `Escape` closes the box without saving.
 - Click a file path such as `src/main.rs:42:7` to open it in the file viewer at that line, or `Ctrl+click` it to open it in Emacs. Click a URL to open it in the browser.
 - `Ctrl++` and `Ctrl+-` scale the font of the whole window.
 - `Ctrl+Scroll` up or down increases or decreases text size under the pointer: the UI, terminals, the [pinned session](#pinned-session)'s panel, or file/diff viewer. Each surface has its own saved size; terminal size applies to all sessions in the main area, and viewer size applies to all file and diff tabs.
@@ -217,6 +218,7 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 | Switch Claude model preset | `Ctrl+Shift+M` |
 | Copy or paste | `Ctrl+Shift+C` or `Ctrl+Shift+V` |
 | Search terminal | `Ctrl+Shift+F` |
+| Share the clipboard with the session as a file | `Ctrl+Shift+Alt+V` |
 | Search open file or diff | `Ctrl+F` |
 | Increase or decrease font size | `Ctrl++` or `Ctrl+-` |
 

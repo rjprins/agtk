@@ -79,6 +79,12 @@ impl Workspace {
         self.add_action("decrease-font-size", true, |workspace| {
             workspace.adjust_font_size(-1);
         });
+        self.add_action("share-clipboard", true, |workspace| {
+            match workspace.focused_session_id() {
+                Some(id) => workspace.share_clipboard(&id),
+                None => workspace.show_error("Select an agent session to share the clipboard with"),
+            }
+        });
 
         self.add_action("copy", true, |workspace| {
             if let Some(terminal) = workspace.pinned_terminal_in_focus() {
