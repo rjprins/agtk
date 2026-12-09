@@ -449,6 +449,19 @@ impl Workspace {
             .unwrap_or_else(|| self.clone())
     }
 
+    /// The window a request from this session acts on: the one whose focus
+    /// holds it, so what an agent starts joins its focus and shows next to
+    /// it. Otherwise the one used last.
+    pub(super) fn control_window_for(&self, origin_session_id: Option<&str>) -> Workspace {
+        origin_session_id
+            .and_then(|id| {
+                self.all_windows()
+                    .into_iter()
+                    .find(|window| window.focus.borrow().holds(id))
+            })
+            .unwrap_or_else(|| self.control_window())
+    }
+
     /// Saves a preference that only the main window's layout restores.
     pub(super) fn save_window_preference(&self, key: &'static str, value: serde_json::Value) {
         if self.is_main_window() {

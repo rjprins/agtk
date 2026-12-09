@@ -36,6 +36,20 @@ fn request_round_trips_with_the_documented_envelope() {
 }
 
 #[test]
+fn a_request_names_the_session_it_comes_from() {
+    let wire = r#"{"version":1,"id":"req-7","method":"app.get_state","params":{},"originSessionId":"claude-3"}
+"#;
+    let request = decode_request(wire.trim_end().as_bytes()).expect("decode request");
+    assert_eq!(request.origin_session_id.as_deref(), Some("claude-3"));
+    assert_eq!(encode_request(&request).expect("encode request"), wire);
+    let error = decode_request(
+        br#"{"version":1,"id":"req-7","method":"app.get_state","params":{},"originSessionId":""}"#,
+    )
+    .expect_err("an empty origin is invalid");
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+}
+
+#[test]
 fn request_defaults_are_applied_at_the_protocol_boundary() {
     let request = decode_request(
         br#"{"version":1,"id":"input-1","method":"session.send_input","params":{"sessionId":"shell-1","text":"status"}}"#,
@@ -685,6 +699,7 @@ fn provider_session_ids_cannot_pass_as_agent_flags() {
 fn brief_posts_are_validated_and_round_trip() {
     let request = encode_request(&agtk::control::ControlRequest {
         version: PROTOCOL_VERSION,
+        origin_session_id: None,
         id: "req".to_owned(),
         command: ControlCommand::BriefPost(agtk::brief::BriefPostParams {
             items: vec![agtk::brief::BriefItemInput {
