@@ -27,6 +27,7 @@ fn client_exchanges_a_typed_request_with_the_control_server() {
     let response = client
         .send(&ControlRequest {
             version: PROTOCOL_VERSION,
+            origin_session_id: None,
             id: "client-1".to_owned(),
             command: ControlCommand::AppGetState,
         })
@@ -56,6 +57,7 @@ fn client_timeout_bounds_a_slow_response() {
         .send_with_timeout(
             &ControlRequest {
                 version: PROTOCOL_VERSION,
+                origin_session_id: None,
                 id: "deadline".to_owned(),
                 command: ControlCommand::AppGetState,
             },
@@ -83,6 +85,7 @@ fn client_rejects_a_response_for_another_request() {
     let error = client
         .send(&ControlRequest {
             version: PROTOCOL_VERSION,
+            origin_session_id: None,
             id: "expected-id".to_owned(),
             command: ControlCommand::AppGetState,
         })

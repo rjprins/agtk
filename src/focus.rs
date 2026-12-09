@@ -168,7 +168,10 @@ mod tests {
         assert!(!mode.active);
         let mut kept = focus(&["a"]);
         kept.exit();
-        assert!(!kept.remove("a"), "out of focus mode there is nothing to remove");
+        assert!(
+            !kept.remove("a"),
+            "out of focus mode there is nothing to remove"
+        );
         assert!(kept.session_ids.contains("a"));
     }
 

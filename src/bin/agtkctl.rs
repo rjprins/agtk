@@ -10,13 +10,13 @@ use agtk::control::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ClaudePresetApplyParams, ClaudePresetsSetParams, ClientError, CloseSessionParams,
     ControlClient, ControlCommand, ControlRequest, CreateSessionParams, ErrorCode,
-    FocusEnterParams, GetTextParams, NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams,
-    PrLaunchReviewParams, PrListParams, PrSetAutoReviewParams, ProjectRemoveParams,
-    ProjectSetParams, RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams,
-    SessionKind, SessionSetStateParams, SessionState, SessionVisitsParams,
-    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, UiDiffScope, UiOpenDiffParams,
-    UiOpenFileParams, UiShowParams, UiSurface, WaitCondition, WorktreeCreateParams,
-    WorktreeListParams, WorktreeReapParams,
+    FocusEnterParams, GetTextParams, NudgePostParams, PrAcknowledgeParams, PrLaunchReviewParams,
+    PrListParams, PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams,
+    RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams, SessionKind,
+    SessionSetStateParams, SessionState, SessionVisitsParams, SetSessionWorktreeParams,
+    ShortcutSetParams, StateHookSetParams, UiDiffScope, UiOpenDiffParams, UiOpenFileParams,
+    UiShowParams, UiSurface, WaitCondition, WorktreeCreateParams, WorktreeListParams,
+    WorktreeReapParams,
 };
 use agtk::history::submitted_prompt;
 use agtk::instance::{InstanceName, InstancePaths};
@@ -141,11 +141,10 @@ fn run() -> Result<(), Failure> {
         }
     };
     let response = client
-        .send(&ControlRequest {
-            version: PROTOCOL_VERSION,
-            id: format!("ctl-{}", std::process::id()),
+        .send(&ControlRequest::new(
+            format!("ctl-{}", std::process::id()),
             command,
-        })
+        ))
         .map_err(Failure::Client)?;
 
     match response.body {
@@ -364,11 +363,10 @@ fn run_wait(client: &ControlClient, options: WaitOptions) -> Result<(), Failure>
         };
         let response = client
             .send_with_timeout(
-                &ControlRequest {
-                    version: PROTOCOL_VERSION,
-                    id: format!("ctl-{}-wait-{sequence}", std::process::id()),
-                    command: options.condition.observation(),
-                },
+                &ControlRequest::new(
+                    format!("ctl-{}-wait-{sequence}", std::process::id()),
+                    options.condition.observation(),
+                ),
                 remaining,
             )
             .map_err(|error| {

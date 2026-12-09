@@ -159,7 +159,7 @@ A second window shows the same sessions, for example on another monitor.
 - A terminal shows in one window at a time. Selecting a session that another window shows moves it to your window. The other window then says where it went, with a Show Here button to take it back.
 - Closing an extra window moves its terminals back to the main window. Closing the main window quits agtk.
 - agtk only remembers the main window's layout when it restarts: its size, selected session, pinned session and focus mode.
-- `agtkctl` commands and MCP tools act on the window you used last.
+- `agtkctl` commands and MCP tools act on the window you used last. When they run in an agtk session that a window's focus holds, they act on that window instead. So the sessions an agent starts join its focus.
 
 ### Terminal
 

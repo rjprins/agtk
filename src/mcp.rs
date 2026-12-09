@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 use crate::control::SessionKind;
 use crate::control::{
     CloseSessionParams, ControlClient, ControlCommand, ControlRequest, CreateSessionParams,
-    PROTOCOL_VERSION, ResponseBody, SessionIdParams, UiOpenDiffParams, UiOpenFileParams,
-    WorktreeCreateParams, WorktreeListParams,
+    ResponseBody, SessionIdParams, UiOpenDiffParams, UiOpenFileParams, WorktreeCreateParams,
+    WorktreeListParams,
 };
 use crate::providers::{AgentProvider, ProviderDiscovery};
 
@@ -54,11 +54,10 @@ impl ControlBackend for SocketControlBackend {
         let sequence = self.sequence.fetch_add(1, Ordering::Relaxed);
         let response = self
             .client
-            .send(&ControlRequest {
-                version: PROTOCOL_VERSION,
-                id: format!("mcp-{}-{sequence}", std::process::id()),
+            .send(&ControlRequest::new(
+                format!("mcp-{}-{sequence}", std::process::id()),
                 command,
-            })
+            ))
             .map_err(|error| error.to_string())?;
         match response.body {
             ResponseBody::Success(value) => Ok(value),
@@ -781,7 +780,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "enter_focus_mode",
             "Enter focus mode",
-            "Show only these sessions in agtk's session list, for a focus block. Every other session keeps running but is hidden: it leaves the list, the main area's tabs and session navigation, and select_session, open_diff and open_file refuse it. The pinned session always shows. Sessions started while focus mode is on, by the user or over MCP, join the set; a closed session leaves it. Calling this again replaces the set. It acts on the agtk window used last: a session is in at most one window's focus set, so these sessions leave any other window's set (a window whose set empties exits focus mode), and windows out of focus mode hide them while this focus is on. Focus mode stays on, also across a restart of agtk, until exit_focus_mode or the user exits it. Every ID must be a live session from list_sessions. windowName names that window too, as the user can in the Focus Mode dialog: the name shows in its title and sidebar header and lasts beyond focus mode; an empty string clears it, and leaving it out keeps the current name. Returns focusMode, with the window's name as windowName.",
+            "Show only these sessions in agtk's session list, for a focus block. Every other session keeps running but is hidden: it leaves the list, the main area's tabs and session navigation, and select_session, open_diff and open_file refuse it. The pinned session always shows. Sessions started while focus mode is on, by the user or over MCP, join the set; a closed session leaves it. Calling this again replaces the set. It acts on the agtk window whose focus holds the session this MCP server runs in, or else the window used last: a session is in at most one window's focus set, so these sessions leave any other window's set (a window whose set empties exits focus mode), and windows out of focus mode hide them while this focus is on. Focus mode stays on, also across a restart of agtk, until exit_focus_mode or the user exits it. Every ID must be a live session from list_sessions. windowName names that window too, as the user can in the Focus Mode dialog: the name shows in its title and sidebar header and lasts beyond focus mode; an empty string clears it, and leaving it out keeps the current name. Returns focusMode, with the window's name as windowName.",
             schema(
                 &[
                     (

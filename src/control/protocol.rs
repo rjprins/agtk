@@ -35,6 +35,24 @@ pub struct ControlRequest {
     pub version: u16,
     pub id: String,
     pub command: ControlCommand,
+    /// The agtk session the caller runs in, if any. agtk acts in the window
+    /// whose focus holds it, so what an agent starts shows next to it.
+    pub origin_session_id: Option<String>,
+}
+
+impl ControlRequest {
+    /// A request from this process, which names its agtk session when it
+    /// runs in one.
+    pub fn new(id: String, command: ControlCommand) -> Self {
+        Self {
+            version: PROTOCOL_VERSION,
+            id,
+            command,
+            origin_session_id: std::env::var("AGTK_SESSION_ID")
+                .ok()
+                .filter(|id| !id.is_empty()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -464,14 +482,19 @@ struct WireRequest {
     method: String,
     #[serde(default = "empty_params")]
     params: Value,
+    #[serde(default)]
+    origin_session_id: Option<String>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct EncodedRequest<'a> {
     version: u16,
     id: &'a str,
     method: &'a str,
     params: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin_session_id: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -526,6 +549,9 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
         ));
     }
     validate_id("requestId", &wire.id, MAX_REQUEST_ID_CHARS)?;
+    if let Some(origin) = &wire.origin_session_id {
+        validate_id("originSessionId", origin, MAX_SESSION_ID_CHARS)?;
+    }
 
     let command = match wire.method.as_str() {
         "app.get_state" => {
@@ -772,6 +798,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
         version: wire.version,
         id: wire.id,
         command,
+        origin_session_id: wire.origin_session_id,
     })
 }
 
@@ -782,6 +809,7 @@ pub fn encode_request(request: &ControlRequest) -> serde_json::Result<String> {
         id: &request.id,
         method,
         params,
+        origin_session_id: request.origin_session_id.as_deref(),
     })?;
     encoded.push('\n');
     Ok(encoded)
