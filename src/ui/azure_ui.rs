@@ -27,6 +27,23 @@ struct PreloadedPrContext {
     context: PrContext,
 }
 
+/// The PR comments sent to an agent, so the comments list can tell them apart.
+pub(super) const SENT_PR_COMMENTS_PREFERENCE: &str = "sentPrComments";
+/// Enough sent comments for the open PRs; the oldest PRs' fall off first.
+const MAX_SENT_PR_COMMENTS: usize = 1000;
+
+/// The background a comment gets in the comments list: new, sent to the
+/// agent, or in a resolved thread.
+fn pr_comment_class(resolved: bool, sent: bool) -> &'static str {
+    if resolved {
+        "pr-comment-resolved"
+    } else if sent {
+        "pr-comment-sent"
+    } else {
+        "pr-comment-new"
+    }
+}
+
 /// How often PR attention and linked agents look for new activity.
 const PR_POLL_INTERVAL: Duration = Duration::from_secs(120);
 /// How far back the Updates page lists merged and abandoned PRs.
@@ -966,8 +983,13 @@ impl Workspace {
             header.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             header.set_tooltip_text(Some(&location));
             section.append(&header);
+            let resolved = thread.is_resolved();
             for comment in &thread.comments {
                 let item = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                let sent_key = (context.pull_request.id, thread.id, comment.id);
+                let sent = self.sent_pr_comments.borrow().contains(&sent_key);
+                item.add_css_class("pr-comment");
+                item.add_css_class(pr_comment_class(resolved, sent));
                 let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
                 let author = gtk::Label::new(Some(&comment.author));
                 author.add_css_class("heading");
@@ -997,12 +1019,22 @@ impl Workspace {
                     let prompt =
                         crate::azure::comment_prompt(&context.pull_request, &thread, comment);
                     let session_id = context.session_id.clone();
+                    if sent {
+                        send.set_icon_name("object-select-symbolic");
+                        send.set_tooltip_text(Some("Sent to the agent; click to send it again"));
+                    }
                     let workspace = self.clone();
+                    let sent_item = item.clone();
                     send.connect_clicked(move |button| {
                         let sent = workspace.send_agent_prompt(&session_id, &prompt);
                         let message = if sent {
                             button.set_icon_name("object-select-symbolic");
                             button.set_tooltip_text(Some("Sent the comment to the agent"));
+                            if !resolved {
+                                sent_item.remove_css_class("pr-comment-new");
+                                sent_item.add_css_class("pr-comment-sent");
+                            }
+                            workspace.remember_sent_pr_comment(sent_key);
                             "Sent the comment to the agent"
                         } else {
                             "The agent is not connected, so the comment was not sent"
@@ -1036,6 +1068,22 @@ impl Workspace {
                 section.append(&item);
             }
             self.context_pr_comments.append(&section);
+        }
+    }
+
+    fn remember_sent_pr_comment(&self, key: (u64, u64, u64)) {
+        let value = {
+            let mut sent = self.sent_pr_comments.borrow_mut();
+            if !sent.insert(key) {
+                return;
+            }
+            while sent.len() > MAX_SENT_PR_COMMENTS {
+                sent.pop_first();
+            }
+            serde_json::to_value(&*sent)
+        };
+        if let Ok(value) = value {
+            self.save_preference(SENT_PR_COMMENTS_PREFERENCE, value);
         }
     }
 

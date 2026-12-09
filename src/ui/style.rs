@@ -99,6 +99,14 @@ vte-terminal { padding: 6px 10px; }
 .session-state.state-waiting { color: var(--warning-color); }
 .session-state.state-exited { color: var(--error-color); }
 .session-state.state-running { color: var(--accent-color); }
+/* PR comments: new ones stand out, ones sent to the agent wait, resolved ones rest. */
+.pr-comment {
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+.pr-comment-new { background: color-mix(in srgb, var(--warning-color) 14%, transparent); }
+.pr-comment-sent { background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent); }
+.pr-comment-resolved { background: color-mix(in srgb, var(--success-color) 10%, transparent); }
 .brief-comment-dot {
   min-width: 8px;
   min-height: 8px;
