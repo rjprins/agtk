@@ -1,0 +1,1225 @@
+//! The reader view of a Claude session: its transcript as prose in the UI
+//! font, your prompts set apart, and tool work folded away. The Claude TUI
+//! keeps running underneath; the composer types into it.
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use adw::prelude::*;
+use gtk::pango;
+use serde_json::Value;
+use vte::prelude::*;
+
+use super::{SessionState, Workspace};
+use crate::providers::DiscoveryRoots;
+use crate::reader::find_claude_transcript;
+use crate::reader::markdown::{self, MdBlock};
+use crate::reader::transcript::{self, Block, Step, ToolCall, Transcript};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(400);
+/// How often to look for a transcript that does not exist yet.
+const LOOKUP_INTERVAL: Duration = Duration::from_secs(2);
+/// Blocks rendered when a conversation opens; older ones wait behind a button.
+const INITIAL_BLOCKS: usize = 120;
+const MAX_OUTPUT_LINES: usize = 120;
+const MAX_OUTPUT_CHARS: usize = 8_000;
+const READER_STACK_NAME: &str = "agtk-reader-stack";
+
+thread_local! {
+    /// Each reader's page stack with its composer, so code that focuses a
+    /// session's terminal can find the composer to focus instead.
+    static COMPOSERS: RefCell<Vec<(glib::WeakRef<gtk::Stack>, glib::WeakRef<gtk::TextView>)>> =
+        const { RefCell::new(Vec::new()) };
+    /// Whether tool activity is hidden entirely; shared by every reader.
+    static HIDE_ACTIVITY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Focuses where you type into a session: the reader's composer while the
+/// reader shows, else the terminal.
+pub(super) fn focus_session_input(terminal: &vte::Terminal) {
+    let composer = terminal
+        .ancestor(gtk::Stack::static_type())
+        .and_downcast::<gtk::Stack>()
+        .filter(|stack| {
+            stack.widget_name() == READER_STACK_NAME
+                && stack.visible_child_name().as_deref() == Some("reader")
+        })
+        .and_then(|stack| {
+            COMPOSERS.with_borrow_mut(|composers| {
+                composers.retain(|(stack, _)| stack.upgrade().is_some());
+                composers
+                    .iter()
+                    .find(|(candidate, _)| candidate.upgrade().as_ref() == Some(&stack))
+                    .and_then(|(_, composer)| composer.upgrade())
+            })
+        });
+    match composer {
+        Some(composer) => {
+            composer.grab_focus();
+        }
+        None => {
+            terminal.grab_focus();
+        }
+    }
+}
+
+type Callback = Box<dyn Fn()>;
+type SubmitCallback = Box<dyn Fn(&str)>;
+
+#[derive(Default)]
+struct Callbacks {
+    conversation: Option<Box<dyn Fn() -> Option<String>>>,
+    submit: Option<SubmitCallback>,
+    interrupt: Option<Callback>,
+    show_terminal: Option<Callback>,
+}
+
+#[derive(Default)]
+struct Follow {
+    conversation_id: Option<String>,
+    path: Option<PathBuf>,
+    looked_up_at: Option<Instant>,
+    offset: u64,
+    /// None while a read runs on a worker thread.
+    transcript: Option<Transcript>,
+    /// Bumped when the conversation changes, so a read for the old one is dropped.
+    generation: u64,
+}
+
+struct Rendered {
+    block: Block,
+    widget: gtk::Widget,
+    activity: Option<Activity>,
+}
+
+#[derive(Clone)]
+struct Activity {
+    expander: gtk::Expander,
+    summary: gtk::Label,
+    list: gtk::Box,
+    steps: Rc<RefCell<Vec<Step>>>,
+}
+
+struct Inner {
+    stack: gtk::Stack,
+    root: gtk::Box,
+    scrolled: gtk::ScrolledWindow,
+    column: gtk::Box,
+    earlier: gtk::Button,
+    empty: adw::StatusPage,
+    status: gtk::Box,
+    status_spinner: adw::Spinner,
+    status_label: gtk::Label,
+    status_terminal: gtk::Button,
+    composer: gtk::TextView,
+    hide_activity: gtk::ToggleButton,
+    base_dir: Option<PathBuf>,
+    claude_config_dir: PathBuf,
+    callbacks: RefCell<Callbacks>,
+    follow: RefCell<Follow>,
+    rendered: RefCell<Vec<Rendered>>,
+    /// Index of the first block shown; earlier ones are behind `earlier`.
+    first_shown: Cell<usize>,
+    stick_to_bottom: Cell<bool>,
+    scroll_queued: Cell<bool>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+/// A Claude session's page: its terminal and the reader, one showing at a time.
+#[derive(Clone)]
+pub(super) struct Reader(Rc<Inner>);
+
+impl Reader {
+    pub(super) fn new(terminal_page: &gtk::Widget, base_dir: Option<PathBuf>, show: bool) -> Self {
+        let stack = gtk::Stack::new();
+        stack.set_widget_name(READER_STACK_NAME);
+        stack.set_hexpand(true);
+        stack.set_vexpand(true);
+        stack.add_named(terminal_page, Some("terminal"));
+
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        column.add_css_class("reader-column");
+        let earlier = gtk::Button::with_label("Show earlier messages");
+        earlier.add_css_class("flat");
+        earlier.set_halign(gtk::Align::Center);
+        earlier.set_visible(false);
+        column.append(&earlier);
+        let clamp = adw::Clamp::builder()
+            .maximum_size(860)
+            .tightening_threshold(640)
+            .child(&column)
+            .build();
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&clamp)
+            .build();
+        scrolled.add_css_class("reader-scroll");
+
+        let empty = adw::StatusPage::builder()
+            .icon_name("view-paged-symbolic")
+            .title("No conversation yet")
+            .description("The transcript appears here once Claude starts the conversation. Anything Claude asks before that shows in the terminal.")
+            .vexpand(true)
+            .build();
+        let empty_terminal = gtk::Button::with_label("Show Terminal");
+        empty_terminal.add_css_class("pill");
+        empty_terminal.set_halign(gtk::Align::Center);
+        empty.set_child(Some(&empty_terminal));
+
+        let status = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        status.add_css_class("reader-status");
+        let status_spinner = adw::Spinner::new();
+        let status_label = gtk::Label::new(None);
+        status_label.set_xalign(0.0);
+        status_label.set_hexpand(true);
+        status_label.set_ellipsize(pango::EllipsizeMode::End);
+        let status_terminal = gtk::Button::with_label("Open Terminal");
+        status_terminal.add_css_class("suggested-action");
+        status_terminal.add_css_class("pill");
+        status.append(&status_spinner);
+        status.append(&status_label);
+        status.append(&status_terminal);
+        status.set_visible(false);
+
+        let composer = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .accepts_tab(false)
+            .top_margin(10)
+            .bottom_margin(10)
+            .left_margin(12)
+            .right_margin(12)
+            .build();
+        composer.add_css_class("reader-composer");
+        let placeholder = gtk::Label::new(Some(
+            "Message Claude: Enter sends, Shift+Enter adds a line, Esc interrupts",
+        ));
+        placeholder.add_css_class("dim-label");
+        placeholder.set_halign(gtk::Align::Start);
+        placeholder.set_valign(gtk::Align::Start);
+        placeholder.set_margin_start(14);
+        placeholder.set_margin_top(10);
+        placeholder.set_can_target(false);
+        let composer_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(220)
+            .child(&composer)
+            .build();
+        let composer_overlay = gtk::Overlay::new();
+        composer_overlay.set_child(Some(&composer_scroll));
+        composer_overlay.add_overlay(&placeholder);
+        composer_overlay.add_css_class("reader-composer-frame");
+        composer_overlay.set_hexpand(true);
+        let buffer = composer.buffer();
+        buffer.connect_changed(move |buffer| placeholder.set_visible(buffer.char_count() == 0));
+
+        let hide_activity = gtk::ToggleButton::builder()
+            .icon_name("view-conceal-symbolic")
+            .tooltip_text("Hide tool activity")
+            .valign(gtk::Align::End)
+            .active(HIDE_ACTIVITY.get())
+            .build();
+        hide_activity.add_css_class("flat");
+        let terminal_button = gtk::Button::builder()
+            .icon_name("utilities-terminal-symbolic")
+            .tooltip_text("Show the terminal")
+            .valign(gtk::Align::End)
+            .build();
+        terminal_button.add_css_class("flat");
+        let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        input_row.add_css_class("reader-input-row");
+        input_row.append(&composer_overlay);
+        input_row.append(&hide_activity);
+        input_row.append(&terminal_button);
+        let input_clamp = adw::Clamp::builder()
+            .maximum_size(860)
+            .tightening_threshold(640)
+            .child(&input_row)
+            .build();
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("reader");
+        root.append(&scrolled);
+        root.append(&empty);
+        root.append(&status);
+        root.append(&input_clamp);
+        scrolled.set_visible(false);
+        stack.add_named(&root, Some("reader"));
+        stack.set_visible_child_name(if show { "reader" } else { "terminal" });
+
+        let reader = Self(Rc::new(Inner {
+            stack,
+            root,
+            scrolled,
+            column,
+            earlier,
+            empty,
+            status,
+            status_spinner,
+            status_label,
+            status_terminal,
+            composer,
+            hide_activity,
+            base_dir,
+            claude_config_dir: DiscoveryRoots::from_environment().claude_config_dir,
+            callbacks: RefCell::default(),
+            follow: RefCell::new(Follow {
+                transcript: Some(Transcript::default()),
+                ..Follow::default()
+            }),
+            rendered: RefCell::default(),
+            first_shown: Cell::new(0),
+            stick_to_bottom: Cell::new(true),
+            scroll_queued: Cell::new(false),
+            timer: RefCell::default(),
+        }));
+        COMPOSERS.with_borrow_mut(|composers| {
+            composers.push((reader.0.stack.downgrade(), reader.0.composer.downgrade()));
+        });
+        reader.connect_signals(&empty_terminal, &terminal_button);
+        reader
+    }
+
+    fn connect_signals(&self, empty_terminal: &gtk::Button, terminal_button: &gtk::Button) {
+        let weak = Rc::downgrade(&self.0);
+        let show_terminal = move || {
+            if let Some(inner) = weak.upgrade()
+                && let Some(callback) = inner.callbacks.borrow().show_terminal.as_ref()
+            {
+                callback();
+            }
+        };
+        let show = show_terminal.clone();
+        empty_terminal.connect_clicked(move |_| show());
+        let show = show_terminal.clone();
+        terminal_button.connect_clicked(move |_| show());
+        self.0
+            .status_terminal
+            .connect_clicked(move |_| show_terminal());
+
+        // Follow the transcript only while the reader is on screen.
+        let weak = Rc::downgrade(&self.0);
+        self.0.root.connect_map(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).start_following();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        self.0.root.connect_unmap(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && let Some(timer) = inner.timer.borrow_mut().take()
+            {
+                timer.remove();
+            }
+        });
+
+        let adjustment = self.0.scrolled.vadjustment();
+        let weak = Rc::downgrade(&self.0);
+        adjustment.connect_value_changed(move |adjustment| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .stick_to_bottom
+                    .set(adjustment.value() + adjustment.page_size() >= adjustment.upper() - 48.0);
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        // The adjustment changes while GTK lays the view out; moving it then
+        // leaves the viewport where it was, so scroll once layout is done.
+        adjustment.connect_changed(move |_| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if !inner.stick_to_bottom.get() || inner.scroll_queued.replace(true) {
+                return;
+            }
+            let weak = Rc::downgrade(&inner);
+            glib::idle_add_local_once(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.scroll_queued.set(false);
+                    if inner.stick_to_bottom.get() {
+                        let adjustment = inner.scrolled.vadjustment();
+                        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                    }
+                }
+            });
+        });
+
+        let weak = Rc::downgrade(&self.0);
+        self.0.earlier.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).show_all_blocks();
+            }
+        });
+
+        let weak = Rc::downgrade(&self.0);
+        self.0.hide_activity.connect_toggled(move |toggle| {
+            HIDE_ACTIVITY.set(toggle.is_active());
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).apply_activity_visibility();
+            }
+        });
+
+        // An input method uses Enter and Escape itself while it composes.
+        let composing = Rc::new(Cell::new(false));
+        let preedit = composing.clone();
+        self.0
+            .composer
+            .connect_preedit_changed(move |_, text| preedit.set(!text.is_empty()));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(inner) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if composing.get() {
+                return glib::Propagation::Proceed;
+            }
+            let plain = !modifiers.intersects(gtk::accelerator_get_default_mod_mask());
+            match key {
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if plain => {
+                    Reader(inner).submit();
+                    glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Escape if plain => {
+                    if let Some(callback) = inner.callbacks.borrow().interrupt.as_ref() {
+                        callback();
+                    }
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.0.composer.add_controller(keys);
+    }
+
+    pub(super) fn page(&self) -> gtk::Widget {
+        self.0.stack.clone().upcast()
+    }
+
+    pub(super) fn is_showing(&self) -> bool {
+        self.0.stack.visible_child_name().as_deref() == Some("reader")
+    }
+
+    pub(super) fn show(&self, reader: bool) {
+        self.0
+            .stack
+            .set_visible_child_name(if reader { "reader" } else { "terminal" });
+    }
+
+    pub(super) fn focus_composer(&self) {
+        self.0.composer.grab_focus();
+    }
+
+    pub(super) fn set_callbacks(
+        &self,
+        conversation: impl Fn() -> Option<String> + 'static,
+        submit: impl Fn(&str) + 'static,
+        interrupt: impl Fn() + 'static,
+        show_terminal: impl Fn() + 'static,
+    ) {
+        *self.0.callbacks.borrow_mut() = Callbacks {
+            conversation: Some(Box::new(conversation)),
+            submit: Some(Box::new(submit)),
+            interrupt: Some(Box::new(interrupt)),
+            show_terminal: Some(Box::new(show_terminal)),
+        };
+    }
+
+    /// Shows what the session is doing above the composer.
+    pub(super) fn set_state(&self, state: SessionState) {
+        let inner = &self.0;
+        let (text, spinning, needs_terminal) = match state {
+            SessionState::Busy => ("Claude is working", true, false),
+            SessionState::Waiting => ("Claude is waiting for you in the terminal", false, true),
+            SessionState::Exited => ("This session has exited", false, false),
+            SessionState::Reconnecting => ("Reconnecting", true, false),
+            SessionState::Running | SessionState::Ready | SessionState::Idle => ("", false, false),
+        };
+        inner.status.set_visible(!text.is_empty());
+        inner.status_label.set_text(text);
+        inner.status_spinner.set_visible(spinning);
+        inner.status_terminal.set_visible(needs_terminal);
+        if needs_terminal {
+            inner.status.add_css_class("needs-you");
+        } else {
+            inner.status.remove_css_class("needs-you");
+        }
+    }
+
+    fn submit(&self) {
+        let buffer = self.0.composer.buffer();
+        let text = buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some(callback) = self.0.callbacks.borrow().submit.as_ref() {
+            callback(text.trim_end());
+        }
+        buffer.set_text("");
+        // Your own message always brings the view to the end.
+        self.0.stick_to_bottom.set(true);
+    }
+
+    fn start_following(&self) {
+        if self.0.timer.borrow().is_some() {
+            return;
+        }
+        self.poll();
+        let weak = Rc::downgrade(&self.0);
+        let timer = glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
+            Some(inner) => {
+                Reader(inner).poll();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        self.0.timer.replace(Some(timer));
+    }
+
+    /// Picks up the session's current conversation and anything appended to it.
+    fn poll(&self) {
+        let conversation_id = self
+            .0
+            .callbacks
+            .borrow()
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation());
+        let mut follow = self.0.follow.borrow_mut();
+        if follow.conversation_id != conversation_id {
+            *follow = Follow {
+                conversation_id,
+                transcript: Some(Transcript::default()),
+                generation: follow.generation + 1,
+                ..Follow::default()
+            };
+            drop(follow);
+            self.clear();
+            follow = self.0.follow.borrow_mut();
+        }
+        let Some(conversation_id) = follow.conversation_id.clone() else {
+            return;
+        };
+        if follow.path.is_none() {
+            if follow
+                .looked_up_at
+                .is_some_and(|at| at.elapsed() < LOOKUP_INTERVAL)
+            {
+                return;
+            }
+            follow.looked_up_at = Some(Instant::now());
+            follow.path = find_claude_transcript(&self.0.claude_config_dir, &conversation_id);
+        }
+        let Some(path) = follow.path.clone() else {
+            return;
+        };
+        let Ok(length) = std::fs::metadata(&path).map(|metadata| metadata.len()) else {
+            return;
+        };
+        if length == follow.offset {
+            return;
+        }
+        // A read is still running.
+        let Some(mut transcript) = follow.transcript.take() else {
+            return;
+        };
+        let mut offset = follow.offset;
+        if length < offset {
+            transcript = Transcript::default();
+            offset = 0;
+        }
+        let generation = follow.generation;
+        drop(follow);
+        let weak = Rc::downgrade(&self.0);
+        let read = gio::spawn_blocking(move || {
+            let changed = read_from(&path, offset, &mut transcript);
+            let blocks = changed.1.then(|| transcript.blocks());
+            (transcript, changed.0, blocks)
+        });
+        glib::spawn_future_local(async move {
+            let Ok((transcript, offset, blocks)) = read.await else {
+                return;
+            };
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let reader = Reader(inner);
+            {
+                let mut follow = reader.0.follow.borrow_mut();
+                if follow.generation != generation {
+                    return;
+                }
+                follow.transcript = Some(transcript);
+                follow.offset = offset;
+            }
+            if let Some(blocks) = blocks {
+                reader.render(blocks);
+            }
+        });
+    }
+
+    fn clear(&self) {
+        for rendered in self.0.rendered.borrow_mut().drain(..) {
+            self.0.column.remove(&rendered.widget);
+        }
+        self.0.first_shown.set(0);
+        self.0.earlier.set_visible(false);
+        self.0.stick_to_bottom.set(true);
+        self.0.scrolled.set_visible(false);
+        self.0.empty.set_visible(true);
+    }
+
+    /// Brings the widgets in line with `blocks`, rebuilding only from the first
+    /// block that changed.
+    fn render(&self, blocks: Vec<Block>) {
+        let inner = &self.0;
+        let has_blocks = !blocks.is_empty();
+        inner.scrolled.set_visible(has_blocks);
+        inner.empty.set_visible(!has_blocks);
+        let mut rendered = inner.rendered.borrow_mut();
+        if rendered.is_empty() {
+            inner
+                .first_shown
+                .set(blocks.len().saturating_sub(INITIAL_BLOCKS));
+        }
+        let first = inner.first_shown.get().min(blocks.len());
+        inner.first_shown.set(first);
+        inner.earlier.set_visible(first > 0);
+        let shown = &blocks[first..];
+        let unchanged = rendered
+            .iter()
+            .zip(shown)
+            .take_while(|(rendered, block)| &rendered.block == *block)
+            .count();
+        let mut keep = unchanged;
+        // A growing run of tool calls updates in place, keeping what is unfolded.
+        if let (Some(old), Some(Block::Activity { steps })) =
+            (rendered.get_mut(unchanged), shown.get(unchanged))
+            && let Some(activity) = old.activity.as_ref()
+        {
+            self.update_activity(activity, steps);
+            old.block = shown[unchanged].clone();
+            keep += 1;
+        }
+        for stale in rendered.drain(keep..) {
+            inner.column.remove(&stale.widget);
+        }
+        for block in &shown[keep.min(shown.len())..] {
+            let (widget, activity) = self.block_widget(block);
+            inner.column.append(&widget);
+            rendered.push(Rendered {
+                block: block.clone(),
+                widget,
+                activity,
+            });
+        }
+    }
+
+    fn show_all_blocks(&self) {
+        let blocks = {
+            let follow = self.0.follow.borrow();
+            follow.transcript.as_ref().map(Transcript::blocks)
+        };
+        let Some(blocks) = blocks else {
+            return;
+        };
+        for rendered in self.0.rendered.borrow_mut().drain(..) {
+            self.0.column.remove(&rendered.widget);
+        }
+        self.0.first_shown.set(0);
+        self.0.stick_to_bottom.set(false);
+        // Keep the reader's place: rendering earlier blocks must not jump to the end.
+        let adjustment = self.0.scrolled.vadjustment();
+        let from_end = adjustment.upper() - adjustment.value();
+        self.render(blocks);
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                let adjustment = inner.scrolled.vadjustment();
+                adjustment.set_value(adjustment.upper() - from_end);
+            }
+        });
+    }
+
+    fn apply_activity_visibility(&self) {
+        let hidden = HIDE_ACTIVITY.get();
+        for rendered in self.0.rendered.borrow().iter() {
+            if rendered.activity.is_some() {
+                rendered.widget.set_visible(!hidden);
+            }
+        }
+    }
+
+    fn block_widget(&self, block: &Block) -> (gtk::Widget, Option<Activity>) {
+        match block {
+            Block::Prompt { text, images } => (prompt_widget(text, *images), None),
+            Block::Command { name, args, output } => (command_widget(name, args, output), None),
+            Block::Prose { markdown } => (prose_widget(markdown), None),
+            Block::Activity { steps } => {
+                let activity = self.activity_widget(steps);
+                let widget = activity.expander.clone().upcast();
+                (widget, Some(activity))
+            }
+            Block::Notice { text } => {
+                let label = gtk::Label::new(Some(text));
+                label.add_css_class("reader-notice");
+                label.set_halign(gtk::Align::Center);
+                (label.upcast(), None)
+            }
+            Block::TurnEnd { duration_ms } => (turn_end_widget(*duration_ms), None),
+        }
+    }
+
+    fn activity_widget(&self, steps: &[Step]) -> Activity {
+        let summary = gtk::Label::new(Some(&transcript::activity_summary(steps)));
+        summary.set_xalign(0.0);
+        summary.set_ellipsize(pango::EllipsizeMode::End);
+        let expander = gtk::Expander::new(None);
+        expander.set_label_widget(Some(&summary));
+        expander.add_css_class("reader-activity");
+        expander.set_visible(!HIDE_ACTIVITY.get());
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.add_css_class("reader-steps");
+        expander.set_child(Some(&list));
+        let activity = Activity {
+            expander,
+            summary,
+            list,
+            steps: Rc::new(RefCell::new(steps.to_vec())),
+        };
+        // Steps are built when first unfolded: most never are.
+        let lazy = activity.clone();
+        let base_dir = self.0.base_dir.clone();
+        activity.expander.connect_expanded_notify(move |expander| {
+            if expander.is_expanded() && lazy.list.first_child().is_none() {
+                fill_steps(&lazy.list, &lazy.steps.borrow(), &[], base_dir.as_deref());
+            }
+        });
+        activity
+    }
+
+    fn update_activity(&self, activity: &Activity, steps: &[Step]) {
+        activity
+            .summary
+            .set_text(&transcript::activity_summary(steps));
+        activity.steps.replace(steps.to_vec());
+        if activity.list.first_child().is_none() {
+            return;
+        }
+        let mut unfolded = Vec::new();
+        while let Some(child) = activity.list.first_child() {
+            unfolded.push(
+                child
+                    .downcast_ref::<gtk::Expander>()
+                    .is_some_and(gtk::Expander::is_expanded),
+            );
+            activity.list.remove(&child);
+        }
+        fill_steps(&activity.list, steps, &unfolded, self.0.base_dir.as_deref());
+    }
+}
+
+/// Reads the log from `offset` on. Returns the new offset and whether the
+/// transcript changed.
+fn read_from(path: &Path, offset: u64, transcript: &mut Transcript) -> (u64, bool) {
+    let Ok(mut file) = File::open(path) else {
+        return (offset, false);
+    };
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return (offset, false);
+    }
+    let mut bytes = Vec::new();
+    let Ok(read) = file.read_to_end(&mut bytes) else {
+        return (offset, false);
+    };
+    let changed = transcript.push_bytes(&bytes);
+    (offset + read as u64, changed)
+}
+
+fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
+    let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    bubble.add_css_class("reader-prompt");
+    bubble.set_halign(gtk::Align::End);
+    bubble.set_margin_start(64);
+    if !text.is_empty() {
+        let label = wrapped_label();
+        label.set_text(text);
+        label.set_max_width_chars(72);
+        bubble.append(&label);
+    }
+    if images > 0 {
+        let note = gtk::Label::new(Some(&if images == 1 {
+            "1 image attached".to_owned()
+        } else {
+            format!("{images} images attached")
+        }));
+        note.add_css_class("dim-label");
+        note.set_xalign(0.0);
+        bubble.append(&note);
+    }
+    bubble.upcast()
+}
+
+fn command_widget(name: &str, args: &str, output: &str) -> gtk::Widget {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.set_halign(gtk::Align::End);
+    let chip = gtk::Label::new(Some(format!("{name} {args}").trim_end()));
+    chip.add_css_class("reader-command");
+    chip.set_halign(gtk::Align::End);
+    chip.set_selectable(true);
+    column.append(&chip);
+    if !output.is_empty() {
+        let label = code_label(&truncate_output(output));
+        label.add_css_class("dim-label");
+        column.append(&label);
+    }
+    column.upcast()
+}
+
+fn prose_widget(markdown: &str) -> gtk::Widget {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    column.add_css_class("reader-prose");
+    for block in markdown::parse(markdown) {
+        column.append(&markdown_widget(&block));
+    }
+    column.upcast()
+}
+
+fn markdown_widget(block: &MdBlock) -> gtk::Widget {
+    match block {
+        MdBlock::Text { markup, heading } => {
+            let label = markup_label(markup);
+            match heading {
+                Some(1) => label.add_css_class("title-2"),
+                Some(2) => label.add_css_class("title-3"),
+                Some(_) => label.add_css_class("title-4"),
+                None => {}
+            }
+            label.upcast()
+        }
+        MdBlock::Item {
+            depth,
+            marker,
+            markup,
+        } => {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.set_margin_start(i32::try_from(*depth).unwrap_or(0).saturating_mul(22));
+            let bullet = gtk::Label::new(Some(marker));
+            bullet.add_css_class("dim-label");
+            bullet.set_valign(gtk::Align::Start);
+            bullet.set_xalign(1.0);
+            bullet.set_width_chars(2);
+            row.append(&bullet);
+            let label = markup_label(markup);
+            label.set_hexpand(true);
+            row.append(&label);
+            row.upcast()
+        }
+        MdBlock::Quote { markup } => {
+            let label = markup_label(markup);
+            label.add_css_class("reader-quote");
+            label.upcast()
+        }
+        MdBlock::Code { text, .. } => code_label(text).upcast(),
+        MdBlock::Table { header, rows } => {
+            let grid = gtk::Grid::builder()
+                .column_spacing(18)
+                .row_spacing(6)
+                .build();
+            grid.add_css_class("reader-table");
+            for (column, cell) in header.iter().enumerate() {
+                let label = markup_label(&format!("<b>{cell}</b>"));
+                grid.attach(&label, column as i32, 0, 1, 1);
+            }
+            for (row, cells) in rows.iter().enumerate() {
+                for (column, cell) in cells.iter().enumerate() {
+                    grid.attach(&markup_label(cell), column as i32, row as i32 + 1, 1, 1);
+                }
+            }
+            grid.upcast()
+        }
+        MdBlock::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+    }
+}
+
+fn wrapped_label() -> gtk::Label {
+    let label = gtk::Label::new(None);
+    label.set_wrap(true);
+    label.set_wrap_mode(pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    label.set_selectable(true);
+    // A selectable label would otherwise take the focus on click and select
+    // all of itself when tabbed to.
+    label.set_focus_on_click(false);
+    label
+}
+
+fn markup_label(markup: &str) -> gtk::Label {
+    let label = wrapped_label();
+    if pango::parse_markup(markup, '\0').is_ok() {
+        label.set_markup(markup);
+    } else {
+        label.set_text(markup);
+    }
+    label
+}
+
+fn code_label(text: &str) -> gtk::Label {
+    let label = wrapped_label();
+    label.set_wrap_mode(pango::WrapMode::Char);
+    label.set_text(text);
+    label.add_css_class("reader-code");
+    label
+}
+
+fn turn_end_widget(duration_ms: u64) -> gtk::Widget {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.add_css_class("reader-turn-end");
+    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+    line.set_hexpand(true);
+    line.set_valign(gtk::Align::Center);
+    let label = gtk::Label::new(Some(&format_duration(duration_ms)));
+    label.add_css_class("dim-label");
+    row.append(&line);
+    row.append(&label);
+    row.upcast()
+}
+
+fn fill_steps(list: &gtk::Box, steps: &[Step], unfolded: &[bool], base_dir: Option<&Path>) {
+    for (index, step) in steps.iter().enumerate() {
+        let expander = match step {
+            Step::Thinking(text) => thinking_widget(text),
+            Step::Tool(call) => tool_widget(call, base_dir),
+        };
+        expander.set_expanded(unfolded.get(index).copied().unwrap_or(false));
+        list.append(&expander);
+    }
+}
+
+fn thinking_widget(text: &str) -> gtk::Expander {
+    let title = gtk::Label::new(Some("Thinking"));
+    title.add_css_class("reader-step-name");
+    let expander = gtk::Expander::new(None);
+    expander.set_label_widget(Some(&title));
+    expander.add_css_class("reader-step");
+    let text = text.to_owned();
+    expander.connect_expanded_notify(move |expander| {
+        if expander.is_expanded() && expander.child().is_none() {
+            let label = wrapped_label();
+            label.set_text(&text);
+            label.add_css_class("reader-thinking");
+            expander.set_child(Some(&label));
+        }
+    });
+    expander
+}
+
+fn tool_widget(call: &ToolCall, base_dir: Option<&Path>) -> gtk::Expander {
+    let (name, detail) = transcript::tool_title(&call.name, &call.input);
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let name_label = gtk::Label::new(Some(&name));
+    name_label.add_css_class("reader-step-name");
+    header.append(&name_label);
+    let detail_label = gtk::Label::new(Some(&relative(&detail, base_dir)));
+    detail_label.add_css_class("dim-label");
+    detail_label.set_xalign(0.0);
+    detail_label.set_hexpand(true);
+    detail_label.set_ellipsize(pango::EllipsizeMode::End);
+    header.append(&detail_label);
+    match &call.result {
+        None => {
+            let running = gtk::Label::new(Some("running"));
+            running.add_css_class("dim-label");
+            header.append(&running);
+        }
+        Some(result) if result.is_error => {
+            let failed = gtk::Image::from_icon_name("dialog-error-symbolic");
+            failed.add_css_class("error");
+            failed.set_tooltip_text(Some("Failed"));
+            header.append(&failed);
+        }
+        Some(_) => {}
+    }
+    let expander = gtk::Expander::new(None);
+    expander.set_label_widget(Some(&header));
+    expander.add_css_class("reader-step");
+    let call = call.clone();
+    expander.connect_expanded_notify(move |expander| {
+        if expander.is_expanded() && expander.child().is_none() {
+            expander.set_child(Some(&tool_body(&call)));
+        }
+    });
+    expander
+}
+
+fn tool_body(call: &ToolCall) -> gtk::Widget {
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    body.add_css_class("reader-tool-body");
+    if let Some(input) = tool_input_widget(&call.name, &call.input) {
+        body.append(&input);
+    }
+    if let Some(result) = &call.result
+        && !result.text.trim().is_empty()
+    {
+        let label = code_label(&truncate_output(&result.text));
+        label.add_css_class("reader-output");
+        if result.is_error {
+            label.add_css_class("error");
+        }
+        body.append(&label);
+    }
+    body.upcast()
+}
+
+fn tool_input_widget(name: &str, input: &Value) -> Option<gtk::Widget> {
+    let field = |key: &str| input.get(key).and_then(Value::as_str);
+    match name {
+        "Bash" => field("command").map(|command| code_label(command).upcast()),
+        "Edit" => Some(diff_label(field("old_string")?, field("new_string")?).upcast()),
+        "MultiEdit" => {
+            let edits = input.get("edits")?.as_array()?;
+            let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            for edit in edits {
+                let old = edit.get("old_string").and_then(Value::as_str)?;
+                let new = edit.get("new_string").and_then(Value::as_str)?;
+                column.append(&diff_label(old, new));
+            }
+            Some(column.upcast())
+        }
+        "Write" => field("content").map(|content| code_label(&truncate_output(content)).upcast()),
+        "Read" => None,
+        _ => {
+            let empty = input.as_object().is_none_or(serde_json::Map::is_empty);
+            (!empty).then(|| {
+                let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                code_label(&truncate_output(&pretty)).upcast()
+            })
+        }
+    }
+}
+
+fn diff_label(old: &str, new: &str) -> gtk::Label {
+    let mut markup = String::new();
+    let lines = old
+        .lines()
+        .map(|line| ("diff-removed", '-', line))
+        .chain(new.lines().map(|line| ("diff-added", '+', line)))
+        .take(MAX_OUTPUT_LINES);
+    for (index, (kind, sign, line)) in lines.enumerate() {
+        if index > 0 {
+            markup.push('\n');
+        }
+        let color = if kind == "diff-removed" {
+            "#e01b24"
+        } else {
+            "#2ec27e"
+        };
+        markup.push_str(&format!(
+            "<span foreground=\"{color}\">{sign} {}</span>",
+            glib::markup_escape_text(line)
+        ));
+    }
+    let label = wrapped_label();
+    label.set_wrap_mode(pango::WrapMode::Char);
+    label.set_markup(&markup);
+    label.add_css_class("reader-code");
+    label
+}
+
+fn relative(path: &str, base_dir: Option<&Path>) -> String {
+    base_dir
+        .and_then(|base| Path::new(path).strip_prefix(base).ok())
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map_or_else(
+            || path.to_owned(),
+            |relative| relative.display().to_string(),
+        )
+}
+
+fn truncate_output(text: &str) -> String {
+    let total = text.lines().count();
+    let mut kept = String::new();
+    for (index, line) in text.lines().enumerate() {
+        if index == MAX_OUTPUT_LINES || kept.len() + line.len() > MAX_OUTPUT_CHARS {
+            let left = total - index;
+            kept.push_str(&format!(
+                "… {left} more line{}",
+                if left == 1 { "" } else { "s" }
+            ));
+            return kept;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept.truncate(kept.trim_end().len());
+    kept
+}
+
+fn format_duration(duration_ms: u64) -> String {
+    let seconds = duration_ms / 1000;
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+impl Workspace {
+    /// Wraps a Claude session's terminal page with its reader.
+    pub(super) fn build_reader(
+        &self,
+        id: &str,
+        terminal: &vte::Terminal,
+        terminal_page: &gtk::Widget,
+        base_dir: Option<PathBuf>,
+        show: bool,
+    ) -> Reader {
+        let reader = Reader::new(terminal_page, base_dir, show);
+        let conversation_workspace = self.clone();
+        let conversation_id = id.to_owned();
+        let submit_workspace = self.clone();
+        let submit_id = id.to_owned();
+        let interrupt_terminal = terminal.clone();
+        let terminal_workspace = self.clone();
+        let terminal_id = id.to_owned();
+        reader.set_callbacks(
+            move || {
+                conversation_workspace
+                    .sessions
+                    .borrow()
+                    .get(&conversation_id)
+                    .and_then(|session| session.record.conversation_id.clone())
+            },
+            move |text| {
+                if submit_workspace
+                    .send_session_input(&submit_id, text, true)
+                    .is_none()
+                {
+                    submit_workspace.show_error("The session is not running");
+                }
+            },
+            move || interrupt_terminal.feed_child(b"\x1b"),
+            move || terminal_workspace.show_reader(&terminal_id, false),
+        );
+        reader
+    }
+
+    /// Shows a Claude session's reader, or its terminal, and remembers the choice.
+    pub(super) fn show_reader(&self, id: &str, show: bool) {
+        let (reader, terminal, record) = {
+            let mut sessions = self.sessions.borrow_mut();
+            let Some(session) = sessions.get_mut(id) else {
+                return;
+            };
+            let Some(reader) = session.reader.clone() else {
+                return;
+            };
+            session.record.reader_view = show;
+            (reader, session.terminal.clone(), session.record.clone())
+        };
+        reader.show(show);
+        self.persist_record(record);
+        for window in self.all_windows() {
+            window.sync_reader_toggle();
+        }
+        if show {
+            reader.focus_composer();
+        } else {
+            terminal.grab_focus();
+        }
+    }
+
+    /// Switches the focused Claude session between its reader and terminal.
+    pub(super) fn toggle_reader(&self) {
+        let Some(id) = self.focused_session_id() else {
+            return;
+        };
+        let showing = self
+            .sessions
+            .borrow()
+            .get(&id)
+            .and_then(|session| session.reader.as_ref().map(Reader::is_showing));
+        if let Some(showing) = showing {
+            self.show_reader(&id, !showing);
+        }
+    }
+
+    /// Whether a new Claude session opens in the reader: it does when the one
+    /// you are looking at shows its reader.
+    pub(super) fn reader_is_preferred(&self) -> bool {
+        let Some(id) = self.selected_session_id() else {
+            return false;
+        };
+        self.sessions
+            .borrow()
+            .get(&id)
+            .and_then(|session| session.reader.as_ref().map(Reader::is_showing))
+            .unwrap_or(false)
+    }
+
+    /// Shows the header's reader toggle for a selected Claude session.
+    pub(super) fn sync_reader_toggle(&self) {
+        let showing = self.selected_session_id().and_then(|id| {
+            self.sessions
+                .borrow()
+                .get(&id)
+                .and_then(|session| session.reader.as_ref().map(Reader::is_showing))
+        });
+        self.reader_toggle_syncing.set(true);
+        self.reader_toggle.set_visible(showing.is_some());
+        self.reader_toggle.set_active(showing.unwrap_or(false));
+        self.reader_toggle_syncing.set(false);
+    }
+
+    pub(super) fn connect_reader_toggle(&self) {
+        let workspace = self.clone();
+        self.reader_toggle.connect_toggled(move |toggle| {
+            if workspace.reader_toggle_syncing.get() {
+                return;
+            }
+            if let Some(id) = workspace.selected_session_id() {
+                workspace.show_reader(&id, toggle.is_active());
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_read_naturally() {
+        assert_eq!(format_duration(999), "0s");
+        assert_eq!(format_duration(15_599), "15s");
+        assert_eq!(format_duration(125_000), "2m 5s");
+        assert_eq!(format_duration(3_725_000), "1h 2m");
+    }
+
+    #[test]
+    fn long_output_is_cut_with_a_count() {
+        let text = (0..200)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cut = truncate_output(&text);
+        assert!(cut.ends_with("… 80 more lines"));
+        assert_eq!(truncate_output("a\nb\n"), "a\nb");
+    }
+
+    #[test]
+    fn paths_inside_the_session_directory_are_shown_relative() {
+        let base = Path::new("/w/agtk");
+        assert_eq!(relative("/w/agtk/src/a.rs", Some(base)), "src/a.rs");
+        assert_eq!(relative("/elsewhere/a.rs", Some(base)), "/elsewhere/a.rs");
+        assert_eq!(relative("List files", Some(base)), "List files");
+    }
+}

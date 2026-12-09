@@ -604,6 +604,7 @@ impl Workspace {
         let host_binary = self.host_binary.clone();
         let agtkctl = sibling_binary("agtkctl");
         let projects = self.projects.borrow().clone();
+        let reader_view = self.reader_is_preferred();
         self.run_io(
             move || {
                 let plan = SessionLaunchPlan::new(params)?;
@@ -625,6 +626,7 @@ impl Workspace {
                 record.project_root = plan.project_root;
                 record.worktree_path = plan.worktree_path;
                 record.conversation_id = conversation_id;
+                record.reader_view = reader_view && record.kind == SessionKind::Claude;
                 record.position = position;
                 record.state = SessionState::Reconnecting;
                 store.save_session(&record)?;
@@ -1449,7 +1451,14 @@ impl Workspace {
             }
         });
 
-        let (page, comment_box) = self.terminal_page_with_comments(&terminal, &id);
+        let (terminal_page, comment_box) = self.terminal_page_with_comments(&terminal, &id);
+        let reader = (record.kind == SessionKind::Claude).then(|| {
+            let base_dir = record.worktree_path.clone().or_else(|| record.cwd.clone());
+            self.build_reader(&id, &terminal, &terminal_page, base_dir, record.reader_view)
+        });
+        let page = reader
+            .as_ref()
+            .map_or(terminal_page, reader_ui::Reader::page);
         self.stack.add_named(&page, Some(&id));
 
         let rows = self
@@ -1481,6 +1490,7 @@ impl Workspace {
                 pending_agent_name: None,
                 _pty: pty,
                 control,
+                reader,
             },
         );
         self.attach_workspace_session(&id);
@@ -1838,7 +1848,7 @@ fn clear_drop_marks(row: &gtk::ListBoxRow) {
 fn focus_terminal_on_row_activation(row: &gtk::ListBoxRow, terminal: &vte::Terminal) {
     let terminal = terminal.clone();
     row.connect_activate(move |_| {
-        terminal.grab_focus();
+        super::reader_ui::focus_session_input(&terminal);
     });
 }
 

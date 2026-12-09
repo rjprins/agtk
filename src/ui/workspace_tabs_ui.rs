@@ -80,8 +80,9 @@ impl Workspace {
         if self.changes.split.is_collapsed() && self.pinned_has_focus() {
             self.changes.split.set_show_sidebar(false);
         }
+        self.sync_reader_toggle();
         if let Some(session) = self.sessions.borrow().get(session_id) {
-            session.terminal.grab_focus();
+            super::reader_ui::focus_session_input(&session.terminal);
         }
         if self.window.is_active() {
             self.acknowledge_session(session_id);

@@ -333,6 +333,19 @@ impl Workspace {
                         .selected_session_id()
                         .is_some_and(|id| self.offer_worktree_removal(&id)),
                     UiSurface::Focus => self.show_focus_dialog(),
+                    UiSurface::Reader => {
+                        let id = self.selected_session_id();
+                        let has_reader = id.as_ref().is_some_and(|id| {
+                            self.sessions
+                                .borrow()
+                                .get(id)
+                                .is_some_and(|session| session.reader.is_some())
+                        });
+                        if let Some(id) = id.filter(|_| has_reader) {
+                            self.show_reader(&id, true);
+                        }
+                        has_reader
+                    }
                 };
                 ControlResponse::success(
                     id,

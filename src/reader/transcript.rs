@@ -1,0 +1,769 @@
+//! Turns a Claude Code transcript (its JSONL log) into the blocks the reader
+//! view shows: your prompts, Claude's prose, and the tool work in between.
+//!
+//! A transcript is a tree: rewinding or editing a prompt starts a branch from an
+//! earlier entry. Each entry names its parent, so the conversation on screen is
+//! the chain from the newest entry back to the root.
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+/// One thing the reader shows. Consecutive tool calls and thinking fold into
+/// one `Activity`, so prose and prompts stay next to each other.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    Prompt {
+        text: String,
+        images: usize,
+    },
+    Command {
+        name: String,
+        args: String,
+        output: String,
+    },
+    Prose {
+        markdown: String,
+    },
+    Activity {
+        steps: Vec<Step>,
+    },
+    Notice {
+        text: String,
+    },
+    TurnEnd {
+        duration_ms: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Step {
+    Thinking(String),
+    Tool(ToolCall),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub input: Value,
+    pub result: Option<ToolResult>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolResult {
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// What one log entry contributes, in order.
+#[derive(Debug, Clone)]
+enum Part {
+    Prompt {
+        text: String,
+        images: usize,
+    },
+    Command {
+        name: String,
+        args: String,
+    },
+    CommandOutput(String),
+    Text(String),
+    Thinking(String),
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        result: ToolResult,
+    },
+    Notice(String),
+    TurnEnd(u64),
+}
+
+#[derive(Debug)]
+struct Entry {
+    parent: Option<String>,
+    parts: Vec<Part>,
+}
+
+/// A transcript read so far. Feed it the file's bytes as they arrive.
+#[derive(Debug, Default)]
+pub struct Transcript {
+    entries: HashMap<String, Entry>,
+    /// The newest entry of the main conversation: the end of the chain on screen.
+    tip: Option<String>,
+    /// The end of a line still being written.
+    partial: Vec<u8>,
+}
+
+impl Transcript {
+    /// Adds bytes appended to the log. Returns whether anything shown changed.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> bool {
+        self.partial.extend_from_slice(bytes);
+        let Some(end) = self.partial.iter().rposition(|byte| *byte == b'\n') else {
+            return false;
+        };
+        let complete: Vec<u8> = self.partial.drain(..=end).collect();
+        let mut changed = false;
+        for line in complete.split(|byte| *byte == b'\n') {
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(line) {
+                changed |= self.push_entry(&value);
+            }
+        }
+        changed
+    }
+
+    fn push_entry(&mut self, value: &Value) -> bool {
+        let Some(uuid) = value.get("uuid").and_then(Value::as_str) else {
+            return false;
+        };
+        if value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            return false;
+        }
+        // A compacted conversation restarts the chain; its logical parent keeps
+        // the history before the summary on screen.
+        let parent = value
+            .get("parentUuid")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("logicalParentUuid").and_then(Value::as_str))
+            .map(str::to_owned);
+        let parts = entry_parts(value);
+        self.entries
+            .insert(uuid.to_owned(), Entry { parent, parts });
+        self.tip = Some(uuid.to_owned());
+        true
+    }
+
+    /// The conversation's blocks, oldest first.
+    pub fn blocks(&self) -> Vec<Block> {
+        let mut chain = Vec::new();
+        let mut next = self.tip.as_deref();
+        while let Some(uuid) = next {
+            let Some(entry) = self.entries.get(uuid) else {
+                break;
+            };
+            chain.push(entry);
+            next = entry.parent.as_deref();
+            if chain.len() > self.entries.len() {
+                break; // A cycle; never expected, but never loop forever.
+            }
+        }
+        let parts = chain.iter().rev().flat_map(|entry| entry.parts.iter());
+        assemble(parts)
+    }
+}
+
+fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut tool_slots: HashMap<String, (usize, usize)> = HashMap::new();
+    for part in parts {
+        match part {
+            Part::Prompt { text, images } => blocks.push(Block::Prompt {
+                text: text.clone(),
+                images: *images,
+            }),
+            Part::Command { name, args } => blocks.push(Block::Command {
+                name: name.clone(),
+                args: args.clone(),
+                output: String::new(),
+            }),
+            Part::CommandOutput(text) => {
+                if let Some(Block::Command { output, .. }) = blocks.last_mut() {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(text);
+                } else {
+                    blocks.push(Block::Notice { text: text.clone() });
+                }
+            }
+            Part::Text(text) => {
+                if let Some(Block::Prose { markdown }) = blocks.last_mut() {
+                    markdown.push_str("\n\n");
+                    markdown.push_str(text);
+                } else {
+                    blocks.push(Block::Prose {
+                        markdown: text.clone(),
+                    });
+                }
+            }
+            Part::Thinking(text) => push_step(&mut blocks, Step::Thinking(text.clone())),
+            Part::ToolUse { id, name, input } => {
+                push_step(
+                    &mut blocks,
+                    Step::Tool(ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        input: input.clone(),
+                        result: None,
+                    }),
+                );
+                if let Some(Block::Activity { steps }) = blocks.last() {
+                    tool_slots.insert(id.clone(), (blocks.len() - 1, steps.len() - 1));
+                }
+            }
+            Part::ToolResult { id, result } => {
+                if let Some((block, step)) = tool_slots.get(id)
+                    && let Some(Block::Activity { steps }) = blocks.get_mut(*block)
+                    && let Some(Step::Tool(call)) = steps.get_mut(*step)
+                {
+                    call.result = Some(result.clone());
+                }
+            }
+            Part::Notice(text) => blocks.push(Block::Notice { text: text.clone() }),
+            Part::TurnEnd(duration_ms) => blocks.push(Block::TurnEnd {
+                duration_ms: *duration_ms,
+            }),
+        }
+    }
+    blocks
+}
+
+fn push_step(blocks: &mut Vec<Block>, step: Step) {
+    if let Some(Block::Activity { steps }) = blocks.last_mut() {
+        steps.push(step);
+    } else {
+        blocks.push(Block::Activity { steps: vec![step] });
+    }
+}
+
+fn entry_parts(value: &Value) -> Vec<Part> {
+    match value.get("type").and_then(Value::as_str) {
+        Some("user") => user_parts(value),
+        Some("assistant") => assistant_parts(value),
+        Some("system") => system_parts(value),
+        Some("attachment") => attachment_parts(value),
+        _ => Vec::new(),
+    }
+}
+
+fn user_parts(value: &Value) -> Vec<Part> {
+    let is_meta = value.get("isMeta").and_then(Value::as_bool) == Some(true);
+    if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+        return vec![Part::Notice("Conversation compacted".to_owned())];
+    }
+    let Some(content) = value
+        .get("message")
+        .and_then(|message| message.get("content"))
+    else {
+        return Vec::new();
+    };
+    if let Some(text) = content.as_str() {
+        return if is_meta {
+            Vec::new()
+        } else {
+            prompt_parts(text, 0)
+        };
+    }
+    let Some(blocks) = content.as_array() else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    let mut prompt = String::new();
+    let mut images = 0;
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("tool_result") => {
+                let id = string(block, "tool_use_id");
+                let result = ToolResult {
+                    text: result_text(block.get("content")),
+                    is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
+                };
+                parts.push(Part::ToolResult { id, result });
+            }
+            Some("text") if !is_meta => {
+                let text = string(block, "text");
+                if let Some(notice) = interruption(&text) {
+                    parts.push(Part::Notice(notice));
+                } else {
+                    if !prompt.is_empty() {
+                        prompt.push('\n');
+                    }
+                    prompt.push_str(&text);
+                }
+            }
+            Some("image") if !is_meta => images += 1,
+            _ => {}
+        }
+    }
+    if !prompt.is_empty() || images > 0 {
+        parts.extend(prompt_parts(&prompt, images));
+    }
+    parts
+}
+
+/// A typed prompt, or the slash command and its output that Claude Code logs
+/// as user messages.
+fn prompt_parts(text: &str, images: usize) -> Vec<Part> {
+    if let Some(name) = tag(text, "command-name") {
+        let args = tag(text, "command-args").unwrap_or_default();
+        return vec![Part::Command {
+            name: name.trim().to_owned(),
+            args: args.trim().to_owned(),
+        }];
+    }
+    if let Some(output) =
+        tag(text, "local-command-stdout").or_else(|| tag(text, "local-command-stderr"))
+    {
+        let output = output.trim();
+        return if output.is_empty() {
+            Vec::new()
+        } else {
+            vec![Part::CommandOutput(output.to_owned())]
+        };
+    }
+    if text.trim_start().starts_with("<local-command-caveat>") {
+        return Vec::new();
+    }
+    if let Some(notice) = interruption(text) {
+        return vec![Part::Notice(notice)];
+    }
+    let text = strip_tag_sections(text, "system-reminder");
+    let text = text.trim();
+    if text.is_empty() && images == 0 {
+        return Vec::new();
+    }
+    vec![Part::Prompt {
+        text: text.to_owned(),
+        images,
+    }]
+}
+
+fn interruption(text: &str) -> Option<String> {
+    let text = text.trim();
+    text.starts_with("[Request interrupted by user")
+        .then(|| "Interrupted".to_owned())
+}
+
+fn assistant_parts(value: &Value) -> Vec<Part> {
+    let Some(blocks) = value
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = string(block, "text");
+                (!text.trim().is_empty()).then_some(Part::Text(text))
+            }
+            Some("thinking") => {
+                let text = string(block, "thinking");
+                (!text.trim().is_empty()).then_some(Part::Thinking(text))
+            }
+            Some("tool_use") => Some(Part::ToolUse {
+                id: string(block, "id"),
+                name: string(block, "name"),
+                input: block.get("input").cloned().unwrap_or(Value::Null),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn system_parts(value: &Value) -> Vec<Part> {
+    match value.get("subtype").and_then(Value::as_str) {
+        Some("turn_duration") => value
+            .get("durationMs")
+            .and_then(Value::as_u64)
+            .map(|duration| vec![Part::TurnEnd(duration)])
+            .unwrap_or_default(),
+        Some("local_command") => {
+            let content = string(value, "content");
+            prompt_parts(&content, 0)
+        }
+        Some("compact_boundary") => vec![Part::Notice("Conversation compacted".to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+/// A message sent while Claude was busy is logged as an attachment.
+fn attachment_parts(value: &Value) -> Vec<Part> {
+    let Some(attachment) = value.get("attachment") else {
+        return Vec::new();
+    };
+    if attachment.get("type").and_then(Value::as_str) != Some("queued_command") {
+        return Vec::new();
+    }
+    match attachment.get("prompt") {
+        Some(Value::String(text)) => prompt_parts(text, 0),
+        Some(Value::Array(blocks)) => {
+            let text = blocks
+                .iter()
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
+            prompt_parts(&text, 0)
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn result_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("text") => string(block, "text"),
+                Some("image") => "[image]".to_owned(),
+                _ => String::new(),
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn string(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The text inside the first `<name>…</name>`.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = text.find(&open)? + open.len();
+    let end = start + text[start..].find(&close)?;
+    Some(&text[start..end])
+}
+
+fn strip_tag_sections(text: &str, name: &str) -> String {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let mut rest = text;
+    let mut kept = String::new();
+    while let Some(start) = rest.find(&open) {
+        kept.push_str(&rest[..start]);
+        match rest[start..].find(&close) {
+            Some(end) => rest = &rest[start + end + close.len()..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// A short, readable label for a tool and what it worked on.
+pub fn tool_title(name: &str, input: &Value) -> (String, String) {
+    let field = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+    let first_line = |text: &str| text.lines().next().unwrap_or_default().trim().to_owned();
+    match name {
+        "Bash" => {
+            let description = field("description");
+            let detail = if description.is_empty() {
+                first_line(field("command"))
+            } else {
+                description.to_owned()
+            };
+            ("Bash".to_owned(), detail)
+        }
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let path = [field("file_path"), field("notebook_path")]
+                .into_iter()
+                .find(|path| !path.is_empty())
+                .unwrap_or_default();
+            (name.to_owned(), path.to_owned())
+        }
+        "Grep" | "Glob" => (name.to_owned(), field("pattern").to_owned()),
+        "WebFetch" => ("Fetch".to_owned(), field("url").to_owned()),
+        "WebSearch" => ("Search".to_owned(), field("query").to_owned()),
+        "Agent" | "Task" => ("Agent".to_owned(), field("description").to_owned()),
+        "Skill" => ("Skill".to_owned(), field("skill").to_owned()),
+        "TodoWrite" => {
+            let count = input
+                .get("todos")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            ("Todos".to_owned(), format!("{count} items"))
+        }
+        _ => {
+            let label = match name.strip_prefix("mcp__") {
+                Some(rest) => match rest.split_once("__") {
+                    Some((server, tool)) => format!("{server}: {tool}"),
+                    None => rest.to_owned(),
+                },
+                None => name.to_owned(),
+            };
+            let detail = input
+                .as_object()
+                .and_then(|fields| fields.values().find_map(Value::as_str))
+                .map(first_line)
+                .unwrap_or_default();
+            (label, detail)
+        }
+    }
+}
+
+/// One line for a folded run of steps, such as "Ran 3 commands · Read 2 files".
+pub fn activity_summary(steps: &[Step]) -> String {
+    let mut thought = false;
+    let mut counts: Vec<(&'static str, &'static str, usize)> = Vec::new();
+    let mut failed = 0;
+    for step in steps {
+        let call = match step {
+            Step::Thinking(_) => {
+                thought = true;
+                continue;
+            }
+            Step::Tool(call) => call,
+        };
+        if call.result.as_ref().is_some_and(|result| result.is_error) {
+            failed += 1;
+        }
+        let (one, many) = match call.name.as_str() {
+            "Bash" => ("Ran 1 command", "commands"),
+            "Read" => ("Read 1 file", "files read"),
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => ("Edited 1 file", "edits"),
+            "Grep" | "Glob" => ("Searched once", "searches"),
+            "WebFetch" | "WebSearch" => ("Looked up 1 page", "web lookups"),
+            "Agent" | "Task" => ("Ran 1 agent", "agents"),
+            _ => ("Used 1 tool", "tool calls"),
+        };
+        match counts.iter_mut().find(|(label, _, _)| *label == one) {
+            Some((_, _, count)) => *count += 1,
+            None => counts.push((one, many, 1)),
+        }
+    }
+    let mut pieces: Vec<String> = counts
+        .into_iter()
+        .map(|(one, many, count)| {
+            if count == 1 {
+                one.to_owned()
+            } else {
+                format!("{count} {many}")
+            }
+        })
+        .collect();
+    if thought && pieces.is_empty() {
+        pieces.push("Thought".to_owned());
+    }
+    if failed > 0 {
+        pieces.push(format!("{failed} failed"));
+    }
+    pieces.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn log(entries: &[Value]) -> Transcript {
+        let mut transcript = Transcript::default();
+        let mut bytes = Vec::new();
+        for entry in entries {
+            bytes.extend(serde_json::to_vec(entry).unwrap());
+            bytes.push(b'\n');
+        }
+        transcript.push_bytes(&bytes);
+        transcript
+    }
+
+    fn user(uuid: &str, parent: Option<&str>, content: Value) -> Value {
+        json!({"type": "user", "uuid": uuid, "parentUuid": parent, "message": {"role": "user", "content": content}})
+    }
+
+    fn assistant(uuid: &str, parent: &str, block: Value) -> Value {
+        json!({"type": "assistant", "uuid": uuid, "parentUuid": parent, "message": {"role": "assistant", "content": [block]}})
+    }
+
+    #[test]
+    fn prompts_prose_and_tools_become_blocks() {
+        let transcript = log(&[
+            user("1", None, json!("Fix the bug")),
+            assistant("2", "1", json!({"type": "thinking", "thinking": "hmm"})),
+            assistant(
+                "3",
+                "2",
+                json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls", "description": "List files"}}),
+            ),
+            user(
+                "4",
+                Some("3"),
+                json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"}]),
+            ),
+            assistant("5", "4", json!({"type": "text", "text": "Done."})),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 1200, "uuid": "6", "parentUuid": "5"}),
+        ]);
+        let blocks = transcript.blocks();
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(
+            blocks[0],
+            Block::Prompt {
+                text: "Fix the bug".to_owned(),
+                images: 0
+            }
+        );
+        let Block::Activity { steps } = &blocks[1] else {
+            panic!("expected activity, got {:?}", blocks[1]);
+        };
+        assert_eq!(steps.len(), 2);
+        let Step::Tool(call) = &steps[1] else {
+            panic!("expected a tool step");
+        };
+        assert_eq!(call.result.as_ref().unwrap().text, "a\nb");
+        assert_eq!(activity_summary(steps), "Ran 1 command");
+        assert_eq!(
+            blocks[2],
+            Block::Prose {
+                markdown: "Done.".to_owned()
+            }
+        );
+        assert_eq!(blocks[3], Block::TurnEnd { duration_ms: 1200 });
+    }
+
+    #[test]
+    fn a_rewound_prompt_drops_its_abandoned_branch() {
+        let transcript = log(&[
+            user("1", None, json!("first")),
+            assistant("2", "1", json!({"type": "text", "text": "reply"})),
+            user("3", Some("2"), json!("typo prompt")),
+            user("4", Some("2"), json!("fixed prompt")),
+        ]);
+        let prompts: Vec<_> = transcript
+            .blocks()
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Prompt { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prompts, ["first", "fixed prompt"]);
+    }
+
+    #[test]
+    fn slash_commands_meta_and_reminders_are_cleaned_up() {
+        let transcript = log(&[
+            json!({"type": "user", "uuid": "0", "parentUuid": null, "isMeta": true, "message": {"content": "<local-command-caveat>x</local-command-caveat>"}}),
+            user(
+                "1",
+                Some("0"),
+                json!(
+                    "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>"
+                ),
+            ),
+            user(
+                "2",
+                Some("1"),
+                json!("<local-command-stdout>Set model to opus</local-command-stdout>"),
+            ),
+            user(
+                "3",
+                Some("2"),
+                json!("hello <system-reminder>secret</system-reminder> there"),
+            ),
+            user(
+                "4",
+                Some("3"),
+                json!([{"type": "text", "text": "[Request interrupted by user]"}]),
+            ),
+            json!({"type": "attachment", "uuid": "5", "parentUuid": "4", "attachment": {"type": "queued_command", "prompt": "also this"}}),
+        ]);
+        assert_eq!(
+            transcript.blocks(),
+            vec![
+                Block::Command {
+                    name: "/model".to_owned(),
+                    args: "opus".to_owned(),
+                    output: "Set model to opus".to_owned()
+                },
+                Block::Prompt {
+                    text: "hello  there".to_owned(),
+                    images: 0
+                },
+                Block::Notice {
+                    text: "Interrupted".to_owned()
+                },
+                Block::Prompt {
+                    text: "also this".to_owned(),
+                    images: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_split_across_reads_is_parsed_once_complete() {
+        let mut transcript = Transcript::default();
+        let line = serde_json::to_vec(&user("1", None, json!("hi"))).unwrap();
+        let (head, tail) = line.split_at(10);
+        assert!(!transcript.push_bytes(head));
+        let mut rest = tail.to_vec();
+        rest.push(b'\n');
+        assert!(transcript.push_bytes(&rest));
+        assert_eq!(transcript.blocks().len(), 1);
+    }
+
+    #[test]
+    fn sidechains_are_ignored() {
+        let transcript = log(&[
+            user("1", None, json!("main")),
+            json!({"type": "user", "uuid": "2", "parentUuid": "1", "isSidechain": true, "message": {"content": "side"}}),
+        ]);
+        assert_eq!(transcript.blocks().len(), 1);
+    }
+
+    #[test]
+    fn tool_titles_are_short_and_mcp_names_are_readable() {
+        assert_eq!(
+            tool_title("Read", &json!({"file_path": "/a/b.rs"})),
+            ("Read".to_owned(), "/a/b.rs".to_owned())
+        );
+        assert_eq!(
+            tool_title("Bash", &json!({"command": "ls\n-la"})),
+            ("Bash".to_owned(), "ls".to_owned())
+        );
+        assert_eq!(
+            tool_title("mcp__agtk__list_sessions", &json!({"filter": "x"})),
+            ("agtk: list_sessions".to_owned(), "x".to_owned())
+        );
+    }
+
+    #[test]
+    fn activity_summary_counts_by_kind() {
+        let call = |name: &str, is_error: bool| {
+            Step::Tool(ToolCall {
+                id: String::new(),
+                name: name.to_owned(),
+                input: Value::Null,
+                result: Some(ToolResult {
+                    text: String::new(),
+                    is_error,
+                }),
+            })
+        };
+        let steps = [
+            Step::Thinking("x".to_owned()),
+            call("Bash", false),
+            call("Bash", true),
+            call("Read", false),
+            call("Edit", false),
+        ];
+        assert_eq!(
+            activity_summary(&steps),
+            "2 commands · Read 1 file · Edited 1 file · 1 failed"
+        );
+        assert_eq!(
+            activity_summary(&[Step::Thinking("x".to_owned())]),
+            "Thought"
+        );
+    }
+}

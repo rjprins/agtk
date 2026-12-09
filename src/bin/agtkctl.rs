@@ -439,6 +439,7 @@ fn parse_ui_surface(value: &str) -> Result<UiSurface, Failure> {
         "claude-models" => Ok(UiSurface::ClaudeModels),
         "close-session" => Ok(UiSurface::CloseSession),
         "focus" => Ok(UiSurface::Focus),
+        "reader" => Ok(UiSurface::Reader),
         _ => Err(Failure::Usage(format!("unknown UI surface: {value}"))),
     }
 }

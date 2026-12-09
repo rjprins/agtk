@@ -4,7 +4,7 @@
 #
 # Usage: scripts/ui-preview.sh [--dark] [--keep] [--font-size N] [SURFACE...]
 #   SURFACE: main status changes files brief launch appearance shortcuts history search worktrees agents
-#            pull-requests review-settings claude-models close-session focus (default: all)
+#            pull-requests review-settings claude-models close-session focus reader (default: all)
 #   --keep   leave the instance running and print how to drive it
 set -euo pipefail
 
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift
 done
-((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts history search worktrees agents pull-requests review-settings claude-models close-session focus)
+((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts history search worktrees agents pull-requests review-settings claude-models close-session focus reader)
 
 command -v mutter >/dev/null || { echo "ui-preview needs mutter" >&2; exit 1; }
 "$repo/scripts/build-viewer.sh"
@@ -130,6 +130,21 @@ printf '%s\n' \
 printf '%s\n' \
   "{\"type\":\"user\",\"sessionId\":\"claude-preview-1\",\"cwd\":\"$feature\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Explain why the cursor test is flaky\"}]}}" \
   > "$work/claude/projects/demo/claude-preview-1.jsonl"
+# A conversation for the reader view of the Claude session.
+cat > "$work/claude/projects/demo/reader-preview-1.jsonl" <<JSONL
+{"type":"user","uuid":"r1","parentUuid":null,"message":{"role":"user","content":"Make the orders endpoint use cursor pagination. Keep the old offset parameter working for now."}}
+{"type":"assistant","uuid":"r2","parentUuid":"r1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Look at the endpoint and its tests first."}]}}
+{"type":"assistant","uuid":"r3","parentUuid":"r2","message":{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"$project/src/orders.py"}}]}}
+{"type":"user","uuid":"r4","parentUuid":"r3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"1\tdef fetch_orders(cursor=None):\n2\t    return query_orders(cursor=cursor)"}]}}
+{"type":"assistant","uuid":"r5","parentUuid":"r4","message":{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"pytest tests/test_orders.py -q","description":"Run the orders tests"}}]}}
+{"type":"user","uuid":"r6","parentUuid":"r5","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":"FAILED tests/test_orders.py::test_offset - KeyError: 'limit'"}]}}
+{"type":"assistant","uuid":"r7","parentUuid":"r6","message":{"role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Edit","input":{"file_path":"$project/src/orders.py","old_string":"def fetch_orders(cursor=None):","new_string":"def fetch_orders(cursor=None, offset=None, page_size=50):"}}]}}
+{"type":"user","uuid":"r8","parentUuid":"r7","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"The file was updated."}]}}
+{"type":"assistant","uuid":"r9","parentUuid":"r8","message":{"role":"assistant","content":[{"type":"text","text":"The endpoint now pages with a **cursor**, and \`offset\` still works:\n\n1. \`fetch_orders\` takes \`cursor\` and \`page_size\`.\n2. An \`offset\` call is turned into a cursor, so old clients keep working.\n3. The response carries \`next_cursor\`.\n\n| Parameter | Status |\n|---|---|\n| \`cursor\` | new |\n| \`offset\` | deprecated |\n\n\`\`\`python\ndef next_cursor(rows):\n    return rows[-1].id if rows else None\n\`\`\`\n\nThe failing \`test_offset\` passes again."}]}}
+{"type":"system","subtype":"turn_duration","durationMs":48000,"uuid":"r10","parentUuid":"r9"}
+{"type":"user","uuid":"r11","parentUuid":"r10","message":{"role":"user","content":"Nice. Should we log a warning when someone still uses offset?"}}
+{"type":"assistant","uuid":"r12","parentUuid":"r11","message":{"role":"assistant","content":[{"type":"text","text":"Yes, once per client rather than on every call. A warning on every request would flood the logs during the migration.\n\nI'd add it next to the conversion, with the client id in the message, so you can see who still has to move."}]}}
+JSONL
 
 export WAYLAND_DISPLAY="$display" GDK_BACKEND=wayland GSK_RENDERER=cairo
 export AGTK_INSTANCE=preview AGTK_RUNTIME_ROOT="$runtime" AGTK_STATE_ROOT="$work/state"
@@ -238,6 +253,9 @@ for surface in "${surfaces[@]}"; do
       {"id":"gmail:1","section":"Waiting on you","text":"Invoice from the landlord needs an answer","link":"https://mail.google.com/mail/u/0/#inbox/1"},
       {"id":"todoist:7","section":"Tasks","text":"Renew passport"}]}' >/dev/null
     ctl brief >/dev/null
+  fi
+  if [[ $surface == reader ]]; then
+    printf '%s\n' '{"session_id":"reader-preview-1"}' | ctl session state "$main_id" ready --hook-input >/dev/null
   fi
   if [[ $surface == focus ]]; then
     # The banner over the session list, then the dialog over it.
