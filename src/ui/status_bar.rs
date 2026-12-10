@@ -181,7 +181,12 @@ pub(super) struct StatusBar {
     pub account: Segment,
     pub session: Segment,
     context: ContextMeter,
+    /// Shows the session's model and effort, and opens the Claude Model dialog.
+    pub model_button: gtk::Button,
     model: gtk::Label,
+    /// Whether the selected session is a live Claude session.
+    model_choosable: Rc<Cell<bool>>,
+    model_known: Rc<Cell<bool>>,
     pub system: Segment,
     collector: Rc<RefCell<Option<Collector>>>,
     io: IoWorker,
@@ -215,13 +220,27 @@ impl StatusBar {
         session.content.append(&context.root);
         let model = gtk::Label::new(None);
         model.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        model.set_margin_start(8);
-        model.add_css_class("dim-label");
-        model.set_visible(false);
-        session.content.append(&model);
+        let model_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        model_content.append(&gtk::Image::from_icon_name(
+            "power-profile-performance-symbolic",
+        ));
+        model_content.append(&model);
+        let model_button = gtk::Button::builder()
+            .child(&model_content)
+            .has_frame(false)
+            .sensitive(false)
+            .visible(false)
+            .build();
+        model_button.set_widget_name("session-model");
+        model_button.add_css_class("model-chooser");
+        model_button.set_tooltip_text(Some("Choose a Claude model and effort"));
+        // The layout centers its middle child under the terminal.
+        let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        center.append(&session.button);
+        center.append(&model_button);
         let system = Segment::new("system-usage", "CPU — · RAM —", "computer-symbolic");
         root.append(&account.button);
-        root.append(&session.button);
+        root.append(&center);
         root.append(&system.button);
         let terminal = terminal.downgrade();
         root.add_tick_callback(move |root, _| {
@@ -237,7 +256,10 @@ impl StatusBar {
             account,
             session,
             context,
+            model_button,
             model,
+            model_choosable: Rc::new(Cell::new(false)),
+            model_known: Rc::new(Cell::new(false)),
             system,
             collector: Rc::new(RefCell::new(Some(Collector::default()))),
             io: IoWorker::default(),
@@ -259,18 +281,38 @@ impl StatusBar {
     ) {
         self.session.set(text, details);
         self.context.set(context_used);
-        self.model.set_visible(model.is_some());
-        self.model.set_text(model.unwrap_or_default());
-        let mut label = text.to_owned();
         if let Some(used) = context_used {
-            label.push_str(&format!(", {used:.0}% of context used"));
+            self.session
+                .button
+                .update_property(&[gtk::accessible::Property::Label(&format!(
+                    "{text}, {used:.0}% of context used"
+                ))]);
         }
-        if let Some(model) = model {
-            label.push_str(&format!(", {model}"));
-        }
-        self.session
-            .button
-            .update_property(&[gtk::accessible::Property::Label(&label)]);
+        self.model.set_text(model.unwrap_or("Model"));
+        self.model_known.set(model.is_some());
+        self.sync_model_button();
+    }
+
+    /// Lets the model button open the Claude Model dialog, for a live Claude session.
+    pub fn set_model_choosable(&self, choosable: bool) {
+        self.model_choosable.set(choosable);
+        self.sync_model_button();
+    }
+
+    fn sync_model_button(&self) {
+        let choosable = self.model_choosable.get();
+        self.model_button
+            .set_visible(self.model_known.get() || choosable);
+        let label = self.model.text();
+        self.model_button
+            .update_property(&[gtk::accessible::Property::Label(&format!(
+                "Model and effort: {label}"
+            ))]);
+        self.model_button.set_tooltip_text(Some(if choosable {
+            "Choose a Claude model and effort"
+        } else {
+            "The model and effort this session last ran with"
+        }));
     }
 }
 

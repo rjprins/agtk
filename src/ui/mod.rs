@@ -152,7 +152,7 @@ struct Workspace {
     menus: menus::Menus,
     claude_model_button: gtk::Button,
     claude_model_window: modal::Modal,
-    claude_model_list: gtk::ListBox,
+    claude_model_chooser: claude_ui::ClaudeModelChooser,
     selected_claude_preset: Rc<Cell<i32>>,
     prs: azure_ui::PrDialog,
     launch_button: gtk::Button,
@@ -759,17 +759,7 @@ fn build_window(shared: SharedState) -> Workspace {
     new_shell.add_css_class("flat");
     new_shell.set_tooltip_text(Some("Start a shell session"));
     let menus = menus::Menus::build();
-    let claude_model_list = boxed_list();
-    let claude_model_surface = dialog_page(
-        &claude_model_list,
-        "Ctrl+Shift+M moves to the next preset and Enter applies it.",
-    );
-    let claude_model_button = gtk::Button::builder()
-        .icon_name("power-profile-performance-symbolic")
-        .sensitive(false)
-        .build();
-    claude_model_button.set_visible(false);
-    claude_model_button.set_tooltip_text(Some("Choose a Claude model and effort preset"));
+    let claude_model_chooser = claude_ui::ClaudeModelChooser::build();
 
     let launch_button = gtk::Button::builder()
         .icon_name("list-add-symbolic")
@@ -837,13 +827,11 @@ fn build_window(shared: SharedState) -> Workspace {
     sidebar_bar.pack_start(&launch_button);
     sidebar_bar.pack_end(&sidebar_controls);
 
-    session_context_bar.append(&claude_model_button);
     tabs_bar.pack_end(&menus.git_button);
     tabs_bar.pack_end(&menus.share_clipboard_button);
     session_context_bar.append(&history_button);
     session_context_bar.append(&search_button);
     // Header bars only flatten their direct children, and these sit in a box.
-    claude_model_button.add_css_class("flat");
     history_button.add_css_class("flat");
     search_button.add_css_class("flat");
     // Kept for the inspection tree; nothing needs an off-screen anchor any more.
@@ -863,6 +851,7 @@ fn build_window(shared: SharedState) -> Workspace {
 
     let overlay = adw::ToastOverlay::new();
     let status_bar = status_bar::StatusBar::new(&stack);
+    let claude_model_button = status_bar.model_button.clone();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     split.set_vexpand(true);
     body.append(&split);
@@ -900,8 +889,13 @@ fn build_window(shared: SharedState) -> Workspace {
     changes_narrow.add_setter(&changes.split, "collapsed", Some(&true.to_value()));
     window.add_breakpoint(changes_narrow);
 
-    let claude_model_window =
-        modal::Modal::new(&window, "Claude Model", 520, 340, &claude_model_surface);
+    let claude_model_window = modal::Modal::new(
+        &window,
+        "Claude Model",
+        520,
+        600,
+        &claude_model_chooser.page,
+    );
     let launch = launch_ui::LaunchDialog::build(&window);
     let worktrees = worktrees_ui::WorktreeDialog::build(&window);
     let history_window = modal::Modal::new(&window, "Prompt History", 1100, 800, &history_surface);
@@ -1004,7 +998,7 @@ fn build_window(shared: SharedState) -> Workspace {
         menus,
         claude_model_button,
         claude_model_window,
-        claude_model_list,
+        claude_model_chooser,
         selected_claude_preset: Rc::new(Cell::new(0)),
         prs,
         launch_button,
@@ -1058,6 +1052,11 @@ fn build_window(shared: SharedState) -> Workspace {
     workspace
         .claude_model_button
         .connect_clicked(move |_| dialog_workspace.open_or_cycle_claude_presets());
+    let dialog_workspace = workspace.clone();
+    workspace
+        .claude_model_chooser
+        .apply
+        .connect_activated(move |_| dialog_workspace.apply_chosen_claude_model());
     let dialog_workspace = workspace.clone();
     workspace.launch_button.connect_clicked(move |_| {
         dialog_workspace.prepare_launch_panel();
