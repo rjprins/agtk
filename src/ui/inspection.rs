@@ -734,19 +734,6 @@ impl Workspace {
                                         children: Vec::new(),
                                     },
                                     UiNode {
-                                        id: "claude-model".to_owned(),
-                                        role: "button".to_owned(),
-                                        label: Some("Claude model presets".to_owned()),
-                                        is_visible: self.claude_model_button.is_visible(),
-                                        is_enabled: self.claude_model_button.is_sensitive(),
-                                        is_selected: self.claude_model_window.is_visible(),
-                                        bounds: widget_bounds(
-                                            &self.claude_model_button,
-                                            &self.window,
-                                        ),
-                                        children: Vec::new(),
-                                    },
-                                    UiNode {
                                         id: "search".to_owned(),
                                         role: "button".to_owned(),
                                         label: Some("Search terminal".to_owned()),
@@ -931,6 +918,16 @@ impl Workspace {
                 bounds: widget_bounds(&segment.button, &self.window),
                 children: Vec::new(),
             })
+            .chain([UiNode {
+                id: "claude-model".to_owned(),
+                role: "button".to_owned(),
+                label: Some("Claude model and effort".to_owned()),
+                is_visible: self.claude_model_button.is_visible(),
+                is_enabled: self.claude_model_button.is_sensitive(),
+                is_selected: self.claude_model_window.is_visible(),
+                bounds: widget_bounds(&self.claude_model_button, &self.window),
+                children: Vec::new(),
+            }])
             .collect(),
         });
         if let Some(prompt) = self.resume_prompt.borrow().as_ref() {

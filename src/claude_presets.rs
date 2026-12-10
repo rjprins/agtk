@@ -19,6 +19,16 @@ pub enum ClaudeEffort {
 }
 
 impl ClaudeEffort {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Xhigh,
+        Self::Max,
+        Self::Ultracode,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -64,17 +74,19 @@ impl ClaudeModelPreset {
         {
             return Err("preset name must be 1 to 80 printable characters".into());
         }
-        if self.model.trim() != self.model
-            || !(1..=200).contains(&self.model.chars().count())
-            || self
-                .model
-                .chars()
-                .any(|character| character.is_whitespace() || character.is_control())
-        {
+        if !valid_model(&self.model) {
             return Err("preset model must be one printable terminal argument".into());
         }
         Ok(())
     }
+}
+
+/// True when `model` is one printable argument for Claude Code's `/model`.
+pub fn valid_model(model: &str) -> bool {
+    (1..=200).contains(&model.chars().count())
+        && !model
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

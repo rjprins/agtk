@@ -1,6 +1,141 @@
 use super::*;
-use crate::claude_presets::{ClaudeModelPreset, ClaudePresetPreferences};
+use crate::agent_models;
+use crate::claude_presets::{
+    ClaudeEffort, ClaudeModelPreset, ClaudePresetPreferences, valid_model,
+};
 use crate::control::{ClaudePresetApplyParams, ClaudePresetsSetParams};
+use crate::providers::DiscoveryRoots;
+
+/// The model row's choice that leaves the model as it is.
+const KEEP: &str = "";
+/// The model row's choice that reveals an entry for any model ID.
+const OTHER: &str = "other";
+
+/// The Claude Model dialog: presets, then any model and effort.
+#[derive(Clone)]
+pub(super) struct ClaudeModelChooser {
+    pub page: adw::PreferencesPage,
+    pub presets: gtk::ListBox,
+    model: adw::ComboRow,
+    /// What `/model` gets for each row of `model`.
+    models: Rc<Vec<String>>,
+    custom_model: adw::EntryRow,
+    effort: adw::ComboRow,
+    pub apply: adw::ButtonRow,
+}
+
+impl ClaudeModelChooser {
+    pub fn build() -> Self {
+        let presets = boxed_list();
+        let page = dialog_page(
+            &presets,
+            "Ctrl+Shift+M moves to the next preset and Enter applies it.",
+        );
+        let mut models = vec![KEEP.to_owned(), "default".to_owned()];
+        let mut labels = vec!["Keep current model".to_owned(), "Agent default".to_owned()];
+        // The codex home only matters to Codex's own list.
+        for option in agent_models::model_options(
+            SessionKind::Claude,
+            &DiscoveryRoots::from_environment().codex_home_dir,
+        )
+        .into_iter()
+        .filter(|option| !option.value.is_empty())
+        {
+            labels.push(format!("{} ({})", option.label, option.value));
+            models.push(option.value);
+        }
+        models.push(OTHER.to_owned());
+        labels.push("Other model ID…".to_owned());
+        let model = adw::ComboRow::builder()
+            .title("Model")
+            .model(&gtk::StringList::new(
+                &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+            ))
+            .build();
+        let custom_model = adw::EntryRow::builder()
+            .title("Model ID, such as claude-opus-5-5")
+            .visible(false)
+            .build();
+        let mut efforts = vec!["Keep current effort"];
+        efforts.extend(ClaudeEffort::ALL.map(ClaudeEffort::as_str));
+        let effort = adw::ComboRow::builder()
+            .title("Effort")
+            .model(&gtk::StringList::new(&efforts))
+            .build();
+        let apply = adw::ButtonRow::builder()
+            .title("Apply to this session")
+            .sensitive(false)
+            .build();
+        apply.add_css_class("suggested-action");
+        let group = adw::PreferencesGroup::builder()
+            .title("Any model and effort")
+            .description("Sends /model and /effort to the selected Claude session.")
+            .build();
+        group.add(&model);
+        group.add(&custom_model);
+        group.add(&effort);
+        group.add(&apply);
+        page.add(&group);
+        let chooser = Self {
+            page,
+            presets,
+            model,
+            models: Rc::new(models),
+            custom_model,
+            effort,
+            apply,
+        };
+        let update = {
+            let chooser = chooser.clone();
+            move || {
+                chooser
+                    .custom_model
+                    .set_visible(chooser.selected_model() == OTHER);
+                chooser.apply.set_sensitive(chooser.commands().is_some());
+            }
+        };
+        let on_model = update.clone();
+        chooser.model.connect_selected_notify(move |_| on_model());
+        let on_effort = update.clone();
+        chooser.effort.connect_selected_notify(move |_| on_effort());
+        chooser.custom_model.connect_changed(move |_| update());
+        chooser
+    }
+
+    fn selected_model(&self) -> &str {
+        self.models
+            .get(self.model.selected() as usize)
+            .map_or(KEEP, String::as_str)
+    }
+
+    /// The commands the choice sends, or none when it changes nothing or the
+    /// typed model ID is not one argument.
+    fn commands(&self) -> Option<Vec<String>> {
+        let mut commands = Vec::new();
+        let model = match self.selected_model() {
+            OTHER => {
+                let typed = self.custom_model.text();
+                let typed = typed.trim();
+                if !valid_model(typed) {
+                    return None;
+                }
+                Some(typed.to_owned())
+            }
+            KEEP => None,
+            model => Some(model.to_owned()),
+        };
+        if let Some(model) = model {
+            commands.push(format!("/model {model}\r"));
+        }
+        if let Some(effort) = (self.effort.selected() as usize)
+            .checked_sub(1)
+            .and_then(|index| ClaudeEffort::ALL.get(index))
+        {
+            commands.push(format!("/effort {}\r", effort.as_str()));
+        }
+        (!commands.is_empty()).then_some(commands)
+    }
+}
 
 impl Workspace {
     pub(super) fn handle_claude_control(&self, pending: PendingRequest) {
@@ -113,16 +248,7 @@ impl Workspace {
             );
             return;
         };
-        let terminal = self
-            .sessions
-            .borrow()
-            .get(&params.session_id)
-            .filter(|session| {
-                session.record.kind == SessionKind::Claude
-                    && session.record.state != SessionState::Exited
-            })
-            .map(|session| session.terminal.clone());
-        let Some(terminal) = terminal else {
+        if !self.send_claude_commands(&params.session_id, &preset.commands()) {
             self.report_failure(
                 pending,
                 ErrorCode::OperationRefused,
@@ -130,11 +256,7 @@ impl Workspace {
                 params.session_id,
             );
             return;
-        };
-        for command in preset.commands() {
-            terminal.feed_child(command.as_bytes());
         }
-        self.mark_agent_busy(&params.session_id);
         if let Some(pending) = pending {
             let id = pending.request.id.clone();
             let _ = pending.respond(ControlResponse::success(
@@ -145,6 +267,41 @@ impl Workspace {
                     "commandsSent": 2
                 }),
             ));
+        }
+    }
+
+    /// Types `commands` into a live Claude session; false when there is none.
+    fn send_claude_commands(&self, session_id: &str, commands: &[String]) -> bool {
+        let terminal = self
+            .sessions
+            .borrow()
+            .get(session_id)
+            .filter(|session| {
+                session.record.kind == SessionKind::Claude
+                    && session.record.state != SessionState::Exited
+            })
+            .map(|session| session.terminal.clone());
+        let Some(terminal) = terminal else {
+            return false;
+        };
+        for command in commands {
+            terminal.feed_child(command.as_bytes());
+        }
+        self.mark_agent_busy(session_id);
+        true
+    }
+
+    /// Sends the dialog's own model and effort to the selected session.
+    pub(super) fn apply_chosen_claude_model(&self) {
+        let Some(commands) = self.claude_model_chooser.commands() else {
+            return;
+        };
+        let Some(session_id) = self.selected_session_id() else {
+            return;
+        };
+        self.claude_model_window.hide();
+        if !self.send_claude_commands(&session_id, &commands) {
+            self.show_error("Model changes apply only to live Claude sessions");
         }
     }
 
@@ -180,7 +337,7 @@ impl Workspace {
         }
         let count = self.claude_presets.borrow().presets.len();
         if count == 0 {
-            self.show_error("No Claude model presets are configured");
+            self.claude_model_window.present();
             return;
         }
         let was_visible = self.claude_model_window.is_visible();
@@ -206,9 +363,8 @@ impl Workspace {
                     && session.record.state != SessionState::Exited
             })
         });
-        self.claude_model_button.set_visible(selected_is_claude);
-        self.claude_model_button
-            .set_sensitive(selected_is_claude && !self.claude_presets.borrow().presets.is_empty());
+        self.claude_model_button.set_sensitive(selected_is_claude);
+        self.status_bar.set_model_choosable(selected_is_claude);
         if !selected_is_claude {
             self.claude_model_window.hide();
         }
@@ -222,8 +378,8 @@ impl Workspace {
 
     /// This window's part of `render_claude_preset_menu`.
     pub(super) fn window_render_claude_preset_menu(&self) {
-        while let Some(child) = self.claude_model_list.first_child() {
-            self.claude_model_list.remove(&child);
+        while let Some(child) = self.claude_model_chooser.presets.first_child() {
+            self.claude_model_chooser.presets.remove(&child);
         }
         for preset in self.claude_presets.borrow().presets.clone() {
             let row = adw::ActionRow::builder()
@@ -250,7 +406,7 @@ impl Workspace {
                     None,
                 );
             });
-            self.claude_model_list.append(&row);
+            self.claude_model_chooser.presets.append(&row);
         }
     }
 
@@ -259,7 +415,7 @@ impl Workspace {
             return;
         }
         let index = self.selected_claude_preset.get().max(0);
-        if let Some(row) = self.claude_model_list.row_at_index(index) {
+        if let Some(row) = self.claude_model_chooser.presets.row_at_index(index) {
             row.grab_focus();
         }
     }
