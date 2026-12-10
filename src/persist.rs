@@ -47,9 +47,6 @@ pub struct SessionRecord {
     /// True once the user named the session, as opposed to a generated name.
     #[serde(default)]
     pub renamed: bool,
-    /// A Claude session shows its reader view rather than its terminal.
-    #[serde(default)]
-    pub reader_view: bool,
 }
 
 impl SessionRecord {
@@ -70,7 +67,6 @@ impl SessionRecord {
             state_changed_at: 0,
             position: 0,
             renamed: false,
-            reader_view: false,
         }
     }
 }

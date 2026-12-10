@@ -187,12 +187,12 @@ Sessions do not survive a reboot, and terminal scrollback is not saved. After a 
 
 A Claude session can show its conversation instead of its terminal: Claude's answers as prose in the UI font, your prompts as tinted bubbles, and tool calls folded into one quiet line per run.
 
-- Click the reader button in the header or press `Ctrl+Shift+T` to switch between the reader and the terminal. Each session remembers its choice. A new Claude session opens in the reader when the selected one shows it.
+- Click the reader button in the header or press `Ctrl+Shift+T` to switch between the reader and the terminal. The choice holds for every Claude session, in every window, and is kept across restarts.
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
 - Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude.
 - The Claude terminal keeps running underneath. When Claude asks for permission or shows a dialog, the reader says so; open the terminal to answer. Slash commands that open a menu also need the terminal.
-- `agtkctl ui show reader` opens the reader for the selected Claude session.
+- `agtkctl ui show reader` switches Claude sessions to the reader.
 
 ### Pinned session
 

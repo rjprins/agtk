@@ -183,7 +183,7 @@ struct Workspace {
     sidebar_header: gtk::Box,
     sidebar_controls: gtk::Box,
     sidebar_toggle: gtk::Button,
-    /// Switches a Claude session between its reader and its terminal.
+    /// Switches Claude sessions between their reader and their terminal.
     reader_toggle: gtk::ToggleButton,
     /// Set while the toggle follows the selection, so that is no click.
     reader_toggle_syncing: Rc<Cell<bool>>,
@@ -255,6 +255,8 @@ struct Workspace {
     brief: Rc<RefCell<crate::brief::Brief>>,
     /// Whether the Brief page lists its hidden items.
     brief_hidden_expanded: Rc<Cell<bool>>,
+    /// Claude sessions show their reader rather than their terminal.
+    reader_view: Rc<Cell<bool>>,
     /// The Brief sections the user collapsed, by name.
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
     /// The open comment boxes, by item id.
@@ -313,6 +315,7 @@ struct SharedState {
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
     brief: Rc<RefCell<crate::brief::Brief>>,
     brief_hidden_expanded: Rc<Cell<bool>>,
+    reader_view: Rc<Cell<bool>>,
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
     windows: Rc<RefCell<Vec<Workspace>>>,
     last_active_window: Rc<Cell<u64>>,
@@ -359,6 +362,7 @@ impl SharedState {
             claude_presets: Rc::default(),
             brief: Rc::default(),
             brief_hidden_expanded: Rc::default(),
+            reader_view: Rc::default(),
             brief_collapsed_sections: Rc::default(),
             windows: Rc::default(),
             last_active_window: Rc::default(),
@@ -401,6 +405,7 @@ impl SharedState {
             claude_presets: workspace.claude_presets.clone(),
             brief: workspace.brief.clone(),
             brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
+            reader_view: workspace.reader_view.clone(),
             brief_collapsed_sections: workspace.brief_collapsed_sections.clone(),
             windows: workspace.windows.clone(),
             last_active_window: workspace.last_active_window.clone(),
@@ -951,6 +956,7 @@ fn build_window(shared: SharedState) -> Workspace {
         claude_presets: shared.claude_presets,
         brief: shared.brief,
         brief_hidden_expanded: shared.brief_hidden_expanded,
+        reader_view: shared.reader_view,
         brief_collapsed_sections: shared.brief_collapsed_sections,
         windows: shared.windows,
         window_id: next_window_id(),

@@ -206,6 +206,10 @@ impl Workspace {
                     .preference(brief_ui::HIDDEN_EXPANDED_PREFERENCE)?
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                let reader_view = store
+                    .preference(reader_ui::READER_VIEW_PREFERENCE)?
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
                 let brief_collapsed_sections = store.preference_or_default::<BTreeSet<String>>(
                     brief_ui::COLLAPSED_SECTIONS_PREFERENCE,
                 )?;
@@ -325,6 +329,7 @@ impl Workspace {
                     claude_presets,
                     brief,
                     brief_hidden_expanded,
+                    reader_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -360,6 +365,7 @@ impl Workspace {
                     claude_presets,
                     brief,
                     brief_hidden_expanded,
+                    reader_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -397,6 +403,7 @@ impl Workspace {
                     workspace.update_pr_indicator();
                     workspace.load_claude_presets(claude_presets);
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
+                    workspace.reader_view.set(reader_view);
                     *workspace.brief_collapsed_sections.borrow_mut() = brief_collapsed_sections;
                     workspace.load_brief(brief);
                     {
@@ -604,7 +611,6 @@ impl Workspace {
         let host_binary = self.host_binary.clone();
         let agtkctl = sibling_binary("agtkctl");
         let projects = self.projects.borrow().clone();
-        let reader_view = self.reader_is_preferred();
         self.run_io(
             move || {
                 let plan = SessionLaunchPlan::new(params)?;
@@ -626,7 +632,6 @@ impl Workspace {
                 record.project_root = plan.project_root;
                 record.worktree_path = plan.worktree_path;
                 record.conversation_id = conversation_id;
-                record.reader_view = reader_view && record.kind == SessionKind::Claude;
                 record.position = position;
                 record.state = SessionState::Reconnecting;
                 store.save_session(&record)?;
@@ -1449,7 +1454,7 @@ impl Workspace {
         let (terminal_page, comment_box) = self.terminal_page_with_comments(&terminal, &id);
         let reader = (record.kind == SessionKind::Claude).then(|| {
             let base_dir = record.worktree_path.clone().or_else(|| record.cwd.clone());
-            self.build_reader(&id, &terminal, &terminal_page, base_dir, record.reader_view)
+            self.build_reader(&id, &terminal, &terminal_page, base_dir)
         });
         let page = reader
             .as_ref()

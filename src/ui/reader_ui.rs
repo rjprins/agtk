@@ -28,6 +28,8 @@ const INITIAL_BLOCKS: usize = 120;
 const MAX_OUTPUT_LINES: usize = 120;
 const MAX_OUTPUT_CHARS: usize = 8_000;
 const READER_STACK_NAME: &str = "agtk-reader-stack";
+/// Claude sessions show their reader rather than their terminal, in every window.
+pub(super) const READER_VIEW_PREFERENCE: &str = "readerView";
 
 thread_local! {
     /// Each reader's page stack with its composer, so code that focuses a
@@ -400,10 +402,6 @@ impl Reader {
 
     pub(super) fn page(&self) -> gtk::Widget {
         self.0.stack.clone().upcast()
-    }
-
-    pub(super) fn is_showing(&self) -> bool {
-        self.0.stack.visible_child_name().as_deref() == Some("reader")
     }
 
     pub(super) fn show(&self, reader: bool) {
@@ -1080,9 +1078,8 @@ impl Workspace {
         terminal: &vte::Terminal,
         terminal_page: &gtk::Widget,
         base_dir: Option<PathBuf>,
-        show: bool,
     ) -> Reader {
-        let reader = Reader::new(terminal_page, base_dir, show);
+        let reader = Reader::new(terminal_page, base_dir, self.reader_view.get());
         let conversation_workspace = self.clone();
         let conversation_id = id.to_owned();
         let submit_workspace = self.clone();
@@ -1107,75 +1104,68 @@ impl Workspace {
                 }
             },
             move || interrupt_terminal.feed_child(b"\x1b"),
-            move || terminal_workspace.show_reader(&terminal_id, false),
+            move || terminal_workspace.show_reader(Some(&terminal_id), false),
         );
         reader
     }
 
-    /// Shows a Claude session's reader, or its terminal, and remembers the choice.
-    pub(super) fn show_reader(&self, id: &str, show: bool) {
-        let (reader, terminal, record) = {
-            let mut sessions = self.sessions.borrow_mut();
-            let Some(session) = sessions.get_mut(id) else {
-                return;
-            };
-            let Some(reader) = session.reader.clone() else {
-                return;
-            };
-            session.record.reader_view = show;
-            (reader, session.terminal.clone(), session.record.clone())
+    /// Shows every Claude session's reader, or its terminal, and remembers the
+    /// choice. The session with `focus` takes the keyboard.
+    pub(super) fn show_reader(&self, focus: Option<&str>, show: bool) {
+        self.reader_view.set(show);
+        let (readers, focused) = {
+            let sessions = self.sessions.borrow();
+            let readers = sessions
+                .values()
+                .filter_map(|session| session.reader.clone())
+                .collect::<Vec<_>>();
+            let focused = focus
+                .and_then(|id| sessions.get(id))
+                .and_then(|session| Some((session.reader.clone()?, session.terminal.clone())));
+            (readers, focused)
         };
-        reader.show(show);
-        self.persist_record(record);
+        for reader in readers {
+            reader.show(show);
+        }
+        self.save_preference(READER_VIEW_PREFERENCE, serde_json::json!(show));
         for window in self.all_windows() {
             window.sync_reader_toggle();
         }
-        if show {
-            reader.focus_composer();
-        } else {
-            terminal.grab_focus();
+        match focused {
+            Some((reader, _)) if show => reader.focus_composer(),
+            Some((_, terminal)) => {
+                terminal.grab_focus();
+            }
+            None => {}
         }
     }
 
-    /// Switches the focused Claude session between its reader and terminal.
+    /// Switches Claude sessions between reader and terminal, from the focused one.
     pub(super) fn toggle_reader(&self) {
         let Some(id) = self.focused_session_id() else {
             return;
         };
-        let showing = self
+        let has_reader = self
             .sessions
             .borrow()
             .get(&id)
-            .and_then(|session| session.reader.as_ref().map(Reader::is_showing));
-        if let Some(showing) = showing {
-            self.show_reader(&id, !showing);
+            .is_some_and(|session| session.reader.is_some());
+        if has_reader {
+            self.show_reader(Some(&id), !self.reader_view.get());
         }
-    }
-
-    /// Whether a new Claude session opens in the reader: it does when the one
-    /// you are looking at shows its reader.
-    pub(super) fn reader_is_preferred(&self) -> bool {
-        let Some(id) = self.selected_session_id() else {
-            return false;
-        };
-        self.sessions
-            .borrow()
-            .get(&id)
-            .and_then(|session| session.reader.as_ref().map(Reader::is_showing))
-            .unwrap_or(false)
     }
 
     /// Shows the header's reader toggle for a selected Claude session.
     pub(super) fn sync_reader_toggle(&self) {
-        let showing = self.selected_session_id().and_then(|id| {
+        let has_reader = self.selected_session_id().is_some_and(|id| {
             self.sessions
                 .borrow()
                 .get(&id)
-                .and_then(|session| session.reader.as_ref().map(Reader::is_showing))
+                .is_some_and(|session| session.reader.is_some())
         });
         self.reader_toggle_syncing.set(true);
-        self.reader_toggle.set_visible(showing.is_some());
-        self.reader_toggle.set_active(showing.unwrap_or(false));
+        self.reader_toggle.set_visible(has_reader);
+        self.reader_toggle.set_active(self.reader_view.get());
         self.reader_toggle_syncing.set(false);
     }
 
@@ -1185,9 +1175,8 @@ impl Workspace {
             if workspace.reader_toggle_syncing.get() {
                 return;
             }
-            if let Some(id) = workspace.selected_session_id() {
-                workspace.show_reader(&id, toggle.is_active());
-            }
+            let id = workspace.selected_session_id();
+            workspace.show_reader(id.as_deref(), toggle.is_active());
         });
     }
 }
