@@ -166,7 +166,8 @@ impl TerminalComment {
                 self.extension.set_visible(true);
             }
             Clip::Png(_) => {
-                self.name.set_text(&format!("{NOTES_DIR}/{}.png", paste.stem));
+                self.name
+                    .set_text(&format!("{NOTES_DIR}/{}.png", paste.stem));
                 self.extension.set_visible(false);
             }
         }
@@ -561,7 +562,9 @@ fn clean_extension(typed: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .chars()
-        .filter(|character| character.is_alphanumeric() || matches!(character, '-' | '_' | '+' | '.'))
+        .filter(|character| {
+            character.is_alphanumeric() || matches!(character, '-' | '_' | '+' | '.')
+        })
         .collect();
     let extension = extension.trim_matches('.');
     if extension.is_empty() {
@@ -663,7 +666,10 @@ mod tests {
         let first = free_path(&folder, "paste-x", "txt");
         assert_eq!(first, folder.join("paste-x.txt"));
         std::fs::write(&first, "taken").unwrap();
-        assert_eq!(free_path(&folder, "paste-x", "txt"), folder.join("paste-x-2.txt"));
+        assert_eq!(
+            free_path(&folder, "paste-x", "txt"),
+            folder.join("paste-x-2.txt")
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
