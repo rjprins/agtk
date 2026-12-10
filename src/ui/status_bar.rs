@@ -221,10 +221,10 @@ impl StatusBar {
         let model = gtk::Label::new(None);
         model.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let model_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        model_content.append(&model);
         model_content.append(&gtk::Image::from_icon_name(
             "power-profile-performance-symbolic",
         ));
-        model_content.append(&model);
         let model_button = gtk::Button::builder()
             .child(&model_content)
             .has_frame(false)
