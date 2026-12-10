@@ -27,5 +27,6 @@ Decisions:
    pulldown-cmark, not WebKit: it matches the rest of the chrome and costs
    no web process per session. Only blocks that changed are rebuilt, and a
    growing run of tool calls updates in place so unfolded calls stay open.
-6. Each session's choice is kept in its record (`readerView`). A new Claude
-   session opens in the reader when the selected session shows it.
+6. The choice is one global preference (`readerView`): every Claude session,
+   in every window, shows the reader or the terminal together. A choice per
+   session made switching sessions jump between the two.

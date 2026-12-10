@@ -341,8 +341,8 @@ impl Workspace {
                                 .get(id)
                                 .is_some_and(|session| session.reader.is_some())
                         });
-                        if let Some(id) = id.filter(|_| has_reader) {
-                            self.show_reader(&id, true);
+                        if has_reader {
+                            self.show_reader(id.as_deref(), true);
                         }
                         has_reader
                     }
