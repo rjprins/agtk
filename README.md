@@ -2,24 +2,86 @@
 
 My native GNOME workspace for running many coding agents at once.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png">
+  <img alt="agtk with seven agent sessions in two projects, a Claude session in the middle and its changes on the right" src="docs/screenshots/overview.png">
+</picture>
+
+agtk runs Claude Code, Codex, Gemini, Antigravity CLI and plain shells side by side in one window, grouped by project and git worktree. It shows which agent needs you and what each one changed. Every session keeps running when the window closes.
+
 agtk is personal software. I built it for myself, together with the coding agents it runs, and it fits how I work: Arch Linux, GNOME on Wayland, Claude Code and Codex, Azure DevOps pull requests, and Emacs. It is not a product or a community project. There is no issue tracker and no roadmap, and I don't take pull requests.
 
 If you want to use it, fork it and make it yours. When agtk starts with nothing open, it opens an agent in its own source code and asks what you want to know or change. See [Make it yours](#make-it-yours).
 
-agtk runs Claude Code, Codex, Antigravity CLI, Gemini and plain shells side by side in one window, grouped by project and git worktree. It shows which agent needs you, what each one changed, and keeps every session running even when the window closes.
+## Features
 
-![agtk with an agent session and the Changes sidebar](docs/screenshot.png)
+### See which agent needs you
 
-## Highlights
+- Every session shows a live state: busy, waiting for you, ready, or idle. `Ctrl+Shift+Space` jumps to the next session that is ready. See [Agent states](#agent-states).
+- Claude Code reports its state through hooks that agtk adds when it starts Claude. Codex, Gemini and Antigravity are read from the screen. You don't change any agent configuration.
+- The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model to switch Claude to another model or effort.
+- Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
 
-- **Know which agent needs you.** Every session shows a live state: busy, waiting for input, ready for review, or idle. `Ctrl+Shift+Space` jumps to the next session that is ready.
-- **Usage at a glance.** The bottom bar shows account quota on the left, selected-session tokens and a ring showing how full its context window is in the middle, and whole-machine CPU/RAM on the right. Click a section for details and quota reset times; the quota details graph the week so far and project the rest at the current pace. Claude and Codex token usage comes from local logs. Codex logs report the context window size; Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
-- **Sessions outlive the window.** Each terminal runs in its own process. Close, crash, or rebuild agtk and it reattaches to every running agent. After a reboot it offers to resume each conversation where it stopped.
-- **Worktree-native.** Launch an agent in a fresh worktree with a generated branch in one step. Removing a worktree saves uncommitted work and tags the branch tip first, so nothing is lost.
-- **Review without leaving the window.** The Changes sidebar shows staged, unstaged, branch and commit diffs for the session's worktree. File paths in the terminal open in the built-in viewer at the right line.
-- **Scriptable and agent-controllable.** `agtkctl` and an MCP server expose sessions, terminal text, diffs, worktrees and pull requests over a local socket, so scripts and agents can start and supervise other agents. Nothing listens on the network.
-- **Native, not Electron.** Built in Rust with GTK 4 and libadwaita. Each session is a real VTE terminal with true color, search and prompt history.
-- **Zero agent setup.** Claude Code reports its state through hooks that agtk generates on the fly. The installer adds the agtk MCP server to Claude Code, Codex and Antigravity CLI.
+### Run many agents without losing any
+
+- Launch Claude, Codex, Gemini, Antigravity, a shell or any command in a project and worktree. Pick the model, the effort and the permission options in the launch dialog.
+- Start an agent in a new worktree with a generated branch in one step. Removing a worktree saves uncommitted work and tags the branch first, so nothing is lost.
+- Sessions keep running when the window closes, crashes or is rebuilt. agtk attaches to them again when it starts. After a reboot it offers to resume each conversation where it stopped.
+- Resume any closed Claude or Codex conversation. The list shows what you asked, where it stopped and which files it changed.
+- Fork a conversation into a second agent. Restart an agent in the same conversation to use a new Claude or Codex version. Idle Claude agents do this on their own after an update.
+- Drag sessions to reorder them, or onto another project.
+- Open more windows on the same sessions, for example one per monitor. See [More windows](#more-windows).
+
+<p>
+  <img alt="The launch dialog with Claude's model, effort and permission options" src="docs/screenshots/launch.png" width="49%">
+  <img alt="The resume dialog with recent Claude and Codex conversations" src="docs/screenshots/resume.png" width="49%">
+</p>
+
+### Review what an agent changed
+
+- The Changes sidebar shows staged, unstaged, untracked, branch and commit diffs of the session's worktree, with line counts. A branch is compared with origin's copy of its base branch.
+- Review a whole group of diffs in one scroll, with unchanged lines folded away.
+- Select text in a file, a diff or an agent's terminal and comment on it. The comment goes to the agent with the file, the lines and the text.
+- Click a file path in the terminal to open it in the viewer at that line. `Ctrl+click` opens it in Emacs.
+- The viewer renders Markdown, shows images, and goes to definitions and references in Python and TypeScript.
+- The Files page lists every file in the worktree, or the most recently edited files first.
+
+![A diff of the agent's work next to the Changes sidebar](docs/screenshots/changes.png)
+
+### Read Claude as a conversation
+
+- Switch a Claude session between its terminal and a reader: answers as prose, your prompts as bubbles, and tool calls folded into one line. Type in the box at the bottom to answer. See [Reader view](#reader-view).
+
+![The reader view of a Claude session](docs/screenshots/reader.png)
+
+### Keep an assistant in view
+
+- Pin one session, such as your assistant, to the right sidebar. It stays in view next to any session you work in. See [Pinned session](#pinned-session).
+- An assistant can post a daily brief over MCP: what waits for you, your day and your tasks. Mark items done, hide them, or leave a comment for the assistant. See [Daily brief](#daily-brief).
+- A script or the assistant can show a short message above the pinned session.
+
+![An assistant pinned to the right sidebar under its daily brief, next to a diff](docs/screenshots/assistant.png)
+
+### Work with pull requests (Azure DevOps)
+
+- See the PRs that need you. Launch an agent on a PR's branch, or start a review in its own checkout. agtk can start a review on its own when a colleague's PR needs you.
+- A session on a PR shows a PR bar: approval, unresolved comments, and its work item. Reply to a thread from agtk, or send a comment to the agent.
+- The Updates page lists new comments, votes and merges on the PRs you take part in.
+- When a reviewed PR is merged, agtk closes its review sessions and removes the checkout.
+
+![The pull request dialog](docs/screenshots/pull-requests.png)
+
+### Script it, or let agents drive it
+
+- `agtkctl` and an MCP server control sessions, terminal text, diffs, worktrees, pull requests, the brief and screenshots of the window. Agents can start other agents and watch them. Both use a local socket. Nothing listens on the network.
+- A state hook runs your command when an agent becomes ready or waiting. See [State hook](#state-hook).
+- The installer adds the MCP server to Claude Code, Codex and Antigravity CLI.
+
+### Native
+
+- Built in Rust with GTK 4 and libadwaita. No Electron.
+- Each session is a real VTE terminal with true color, search and prompt history.
+- `Ctrl+Scroll` sets the text size of the UI, the terminals and the viewer, each on its own.
 
 ## Make it yours
 
@@ -91,7 +153,7 @@ Optional tools:
 - `emacsclient` for the Emacs actions
 - `pyright` for go to definition and find references in Python, and TypeScript 7 or `typescript-language-server` for TypeScript and JavaScript (`sudo pacman -S pyright typescript-language-server`)
 
-## Features
+## Using agtk
 
 ### Sessions
 
@@ -107,7 +169,11 @@ Optional tools:
 - Resume an Antigravity conversation with `/resume` inside the CLI, or launch with `--continue` to open the latest conversation.
 - Restart Agent in the row menu stops an agent and resumes the same conversation, so an updated Claude or Codex takes over. Restart Idle Agents in the main menu does this for every agent that is between turns.
 - Fork Conversation in the row menu starts a copy of a Claude or Codex conversation in a new row below it. The original keeps running. Both agents use the same worktree, so give them work on different files.
-- Switch Claude model and effort with presets.
+- Switch Claude model and effort with presets, or with the model button in the status bar. See [Status bar](#status-bar).
+- Each project row has a Claude button that launches Claude in the project's main checkout in one click.
+- Drag a session to reorder it, or drop it on another project. A session in a Git worktree stays in its repository's project.
+- Choose Start Claude with Remote Control in a project's menu to start every Claude session in that project with `--remote-control`.
+- When Claude installs an update, an idle Claude agent restarts on its own and resumes its conversation. It waits until it has been idle for a minute, is not the session you look at, and has nothing typed or queued.
 - Closing the last session in a worktree offers to remove the worktree too. Uncommitted changes are saved to the attic first, and the branch can go with it after an attic tag.
 
 - Read a Claude session as a conversation instead of a terminal. See [Reader view](#reader-view).
@@ -173,10 +239,18 @@ A second window shows the same sessions, for example on another monitor.
 - agtk only remembers the main window's layout when it restarts: its size, selected session, pinned session and focus mode.
 - `agtkctl` commands and MCP tools act on the window you used last. When they run in an agtk session that a window's focus holds, they act on that window instead. So the sessions an agent starts join its focus.
 
+### Status bar
+
+- On the left: the quota left on your Claude and Codex accounts. Click it for reset times and a graph of the week so far, with the rest of the week projected at the current pace.
+- In the middle: the selected session's tokens, a ring that shows how full its context is, and its model and effort. Claude and Codex token usage comes from their local logs. Codex logs report the context size. Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
+- Click the model of a Claude session to open the Claude Model dialog. Pick a preset, or any model and effort, and agtk sends it to Claude.
+- On the right: CPU and RAM of the whole machine.
+
 ### Terminal
 
 - True color, search, copy and paste, and prompt history.
 - Selected text is copied to the clipboard.
+- Select text with the mouse in an agent session to comment on it. A box opens under the selection: type your comment and press `Enter` to send it with the selected text to the same session. `Shift+Enter` adds a line and `Escape` closes the box. Shells only copy.
 - Share the clipboard with an agent as a file: press `Ctrl+Shift+Alt+V`, click the clipboard button beside the Emacs button above the terminal, or choose Share Clipboard as File in the session's menu. A box opens at the bottom of the terminal that names the file. Type a comment if you like and press `Enter`: agtk saves the clipboard to the `rut-notes` folder in the project's main checkout and sends the file's path with your comment to the session. agtk picks the extension from the text: `.json`, `.diff`, `.csv`, `.tsv` or `.txt`. To use another one, type it in the field after the file name (`Shift+Tab` from the comment). Images are saved as `.png`. `Escape` closes the box without saving.
 - Click a file path such as `src/main.rs:42:7` to open it in the file viewer at that line, or `Ctrl+click` it to open it in Emacs. Click a URL to open it in the browser.
 - `Ctrl++` and `Ctrl+-` scale the font of the whole window.
@@ -192,7 +266,7 @@ A second window shows the same sessions, for example on another monitor.
 - Relative file links in terminal output try the session's associated worktree first, then the terminal's current and launch directories and their Git roots. Changing a session's worktree also changes where these links look first.
 - Open an image from Files or a path in the terminal to view it in agtk. Use **Fit to window** or **Actual size (100%)**, with scrolling for large images. PNG, JPEG, GIF, WebP, SVG, BMP, ICO, and AVIF files up to 20 MiB are supported; decoding depends on WebKit's installed codecs. Transparent areas show a checkerboard, and changed images get the same reload banner as text files.
 - In Python, TypeScript and JavaScript files and diffs, press `F12` or `Ctrl+click` a name to go to its definition. Press `Shift+F12` to list its references, and double-click a reference to open it. Right-click a name for the same actions and for Peek.
-- Select text in a file or diff to comment on it. A box opens under the selection: start typing, pick one of the worktree's agent sessions, and press `Enter` to send the file path, line numbers, selected text and comment to that session. In a rendered Markdown preview it sends the selected words without line numbers. `Shift+Enter` adds a line and `Escape` closes the box. Shell sessions are not offered, and the box only opens when the worktree has an agent session.
+- Select text in a file or diff to comment on it. A box opens under the selection: start typing, pick one of the worktree's agent sessions, and press `Enter` to send the file path, line numbers, selected text and comment to that session. In a rendered Markdown preview it sends the selected words without line numbers. `Shift+Enter` adds a line and `Escape` closes the box. Shell sessions are not offered, and the box only opens when the worktree has an agent session. After you send, the session moves to the panel in the right sidebar, so its answer shows next to the code. Open it in the main area, or click the panel's hide button, to move it back.
 - Press `Alt+Left` to go back to where you were before a jump, and `Alt+Right` to go forward again. The mouse's back and forward buttons do the same.
 - In a diff, lookups read the new version of the file as you see it. Other files come from the worktree on disk. Python lookups use the worktree's `.venv`, or the one in the main checkout when the worktree has none.
 - Markdown files show rendered, with a switch between Source and Preview. File tabs start in Preview and diffs in Source, and agtk remembers your choice for each. In a diff, Preview marks changed blocks with a bar in the margin: green for added, amber for edited. A red dot marks where text was removed; hover it to read the removed lines. Previous and next change step through these marks. Links to other files open them in the viewer, at the line for links like `main.rs#L12`. Web links open in the browser. Images show as placeholders, because the viewer cannot read files or reach the network.
@@ -430,6 +504,8 @@ scripts/ui-preview.sh --dark launch
 ```
 
 The script needs `mutter` and `sqlite3`. It starts a private headless compositor and a separate instance with demo sessions, and prints the PNG paths. Add `--keep` to leave the instance running so you can drive it with `agtkctl`.
+
+To update the screenshots in this README, run `scripts/readme-screenshots.sh`. It needs `mutter`, `sqlite3` and `jq`. It uses demo projects and fake agents and writes the pictures to `docs/screenshots`.
 
 The UI tests use the same kind of compositor. Start one, then run:
 
