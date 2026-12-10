@@ -181,6 +181,7 @@ pub(super) struct StatusBar {
     pub account: Segment,
     pub session: Segment,
     context: ContextMeter,
+    model: gtk::Label,
     pub system: Segment,
     collector: Rc<RefCell<Option<Collector>>>,
     io: IoWorker,
@@ -212,6 +213,12 @@ impl StatusBar {
         let session = Segment::new("session-usage", "No session", "utilities-terminal-symbolic");
         let context = ContextMeter::new();
         session.content.append(&context.root);
+        let model = gtk::Label::new(None);
+        model.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        model.set_margin_start(8);
+        model.add_css_class("dim-label");
+        model.set_visible(false);
+        session.content.append(&model);
         let system = Segment::new("system-usage", "CPU — · RAM —", "computer-symbolic");
         root.append(&account.button);
         root.append(&session.button);
@@ -230,6 +237,7 @@ impl StatusBar {
             account,
             session,
             context,
+            model,
             system,
             collector: Rc::new(RefCell::new(Some(Collector::default()))),
             io: IoWorker::default(),
@@ -242,16 +250,27 @@ impl StatusBar {
         }
     }
 
-    fn set_session(&self, text: &str, details: &str, context_used: Option<f64>) {
+    fn set_session(
+        &self,
+        text: &str,
+        details: &str,
+        context_used: Option<f64>,
+        model: Option<&str>,
+    ) {
         self.session.set(text, details);
         self.context.set(context_used);
+        self.model.set_visible(model.is_some());
+        self.model.set_text(model.unwrap_or_default());
+        let mut label = text.to_owned();
         if let Some(used) = context_used {
-            self.session
-                .button
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{text}, {used:.0}% of context used"
-                ))]);
+            label.push_str(&format!(", {used:.0}% of context used"));
         }
+        if let Some(model) = model {
+            label.push_str(&format!(", {model}"));
+        }
+        self.session
+            .button
+            .update_property(&[gtk::accessible::Property::Label(&label)]);
     }
 }
 
@@ -297,6 +316,7 @@ impl Workspace {
                     "No session"
                 },
                 "Usage belongs to the selected agent session.",
+                None,
                 None,
             );
         }
@@ -348,21 +368,28 @@ impl Workspace {
             if usage.is_none() {
                 collector.reader = None;
             }
+            // Claude's status line report also names the model and effort.
             if let Some(usage) = usage.as_mut()
-                && usage.context_capacity.is_none()
                 && let Some(record) = &record
+                && record.kind == SessionKind::Claude
                 && let Some(report) = fs::read(context_report_path(&record.socket_path))
                     .ok()
                     .and_then(|report| ContextReport::parse(&report))
             {
-                usage.context_capacity = report.window;
-                usage.compact_window = report.model.and_then(|model| {
-                    auto_compact_window(
-                        &DiscoveryRoots::from_environment().claude_config_dir,
-                        report.project_dir.as_deref(),
-                        &model,
-                    )
-                });
+                if let Some(name) = report.model_name.or_else(|| report.model.clone()) {
+                    usage.model = Some(name);
+                    usage.effort = report.effort;
+                }
+                if usage.context_capacity.is_none() {
+                    usage.context_capacity = report.window;
+                    usage.compact_window = report.model.and_then(|model| {
+                        auto_compact_window(
+                            &DiscoveryRoots::from_environment().claude_config_dir,
+                            report.project_dir.as_deref(),
+                            &model,
+                        )
+                    });
+                }
             }
             (collector, key, record, usage, cpu, memory)
         });
@@ -396,6 +423,7 @@ impl Workspace {
                 "No session",
                 "Select an agent session to see its token usage.",
                 None,
+                None,
             );
             return;
         };
@@ -404,9 +432,11 @@ impl Workspace {
                 "Session · —",
                 "Token usage is available for Claude and Codex sessions.",
                 None,
+                None,
             );
             return;
         }
+        let model = usage.and_then(model_label);
         let Some(usage) = usage.filter(|usage| usage.available && !usage.catching_up) else {
             let text = if usage.is_some_and(|usage| usage.catching_up) {
                 "Session · reading log…"
@@ -417,6 +447,7 @@ impl Workspace {
                 text,
                 "Usage appears after the agent writes token counts to its local conversation log.",
                 None,
+                model.as_deref(),
             );
             return;
         };
@@ -428,6 +459,7 @@ impl Workspace {
             ),
             &session_details(&record.name, usage),
             usage.context_fill(),
+            model.as_deref(),
         );
     }
 
@@ -549,6 +581,15 @@ impl Workspace {
     }
 }
 
+/// The model and effort the session last ran with, such as "Opus 5.5 · high".
+fn model_label(usage: &SessionUsage) -> Option<String> {
+    let model = usage.model.as_deref()?;
+    Some(match usage.effort.as_deref() {
+        Some(effort) => format!("{model} · {effort}"),
+        None => model.to_owned(),
+    })
+}
+
 fn session_details(name: &str, usage: &SessionUsage) -> String {
     let context = match (
         usage.context_used,
@@ -574,8 +615,13 @@ fn session_details(name: &str, usage: &SessionUsage) -> String {
         ),
         _ => context,
     };
+    let model = match (&usage.model, &usage.effort) {
+        (Some(model), Some(effort)) => format!("\nModel: {model} · {effort} effort"),
+        (Some(model), None) => format!("\nModel: {model}"),
+        _ => String::new(),
+    };
     let mut details = format!(
-        "{name}\n\nSession tokens: {}\nInput: {} ({:.1}% of total)\nCached input: {} ({:.1}% of input)\nOutput: {} ({:.1}% of total)\n\n{context}\nToken totals are separate from account quota.",
+        "{name}{model}\n\nSession tokens: {}\nInput: {} ({:.1}% of total)\nCached input: {} ({:.1}% of input)\nOutput: {} ({:.1}% of total)\n\n{context}\nToken totals are separate from account quota.",
         compact(usage.total()),
         compact(usage.input),
         percentage(usage.input, usage.total()),
