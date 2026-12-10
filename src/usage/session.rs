@@ -25,6 +25,10 @@ pub struct SessionUsage {
     pub available: bool,
     pub catching_up: bool,
     pub incomplete: bool,
+    /// The model the agent last ran, as it names it.
+    pub model: Option<String>,
+    /// The reasoning effort the agent last ran at.
+    pub effort: Option<String>,
 }
 
 impl SessionUsage {
@@ -125,11 +129,13 @@ impl UsageReader {
             if !self.skipping_line {
                 self.pending.extend_from_slice(&chunk[start..end]);
                 // Avoid JSON allocation for unrelated and enormous tool output.
-                let needle: &[u8] = match self.provider {
-                    AgentProvider::Codex => b"token_count",
-                    AgentProvider::Claude => b"\"usage\"",
+                let needles: &[&[u8]] = match self.provider {
+                    AgentProvider::Codex => &[b"token_count", b"turn_context"],
+                    AgentProvider::Claude => &[b"\"usage\""],
                 };
-                let relevant = memchr::memmem::find(&self.pending, needle).is_some();
+                let relevant = needles
+                    .iter()
+                    .any(|needle| memchr::memmem::find(&self.pending, needle).is_some());
                 if relevant && let Ok(entry) = serde_json::from_slice::<Value>(&self.pending) {
                     self.observe(&entry);
                 }
@@ -153,6 +159,14 @@ impl UsageReader {
     fn observe(&mut self, entry: &Value) {
         match self.provider {
             AgentProvider::Codex => {
+                if entry["type"] == "turn_context" {
+                    let payload = &entry["payload"];
+                    if let Some(model) = text(&payload["model"]) {
+                        self.usage.model = Some(model);
+                        self.usage.effort = text(&payload["effort"]);
+                    }
+                    return;
+                }
                 if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
                     return;
                 }
@@ -184,6 +198,11 @@ impl UsageReader {
                 let Some(id) = message["id"].as_str() else {
                     return;
                 };
+                // Claude Code writes errors it makes up itself as model "<synthetic>".
+                if let Some(model) = text(&message["model"]).filter(|model| !model.starts_with('<'))
+                {
+                    self.usage.model = Some(model);
+                }
                 let cached = count(usage, "cache_read_input_tokens");
                 let input = count(usage, "input_tokens")
                     .saturating_add(cached)
@@ -214,23 +233,34 @@ impl UsageReader {
 pub struct ContextReport {
     pub window: Option<u64>,
     pub model: Option<String>,
+    /// The model's name as Claude Code shows it, such as "Opus 5.5".
+    pub model_name: Option<String>,
+    pub effort: Option<String>,
     pub project_dir: Option<PathBuf>,
 }
 
 impl ContextReport {
     pub fn parse(report: &[u8]) -> Option<Self> {
         let report: Value = serde_json::from_slice(report).ok()?;
-        let text = |value: &Value| value.as_str().map(str::to_owned);
         Some(Self {
             window: report["context_window"]["context_window_size"]
                 .as_u64()
                 .filter(|size| *size > 0),
             model: text(&report["model"]["id"]),
+            model_name: text(&report["model"]["display_name"]),
+            effort: text(&report["effort"]["level"]),
             project_dir: text(&report["workspace"]["project_dir"])
                 .or_else(|| text(&report["cwd"]))
                 .map(PathBuf::from),
         })
     }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 fn count(value: &Value, key: &str) -> u64 {
@@ -368,6 +398,40 @@ mod tests {
         let empty = json!({"context_window":{"context_window_size":0}});
         assert_eq!(window(&empty), None);
         assert_eq!(ContextReport::parse(b"{\"context_window\":"), None);
+    }
+
+    #[test]
+    fn logs_and_status_line_reports_name_the_model_and_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log");
+        let turn = |model, effort| {
+            json!({"type":"turn_context","payload":{"model":model,"effort":effort}}).to_string()
+                + "\n"
+        };
+        std::fs::write(&path, turn("gpt-a", "low") + &turn("gpt-b", "high")).unwrap();
+        let usage = UsageReader::new(path.clone(), AgentProvider::Codex)
+            .read_new()
+            .unwrap();
+        assert_eq!(usage.model.as_deref(), Some("gpt-b"));
+        assert_eq!(usage.effort.as_deref(), Some("high"));
+
+        let row = |model| {
+            json!({"type":"assistant","message":{"id":model,"model":model,"usage":{
+            "input_tokens":1,"output_tokens":1}}})
+            .to_string()
+                + "\n"
+        };
+        std::fs::write(&path, row("claude-x") + &row("<synthetic>")).unwrap();
+        let usage = UsageReader::new(path, AgentProvider::Claude)
+            .read_new()
+            .unwrap();
+        assert_eq!(usage.model.as_deref(), Some("claude-x"));
+
+        let report = json!({"model":{"id":"claude-x","display_name":"X 1"},
+            "effort":{"level":"xhigh"}});
+        let report = ContextReport::parse(report.to_string().as_bytes()).unwrap();
+        assert_eq!(report.model_name.as_deref(), Some("X 1"));
+        assert_eq!(report.effort.as_deref(), Some("xhigh"));
     }
 
     #[test]
