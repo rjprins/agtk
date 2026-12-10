@@ -81,7 +81,6 @@ impl Segment {
         if self.details.text() != details {
             self.details.set_text(details);
         }
-        self.button.set_tooltip_text(Some(details));
         self.button
             .update_property(&[gtk::accessible::Property::Label(text)]);
     }
@@ -187,6 +186,8 @@ pub(super) struct StatusBar {
     /// Whether the selected session is a live Claude session.
     model_choosable: Rc<Cell<bool>>,
     model_known: Rc<Cell<bool>>,
+    /// Sends `/compact` to the selected session, from the session popover.
+    pub compact_button: gtk::Button,
     pub system: Segment,
     collector: Rc<RefCell<Option<Collector>>>,
     io: IoWorker,
@@ -218,6 +219,13 @@ impl StatusBar {
         let session = Segment::new("session-usage", "No session", "utilities-terminal-symbolic");
         let context = ContextMeter::new();
         session.content.append(&context.root);
+        let compact_button = gtk::Button::with_label("Compact");
+        compact_button.set_widget_name("compact-session");
+        compact_button.set_halign(gtk::Align::Start);
+        compact_button.set_margin_start(16);
+        compact_button.set_margin_bottom(12);
+        compact_button.set_visible(false);
+        session.body.append(&compact_button);
         let model = gtk::Label::new(None);
         model.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let model_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -233,7 +241,6 @@ impl StatusBar {
             .build();
         model_button.set_widget_name("session-model");
         model_button.add_css_class("model-chooser");
-        model_button.set_tooltip_text(Some("Choose a Claude model and effort"));
         // The layout centers its middle child under the terminal.
         let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         center.append(&session.button);
@@ -258,6 +265,7 @@ impl StatusBar {
             context,
             model_button,
             model,
+            compact_button,
             model_choosable: Rc::new(Cell::new(false)),
             model_known: Rc::new(Cell::new(false)),
             system,
@@ -308,11 +316,11 @@ impl StatusBar {
             .update_property(&[gtk::accessible::Property::Label(&format!(
                 "Model and effort: {label}"
             ))]);
-        self.model_button.set_tooltip_text(Some(if choosable {
-            "Choose a Claude model and effort"
-        } else {
-            "The model and effort this session last ran with"
-        }));
+    }
+
+    /// Offers the Compact button for a live agent session.
+    pub fn set_compactable(&self, compactable: bool) {
+        self.compact_button.set_visible(compactable);
     }
 }
 

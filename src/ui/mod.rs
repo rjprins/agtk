@@ -1054,6 +1054,11 @@ fn build_window(shared: SharedState) -> Workspace {
         .connect_clicked(move |_| dialog_workspace.open_or_cycle_claude_presets());
     let dialog_workspace = workspace.clone();
     workspace
+        .status_bar
+        .compact_button
+        .connect_clicked(move |_| dialog_workspace.compact_selected_session());
+    let dialog_workspace = workspace.clone();
+    workspace
         .claude_model_chooser
         .apply
         .connect_activated(move |_| dialog_workspace.apply_chosen_claude_model());

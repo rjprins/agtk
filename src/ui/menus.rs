@@ -121,7 +121,11 @@ impl Menus {
 pub(super) fn emacs_icon_name() -> &'static str {
     let installed = gtk::gdk::Display::default()
         .is_some_and(|display| gtk::IconTheme::for_display(&display).has_icon("emacs"));
-    if installed { "emacs" } else { "text-editor-symbolic" }
+    if installed {
+        "emacs"
+    } else {
+        "text-editor-symbolic"
+    }
 }
 
 pub(super) fn targeted_item(label: &str, action: &str, target: &str) -> gio::MenuItem {

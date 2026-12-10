@@ -291,6 +291,34 @@ impl Workspace {
         true
     }
 
+    /// The selected session's terminal, when it is a live agent that knows `/compact`.
+    fn compactable_terminal(&self) -> Option<(String, vte::Terminal)> {
+        let id = self.selected_session_id()?;
+        let terminal = self
+            .sessions
+            .borrow()
+            .get(&id)
+            .filter(|session| {
+                matches!(
+                    session.record.kind,
+                    SessionKind::Claude | SessionKind::Codex
+                ) && session.record.state != SessionState::Exited
+            })
+            .map(|session| session.terminal.clone())?;
+        Some((id, terminal))
+    }
+
+    /// Submits `/compact` to the selected agent session.
+    pub(super) fn compact_selected_session(&self) {
+        self.status_bar.session.button.popdown();
+        let Some((id, terminal)) = self.compactable_terminal() else {
+            self.show_error("Compacting applies only to live Claude and Codex sessions");
+            return;
+        };
+        terminal.feed_child(b"/compact\r");
+        self.mark_agent_busy(&id);
+    }
+
     /// Sends the dialog's own model and effort to the selected session.
     pub(super) fn apply_chosen_claude_model(&self) {
         let Some(commands) = self.claude_model_chooser.commands() else {
@@ -365,6 +393,8 @@ impl Workspace {
         });
         self.claude_model_button.set_sensitive(selected_is_claude);
         self.status_bar.set_model_choosable(selected_is_claude);
+        self.status_bar
+            .set_compactable(self.compactable_terminal().is_some());
         if !selected_is_claude {
             self.claude_model_window.hide();
         }
