@@ -47,7 +47,12 @@ impl BriefPage {
         links.set_line_spacing(4);
         links.set_margin_start(12);
         links.set_margin_end(12);
-        root.append(&links);
+        // A wrap box aborts the whole app when allocated below its minimum width,
+        // as when the sidebar or window is squeezed to nothing. A viewport never
+        // gives its child less than that minimum; it clips the rest.
+        let links_viewport = gtk::Viewport::new(None::<&gtk::Adjustment>, None::<&gtk::Adjustment>);
+        links_viewport.set_child(Some(&links));
+        root.append(&links_viewport);
 
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
