@@ -162,6 +162,7 @@ fn brief_commands_have_a_typed_protocol_mapping() {
                 text: "Renew passport".to_owned(),
                 link: None,
                 session: None,
+                timestamp: None,
             }],
             replace_sections: vec!["Tasks".to_owned()],
             retire_ids: Vec::new(),

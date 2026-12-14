@@ -31,6 +31,9 @@ pub struct BriefItemInput {
     pub link: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<BriefSession>,
+    /// When the thing the item is about happened or is due, in ISO 8601.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
 }
 
 /// The agent session an item is about, as list_sessions reports it.
@@ -169,6 +172,14 @@ impl BriefPostParams {
             if let Some(session) = &item.session {
                 session.validate()?;
             }
+            if let Some(timestamp) = &item.timestamp
+                && parse_timestamp(timestamp).is_none()
+            {
+                return Err(
+                    "item timestamp must be an ISO 8601 date or date and time, such as 2026-12-14 or 2026-12-14T14:30"
+                        .into(),
+                );
+            }
             if !ids.insert(item.id.as_str()) {
                 return Err(format!("item {} is posted twice", item.id).into());
             }
@@ -215,6 +226,9 @@ pub struct BriefItem {
     pub link: Option<String>,
     #[serde(default)]
     pub session: Option<BriefSession>,
+    /// As posted, in ISO 8601.
+    #[serde(default)]
+    pub timestamp: Option<String>,
     pub posted_at: u64,
     pub updated_at: u64,
     pub read: bool,
@@ -361,6 +375,7 @@ impl Brief {
                     text: input.text.clone(),
                     link: input.link.clone(),
                     session: input.session.clone(),
+                    timestamp: input.timestamp.clone(),
                     posted_at: now,
                     updated_at: now,
                     read: marks.as_ref().is_some_and(|marks| marks.read),
@@ -597,17 +612,34 @@ impl BriefItem {
         link_domain(self.link.as_deref()?)
     }
 
+    /// The timestamp as the panel shows it, in local time: "Dec 14, 14:30", or
+    /// "Dec 14" for a date. Never only a time, because a row can stay on show
+    /// past midnight. Another year than the current one is added.
+    pub fn timestamp_label(&self) -> Option<String> {
+        let (time, has_time) = parse_timestamp(self.timestamp.as_deref()?)?;
+        let this_year = glib::DateTime::now_local().is_ok_and(|now| now.year() == time.year());
+        let format = match (this_year, has_time) {
+            (true, true) => "%b %-d, %H:%M",
+            (true, false) => "%b %-d",
+            (false, true) => "%b %-d %Y, %H:%M",
+            (false, false) => "%b %-d %Y",
+        };
+        time.format(format).ok().map(|label| label.to_string())
+    }
+
     /// Takes the posted fields; true when any of them changed.
     fn apply(&mut self, input: &BriefItemInput, now: u64) -> bool {
         let changed = self.section != input.section
             || self.text != input.text
             || self.link != input.link
-            || self.session != input.session;
+            || self.session != input.session
+            || self.timestamp != input.timestamp;
         if changed {
             self.section = input.section.clone();
             self.text = input.text.clone();
             self.link = input.link.clone();
             self.session = input.session.clone();
+            self.timestamp = input.timestamp.clone();
             self.updated_at = now;
         }
         changed
@@ -622,6 +654,25 @@ fn short_age(millis: u64) -> String {
         60..1440 => format!("{}h", minutes / 60),
         _ => format!("{}d", minutes / 1440),
     }
+}
+
+/// Reads an ISO 8601 date, or date and time, as local time, and whether it has
+/// a time. Without a UTC offset it is local already; seconds may be left out.
+fn parse_timestamp(text: &str) -> Option<(glib::DateTime, bool)> {
+    if !text.is_ascii() {
+        return None;
+    }
+    let local = glib::TimeZone::local();
+    let parse = |text: &str| glib::DateTime::from_iso8601(text, Some(&local)).ok();
+    if let Some(date) = parse(&format!("{text}T00:00:00")) {
+        return Some((date, false));
+    }
+    let time = parse(text).or_else(|| {
+        // GLib requires seconds: 2026-12-14T14:30 is 16 characters long.
+        let (minutes, offset) = text.split_at_checked(16)?;
+        parse(&format!("{minutes}:00{offset}"))
+    })?;
+    Some((time.to_local().ok()?, true))
 }
 
 fn link_domain(url: &str) -> Option<String> {

@@ -594,7 +594,8 @@ fn brief_tools_map_to_the_typed_local_control_protocol() {
                         "section":"Waiting on you",
                         "text":"Review PR 105687",
                         "link":"https://dev.azure.com/org/project/_git/repo/pullrequest/105687",
-                        "session":{"id":"claude-1","provider":"claude","conversationId":"conv-a"}
+                        "session":{"id":"claude-1","provider":"claude","conversationId":"conv-a"},
+                        "timestamp":"2026-12-14T14:30"
                     }],
                     "replaceSections":["Waiting on you"],
                     "retireIds":["ado-pr:105600"],
@@ -630,6 +631,7 @@ fn brief_tools_map_to_the_typed_local_control_protocol() {
                         provider: Some(AgentProvider::Claude),
                         conversation_id: Some("conv-a".to_owned()),
                     }),
+                    timestamp: Some("2026-12-14T14:30".to_owned()),
                 }],
                 replace_sections: vec!["Waiting on you".to_owned()],
                 retire_ids: vec!["ado-pr:105600".to_owned()],

@@ -66,3 +66,8 @@ Decisions:
     counts every post, also one that changes nothing, so it tells whether the
     assistants are keeping the brief up. `lastPostedAt` holds it. It is not the
     age of the newest item: that would look stale on a quiet day.
+15. An item can have a `timestamp`: when the thing it is about happened or is
+    due. The assistant sets it, because `postedAt` only says when the assistant
+    noticed. It is ISO 8601 text, not Unix milliseconds, which assistants
+    easily get wrong. The panel always shows the date, not "14:30" or "2h ago",
+    because rows are only redrawn when the brief changes.
