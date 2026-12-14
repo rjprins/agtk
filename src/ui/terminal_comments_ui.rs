@@ -1,6 +1,6 @@
-//! A comment box under text selected with the mouse in an agent's terminal. It
-//! sends the selection with the comment to that same session. Copying the
-//! selection stays as it is.
+//! A comment box under text selected with the mouse in an agent's terminal, or
+//! in the reader view of a Claude session. It sends the selection with the
+//! comment to that same session. Copying the selection stays as it is.
 //!
 //! The same box shares the clipboard with the session: on send, agtk writes the
 //! clipboard to a file in the project's `rut-notes` folder and gives the
@@ -15,6 +15,9 @@ const MAX_FIELD_HEIGHT: i32 = 160;
 /// Longer selections are cut, so a stray select-all stays a sensible message.
 const MAX_QUOTE_BYTES: usize = 30 * 1024;
 const HINT: &str = "Enter sends, Shift+Enter adds a line, Esc closes";
+/// What the message calls the places you can select in.
+const TERMINAL: &str = "your terminal";
+const CONVERSATION: &str = "our conversation";
 /// The folder, in the project's main checkout, that shared clipboards go to.
 const NOTES_DIR: &str = "rut-notes";
 /// How long after the mouse lets go an agent may still copy its own selection.
@@ -34,7 +37,7 @@ struct Paste {
     stem: String,
 }
 
-/// The box over one terminal.
+/// The box over one session's page.
 #[derive(Clone)]
 pub(super) struct TerminalComment {
     root: gtk::Box,
@@ -50,12 +53,14 @@ pub(super) struct TerminalComment {
     send: gtk::Button,
     /// The selection the comment is about, taken when the mouse let go.
     selection: Rc<RefCell<String>>,
+    /// Where the selection was made, as the message names it.
+    source: Rc<Cell<&'static str>>,
     /// Set while the box shares the clipboard instead of a selection.
     paste: Rc<RefCell<Option<Paste>>>,
     /// The text selected since the mouse went down. VTE drops its own selection
     /// once the copy below takes the primary selection, before the mouse lets go.
     picked: Rc<RefCell<Option<String>>>,
-    /// Where the mouse let go, in the terminal's coordinates.
+    /// Where the mouse let go, in the page's coordinates.
     anchor: Rc<Cell<(f64, f64)>>,
     /// While set, a change of the clipboard is an agent copying the text the
     /// mouse just selected in its own fullscreen TUI, which VTE never sees.
@@ -131,6 +136,7 @@ impl TerminalComment {
             status,
             send,
             selection: Rc::default(),
+            source: Rc::new(Cell::new(TERMINAL)),
             paste: Rc::default(),
             picked: Rc::default(),
             anchor: Rc::default(),
@@ -146,9 +152,10 @@ impl TerminalComment {
         }
     }
 
-    /// Shows the box for `selection`, under where the mouse let go.
-    fn open(&self, selection: String, position: (f64, f64)) {
+    /// Shows the box for `selection` made in `source`, under where the mouse let go.
+    fn open(&self, selection: String, source: &'static str, position: (f64, f64)) {
         *self.selection.borrow_mut() = selection;
+        self.source.set(source);
         self.paste.replace(None);
         self.header.set_visible(false);
         self.send
@@ -156,7 +163,7 @@ impl TerminalComment {
         self.show_at(position);
     }
 
-    /// Shows the box near the bottom of the terminal, to share `paste`.
+    /// Shows the box near the bottom of the page, to share `paste`.
     fn open_paste(&self, paste: Paste) {
         self.title.set_text(&paste_size(&paste.clip));
         self.name.set_text(&format!("{NOTES_DIR}/{}.", paste.stem));
@@ -206,6 +213,13 @@ impl TerminalComment {
         self.root.set_visible(false);
     }
 
+    /// Hides the box unless a comment was typed in it.
+    fn close_if_empty(&self) {
+        if self.comment().trim().is_empty() {
+            self.close();
+        }
+    }
+
     /// Where the box goes in an overlay `width` by `height`: under the point the
     /// mouse let go, or above it when there is no room below.
     fn place(&self, width: i32, height: i32, line_height: i32) -> gtk::gdk::Rectangle {
@@ -227,15 +241,18 @@ impl TerminalComment {
 }
 
 impl Workspace {
-    /// The terminal's page, with a comment box that opens on text selected in an
-    /// agent session, and the box itself.
-    pub(super) fn terminal_page_with_comments(
+    /// `content`, which holds the session's terminal and any reader, with a
+    /// comment box that opens on text selected in an agent session, and the box
+    /// itself.
+    pub(super) fn page_with_comments(
         &self,
+        content: &gtk::Widget,
         terminal: &vte::Terminal,
+        reader: Option<&reader_ui::Reader>,
         id: &str,
     ) -> (gtk::Widget, TerminalComment) {
         let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&sessions::terminal_page(terminal)));
+        overlay.set_child(Some(content));
         let comment = TerminalComment::new();
         let page_comment = comment.clone();
         overlay.add_overlay(&comment.root);
@@ -273,7 +290,7 @@ impl Workspace {
                 }
                 gtk::gdk::Key::Escape => {
                     key_comment.close();
-                    key_terminal.grab_focus();
+                    reader_ui::focus_session_input(&key_terminal);
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -288,6 +305,10 @@ impl Workspace {
         comment.send.connect_clicked(move |_| {
             workspace.send_terminal_comment(&send_id, &send_comment, &send_terminal);
         });
+
+        if let Some(reader) = reader {
+            self.connect_reader_comments(reader, &overlay, &comment, id);
+        }
 
         let picked = comment.picked.clone();
         terminal.connect_selection_changed(move |terminal| {
@@ -338,7 +359,92 @@ impl Workspace {
         (overlay.upcast(), page_comment)
     }
 
-    /// Opens the box over an agent session's terminal to share what the
+    /// Copies text selected with the mouse in the reader and opens the box under
+    /// it, as in the terminal.
+    fn connect_reader_comments(
+        &self,
+        reader: &reader_ui::Reader,
+        overlay: &gtk::Overlay,
+        comment: &TerminalComment,
+        id: &str,
+    ) {
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let workspace = self.clone();
+        let id = id.to_owned();
+        let comment = comment.clone();
+        let overlay = overlay.downgrade();
+        // The label the mouse last went down on: a selection stays within one label.
+        let pressed = glib::WeakRef::<gtk::Label>::new();
+        let pressed_at = Cell::new(0_u32);
+        events.connect_event(move |controller, event| {
+            let primary = event
+                .downcast_ref::<gtk::gdk::ButtonEvent>()
+                .is_some_and(|button| button.button() == gtk::gdk::BUTTON_PRIMARY);
+            if primary && event.event_type() == gtk::gdk::EventType::ButtonPress {
+                comment.stop_copy_watch();
+                let label = controller.widget().and_then(|root| {
+                    let (x, y) = sessions::widget_position(&root, event)?;
+                    root.pick(x, y, gtk::PickFlags::DEFAULT)?
+                        .ancestor(gtk::Label::static_type())
+                        .and_downcast::<gtk::Label>()
+                });
+                // Dragging from selected text would move that text instead of
+                // selecting anew. Shift+click extends the selection, and a double
+                // or triple click builds on the click before it, so keep those.
+                let since = event.time().wrapping_sub(pressed_at.replace(event.time()));
+                if let Some(label) = &label
+                    && label.selection_bounds().is_some()
+                    && since > double_click_time(label)
+                    && !event
+                        .modifier_state()
+                        .contains(gtk::gdk::ModifierType::SHIFT_MASK)
+                {
+                    label.select_region(0, 0);
+                }
+                pressed.set(label.as_ref());
+            }
+            if !primary || event.event_type() != gtk::gdk::EventType::ButtonRelease {
+                return glib::Propagation::Proceed;
+            }
+            let Some(position) = overlay
+                .upgrade()
+                .and_then(|overlay| sessions::widget_position(&overlay, event))
+            else {
+                return glib::Propagation::Proceed;
+            };
+            let label = pressed.upgrade();
+            let workspace = workspace.clone();
+            let id = id.clone();
+            let comment = comment.clone();
+            // The label handles this release after us.
+            glib::idle_add_local_once(move || {
+                let selection = label.as_ref().and_then(selected_text);
+                if let Some(selection) = &selection {
+                    // The box takes the focus, so Ctrl+C would no longer reach the label.
+                    comment.root.clipboard().set_text(selection);
+                }
+                if !workspace.is_commentable(&id) {
+                    return;
+                }
+                match selection {
+                    Some(selection) => comment.open(selection, CONVERSATION, position),
+                    None => comment.close_if_empty(),
+                }
+            });
+            glib::Propagation::Proceed
+        });
+        reader.view().add_controller(events);
+    }
+
+    /// Whether the session is an agent that can still take a comment.
+    fn is_commentable(&self, id: &str) -> bool {
+        self.sessions.borrow().get(id).is_some_and(|session| {
+            status_ui::is_agent(session.record.kind) && session.record.state != SessionState::Exited
+        })
+    }
+
+    /// Opens the box over an agent session's page to share what the
     /// clipboard holds with it, as a file in the project's `rut-notes` folder.
     pub(super) fn share_clipboard(&self, id: &str) {
         let target = self.sessions.borrow().get(id).and_then(|session| {
@@ -398,19 +504,14 @@ impl Workspace {
     /// the mouse selects and copies by itself.
     fn offer_terminal_comment(&self, id: &str, comment: &TerminalComment, position: (f64, f64)) {
         let selection = comment.picked.take();
-        let commentable = self.sessions.borrow().get(id).is_some_and(|session| {
-            status_ui::is_agent(session.record.kind) && session.record.state != SessionState::Exited
-        });
-        if !commentable {
+        if !self.is_commentable(id) {
             return;
         }
         if let Some(selection) = selection {
-            comment.open(selection, position);
+            comment.open(selection, TERMINAL, position);
             return;
         }
-        if comment.comment().trim().is_empty() {
-            comment.close();
-        }
+        comment.close_if_empty();
         comment.stop_copy_watch();
         let clipboard = comment.root.clipboard();
         let copied = comment.clone();
@@ -424,7 +525,7 @@ impl Workspace {
             clipboard.read_text_async(None::<&gio::Cancellable>, move |text| {
                 let text = text.ok().flatten();
                 if let Some(selection) = text.as_deref().and_then(copyable_text) {
-                    comment.open(selection, position);
+                    comment.open(selection, TERMINAL, position);
                 }
             });
         });
@@ -458,14 +559,18 @@ impl Workspace {
             if text.trim().is_empty() {
                 return;
             }
-            code_comments_ui::terminal_comment_message(&quoted(&comment.selection.borrow()), &text)
+            code_comments_ui::session_comment_message(
+                comment.source.get(),
+                &quoted(&comment.selection.borrow()),
+                &text,
+            )
         };
         if self.send_session_input(id, &message, true).is_none() {
             comment.status.set_text("This session no longer runs");
             return;
         }
         comment.close();
-        terminal.grab_focus();
+        reader_ui::focus_session_input(terminal);
     }
 }
 
@@ -604,6 +709,20 @@ fn paste_message(path: &Path, comment: &str) -> String {
     } else {
         format!("{comment}\n\n{line}")
     }
+}
+
+/// How many milliseconds after a click another one still counts with it.
+fn double_click_time(widget: &impl IsA<gtk::Widget>) -> u32 {
+    u32::try_from(widget.settings().gtk_double_click_time()).unwrap_or(400)
+}
+
+/// The text selected in `label`, without its markup.
+fn selected_text(label: &gtk::Label) -> Option<String> {
+    let (start, end) = label.selection_bounds()?;
+    let start = usize::try_from(start).ok()?;
+    let length = usize::try_from(end).ok()?.checked_sub(start)?;
+    let text: String = label.text().chars().skip(start).take(length).collect();
+    copyable_text(&text)
 }
 
 /// Text an agent copied, without trailing blanks, or nothing when it is blank.

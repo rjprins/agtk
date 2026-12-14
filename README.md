@@ -191,6 +191,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
 - Point at a code block in an answer and click the button in its corner to copy the code.
+- Select text to copy it and comment on it, as in the [terminal](#terminal): the box opens under the selection and sends your comment with the text to Claude. A selection stays within one paragraph, list item or code block.
 - Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude.
 - The Claude terminal keeps running underneath. When Claude asks for permission or shows a dialog, the reader says so; open the terminal to answer. Slash commands that open a menu also need the terminal.
 - `agtkctl ui show reader` switches Claude sessions to the reader.
