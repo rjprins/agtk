@@ -9,7 +9,9 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::text::unwrap_pasted_content;
+use crate::text::{truncate_chars, unescape_xml, unwrap_pasted_content};
+
+const MAX_NOTICE_CHARS: usize = 200;
 
 /// One thing the reader shows. Consecutive tool calls and thinking fold into
 /// one `Activity`, so prose and prompts stay next to each other.
@@ -250,6 +252,9 @@ fn user_parts(value: &Value) -> Vec<Part> {
     if value.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
         return vec![Part::Notice("Conversation compacted".to_owned())];
     }
+    if let Some(notice) = peer_message(value) {
+        return vec![Part::Notice(notice)];
+    }
     let Some(content) = value
         .get("message")
         .and_then(|message| message.get("content"))
@@ -323,7 +328,7 @@ fn prompt_parts(text: &str, images: usize) -> Vec<Part> {
     if text.trim_start().starts_with("<local-command-caveat>") {
         return Vec::new();
     }
-    if let Some(notice) = interruption(text) {
+    if let Some(notice) = interruption(text).or_else(|| task_notification(text)) {
         return vec![Part::Notice(notice)];
     }
     let text = unwrap_pasted_content(&strip_tag_sections(text, "system-reminder"));
@@ -341,6 +346,36 @@ fn interruption(text: &str) -> Option<String> {
     let text = text.trim();
     text.starts_with("[Request interrupted by user")
         .then(|| "Interrupted".to_owned())
+}
+
+/// What a background task or agent reported, such as "Agent "x" finished".
+/// Claude Code logs these reports as if you had sent them.
+fn task_notification(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    if !text.starts_with("<task-notification>") {
+        return None;
+    }
+    let summary = unescape_xml(tag(text, "summary").unwrap_or_default());
+    let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(if summary.is_empty() {
+        "Background task update".to_owned()
+    } else {
+        truncate_chars(&summary, MAX_NOTICE_CHARS)
+    })
+}
+
+/// A message from a subagent or from another Claude session. `value` is the
+/// entry or attachment that names where the message came from.
+fn peer_message(value: &Value) -> Option<String> {
+    let origin = value.get("origin")?;
+    if origin.get("kind").and_then(Value::as_str) != Some("peer") {
+        return None;
+    }
+    Some(if origin.get("senderTaskId").is_some() {
+        "A subagent reported back".to_owned()
+    } else {
+        "Message from another Claude session".to_owned()
+    })
 }
 
 fn assistant_parts(value: &Value) -> Vec<Part> {
@@ -395,6 +430,9 @@ fn attachment_parts(value: &Value) -> Vec<Part> {
     };
     if attachment.get("type").and_then(Value::as_str) != Some("queued_command") {
         return Vec::new();
+    }
+    if let Some(notice) = peer_message(attachment) {
+        return vec![Part::Notice(notice)];
     }
     match attachment.get("prompt") {
         Some(Value::String(text)) => prompt_parts(text, 0),
@@ -696,6 +734,34 @@ mod tests {
                 },
                 Block::Prompt {
                     text: "also this".to_owned(),
+                    images: 0
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn automatic_messages_are_notices_not_prompts() {
+        let notification = "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n<summary>Agent \"Fix a &amp;\n b\" finished</summary>\n<result>Done. <summary>no</summary></result>\n</task-notification>";
+        let transcript = log(&[
+            user("1", None, json!(notification)),
+            json!({"type": "attachment", "uuid": "2", "parentUuid": "1", "attachment": {"type": "queued_command", "prompt": notification}}),
+            json!({"type": "attachment", "uuid": "3", "parentUuid": "2", "attachment": {"type": "queued_command", "prompt": "<agent-message from=\"a1\">\nreport</agent-message>", "origin": {"kind": "peer", "senderTaskId": "a1"}}}),
+            json!({"type": "user", "uuid": "4", "parentUuid": "3", "isMeta": true, "origin": {"kind": "peer"}, "message": {"content": "Another Claude session sent a message:"}}),
+            user("5", Some("4"), json!("what is a <task-notification>?")),
+        ]);
+        let notice = |text: &str| Block::Notice {
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            transcript.blocks(),
+            vec![
+                notice("Agent \"Fix a & b\" finished"),
+                notice("Agent \"Fix a & b\" finished"),
+                notice("A subagent reported back"),
+                notice("Message from another Claude session"),
+                Block::Prompt {
+                    text: "what is a <task-notification>?".to_owned(),
                     images: 0
                 },
             ]

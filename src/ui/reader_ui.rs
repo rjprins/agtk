@@ -728,6 +728,9 @@ impl Reader {
             Block::Notice { text } => {
                 let label = gtk::Label::new(Some(text));
                 label.add_css_class("reader-notice");
+                label.set_wrap(true);
+                label.set_wrap_mode(pango::WrapMode::WordChar);
+                label.set_justify(gtk::Justification::Center);
                 label.set_halign(gtk::Align::Center);
                 (label.upcast(), None)
             }
