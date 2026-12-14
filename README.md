@@ -193,7 +193,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
 - Point at a code block in an answer and click the button in its corner to copy the code.
 - Select text to copy it and comment on it, as in the [terminal](#terminal): the box opens under the selection and sends your comment with the text to Claude. A selection stays within one paragraph, list item or code block.
-- Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude.
+- Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude. The usual Emacs keys work in it: `Ctrl+A/E/B/F/P/N/D/H/K` and `Alt+B/F/D/Backspace`.
 - Point at one of your prompts and click the pencil to edit it. When you send it, Claude goes back to that point and the conversation continues from there. Files stay as they are. Esc or Cancel stops the edit. Claude has to be idle, and cannot go back to before a compaction.
 - A message you send while Claude is busy shows above the composer until Claude takes it.
 - Paste an image in the composer to send it with your message. It shows above the text until you send, and in your prompt after that. To remove it before you send, open the terminal.

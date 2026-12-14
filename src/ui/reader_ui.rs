@@ -15,7 +15,7 @@ use serde_json::Value;
 use vte::prelude::*;
 
 use super::rewind_ui::{Edited, ResendError};
-use super::{SessionState, Workspace};
+use super::{SessionState, Workspace, emacs_keys};
 use crate::providers::DiscoveryRoots;
 use crate::reader::find_claude_transcript;
 use crate::reader::markdown::{self, MdBlock};
@@ -496,6 +496,7 @@ impl Reader {
                     }
                     glib::Propagation::Stop
                 }
+                _ if emacs_keys::handle(&inner.composer, key, modifiers) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             }
         });

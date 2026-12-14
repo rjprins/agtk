@@ -54,6 +54,7 @@ mod code_comments_ui;
 mod code_navigation_ui;
 mod code_viewer;
 mod controls;
+mod emacs_keys;
 mod emacs_ui;
 mod explorer_ui;
 mod file_tabs_ui;
