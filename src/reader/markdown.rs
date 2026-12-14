@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+use crate::text::unescape_xml;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MdBlock {
     /// A paragraph, or a heading when `level` is set.
@@ -330,12 +332,7 @@ fn html_markup(name: &str, tag: &str) -> Option<(String, &'static str)> {
 fn href(tag: &str) -> Option<String> {
     let value = tag.split_once("href=")?.1;
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-    let url = value[1..].split_once(quote)?.0;
-    Some(
-        url.replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&amp;", "&"),
-    )
+    Some(unescape_xml(value[1..].split_once(quote)?.0))
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

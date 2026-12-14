@@ -40,6 +40,16 @@ pub(crate) fn unwrap_pasted_content(text: &str) -> String {
     kept
 }
 
+/// Decodes the escapes XML and HTML use for their own characters.
+pub(crate) fn unescape_xml(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&") // Last, so it never creates another escape.
+}
+
 /// Decodes percent escapes without assuming the result is UTF-8. A plus is
 /// literal here: these are URL paths, not form data.
 pub(crate) fn percent_decode(value: &str) -> Option<Vec<u8>> {
