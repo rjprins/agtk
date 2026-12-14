@@ -261,6 +261,10 @@ button.brief-action.image-button.success {
   background: var(--card-bg-color);
   border: 1px solid var(--border-color);
 }
+.reader-edit { opacity: 0; }
+.reader-prompt-row:hover .reader-edit, .reader-edit:focus-visible { opacity: 0.8; }
+.reader-edit-banner { padding: 6px 6px 0 12px; font-size: 0.92em; }
+.reader-edit-banner label { opacity: 0.75; }
 .reader-queue { padding: 8px 20px 0 20px; }
 .reader-queue-title { font-size: 0.85em; opacity: 0.6; }
 .reader-queued {

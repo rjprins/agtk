@@ -78,6 +78,7 @@ mod reader_ui;
 mod rebuild_ui;
 mod resume_ui;
 mod review_ui;
+mod rewind_ui;
 pub use rebuild_ui::take_restart_executable;
 mod search_ui;
 mod session_worktree_ui;

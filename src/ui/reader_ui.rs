@@ -14,10 +14,12 @@ use gtk::{gdk, gdk_pixbuf, pango};
 use serde_json::Value;
 use vte::prelude::*;
 
+use super::rewind_ui::{Edited, ResendError};
 use super::{SessionState, Workspace};
 use crate::providers::DiscoveryRoots;
 use crate::reader::find_claude_transcript;
 use crate::reader::markdown::{self, MdBlock};
+use crate::reader::rewind::Target;
 use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -80,12 +82,14 @@ pub(super) fn focus_session_input(terminal: &vte::Terminal) {
 }
 
 type Callback = Box<dyn Fn()>;
-type SubmitCallback = Box<dyn Fn(&str)>;
+type TextCallback = Box<dyn Fn(&str)>;
 
 #[derive(Default)]
 struct Callbacks {
     conversation: Option<Box<dyn Fn() -> Option<String>>>,
-    submit: Option<SubmitCallback>,
+    submit: Option<TextCallback>,
+    resend: Option<Box<dyn Fn(Edited)>>,
+    show_error: Option<TextCallback>,
     paste_image: Option<Callback>,
     interrupt: Option<Callback>,
     show_terminal: Option<Callback>,
@@ -101,6 +105,16 @@ struct Follow {
     transcript: Option<Transcript>,
     /// Bumped when the conversation changes, so a read for the old one is dropped.
     generation: u64,
+}
+
+/// An earlier prompt that is being edited in the composer.
+struct Edit {
+    id: String,
+    images: Vec<Image>,
+    /// What the composer held before.
+    draft: String,
+    /// Claude is going back to it.
+    sending: bool,
 }
 
 struct Rendered {
@@ -136,6 +150,11 @@ struct Inner {
     composer: gtk::TextView,
     /// The pasted images that go with the next message.
     attachments: gtk::Box,
+    edit_banner: gtk::Box,
+    edit_label: gtk::Label,
+    edit_cancel: gtk::Button,
+    edit: RefCell<Option<Edit>>,
+    state: Cell<SessionState>,
     hide_activity: gtk::ToggleButton,
     base_dir: Option<PathBuf>,
     claude_config_dir: PathBuf,
@@ -258,6 +277,19 @@ impl Reader {
         let composer_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         composer_frame.add_css_class("reader-composer-frame");
         composer_frame.set_hexpand(true);
+        let edit_banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        edit_banner.add_css_class("reader-edit-banner");
+        edit_banner.set_visible(false);
+        let edit_label = gtk::Label::new(None);
+        edit_label.set_hexpand(true);
+        edit_label.set_xalign(0.0);
+        edit_label.set_wrap(true);
+        let edit_cancel = gtk::Button::with_label("Cancel");
+        edit_cancel.add_css_class("flat");
+        edit_cancel.set_valign(gtk::Align::Center);
+        edit_banner.append(&edit_label);
+        edit_banner.append(&edit_cancel);
+        composer_frame.append(&edit_banner);
         composer_frame.append(&attachments);
         composer_frame.append(&composer_overlay);
         let buffer = composer.buffer();
@@ -319,6 +351,11 @@ impl Reader {
             queue,
             composer,
             attachments,
+            edit_banner,
+            edit_label,
+            edit_cancel,
+            edit: RefCell::default(),
+            state: Cell::new(SessionState::Running),
             hide_activity,
             base_dir,
             claude_config_dir: DiscoveryRoots::from_environment().claude_config_dir,
@@ -449,6 +486,10 @@ impl Reader {
                     Reader(inner).submit();
                     glib::Propagation::Stop
                 }
+                gtk::gdk::Key::Escape if plain && inner.edit.borrow().is_some() => {
+                    Reader(inner).cancel_edit();
+                    glib::Propagation::Stop
+                }
                 gtk::gdk::Key::Escape if plain => {
                     if let Some(callback) = inner.callbacks.borrow().interrupt.as_ref() {
                         callback();
@@ -459,6 +500,13 @@ impl Reader {
             }
         });
         self.0.composer.add_controller(keys);
+
+        let weak = Rc::downgrade(&self.0);
+        self.0.edit_cancel.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).cancel_edit();
+            }
+        });
 
         // A text view pastes only text.
         let weak = Rc::downgrade(&self.0);
@@ -484,30 +532,221 @@ impl Reader {
     /// above the message it will go with.
     fn paste_image(&self) {
         let inner = &self.0;
-        if let Some(callback) = inner.callbacks.borrow().paste_image.as_ref() {
+        // Going back uses the terminal's input, so an edit keeps its images here
+        // until then.
+        let editing = inner.edit.borrow().as_ref().map(|edit| edit.id.clone());
+        if editing.is_none()
+            && let Some(callback) = inner.callbacks.borrow().paste_image.as_ref()
+        {
             callback();
         }
-        let slot = adw::Bin::new();
-        slot.set_child(Some(&gtk::Image::from_icon_name(
-            "image-x-generic-symbolic",
-        )));
-        slot.set_tooltip_text(Some(
-            "Goes with your next message. To remove it, open the terminal.",
-        ));
-        inner.attachments.append(&slot);
-        inner.attachments.set_visible(true);
+        let slot = self.add_attachment();
+        if editing.is_none() {
+            slot.set_tooltip_text(Some(
+                "Goes with your next message. To remove it, open the terminal.",
+            ));
+        }
+        let weak = Rc::downgrade(inner);
         inner
             .composer
             .clipboard()
             .read_texture_async(None::<&gio::Cancellable>, move |texture| {
-                if let Some(texture) = texture.ok().flatten() {
-                    slot.set_child(Some(&thumbnail(&texture, ATTACHMENT_SIZE)));
+                let Some(texture) = texture.ok().flatten() else {
+                    return;
+                };
+                slot.set_child(Some(&thumbnail(&texture, ATTACHMENT_SIZE)));
+                if let Some(inner) = weak.upgrade()
+                    && let Some(edit) = inner.edit.borrow_mut().as_mut()
+                    && editing.as_ref() == Some(&edit.id)
+                {
+                    edit.images
+                        .push(Image::from(&texture.save_to_png_bytes()[..]));
                 }
             });
     }
 
-    /// Forgets the pasted images, once they went with a message.
-    pub(super) fn clear_attachments(&self) {
+    /// A place for an image above the composer, with an icon until it is read.
+    fn add_attachment(&self) -> adw::Bin {
+        let slot = adw::Bin::new();
+        slot.set_child(Some(&gtk::Image::from_icon_name(
+            "image-x-generic-symbolic",
+        )));
+        self.0.attachments.append(&slot);
+        self.0.attachments.set_visible(true);
+        slot
+    }
+
+    fn show_error(&self, message: &str) {
+        if let Some(callback) = self.0.callbacks.borrow().show_error.as_ref() {
+            callback(message);
+        }
+    }
+
+    fn composer_text(&self) -> String {
+        let buffer = self.0.composer.buffer();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .into()
+    }
+
+    /// Puts an earlier prompt in the composer. Claude only goes back to it once
+    /// the edited prompt is sent.
+    fn start_edit(&self, id: &str, text: &str, images: &[Image]) {
+        let inner = &self.0;
+        let sending = inner
+            .edit
+            .borrow()
+            .as_ref()
+            .is_some_and(|edit| edit.sending);
+        if sending {
+            return;
+        }
+        // Another edit may be open; its draft is the one to return to.
+        let edit = inner.edit.take();
+        if edit.is_some() {
+            self.clear_attachments();
+        } else if inner.attachments.first_child().is_some() {
+            self.show_error("Send the pasted image before you edit an earlier message");
+            return;
+        }
+        let draft = edit.map_or_else(|| self.composer_text(), |edit| edit.draft);
+        for image in images {
+            let slot = self.add_attachment();
+            if let Some(picture) = picture(image, ATTACHMENT_SIZE) {
+                slot.set_child(Some(&picture));
+            }
+        }
+        inner.edit.replace(Some(Edit {
+            id: id.to_owned(),
+            images: images.to_vec(),
+            draft,
+            sending: false,
+        }));
+        inner.composer.buffer().set_text(text);
+        inner.edit_label.set_text(
+            "Editing an earlier message. Sending it replaces the conversation from there. Files stay as they are.",
+        );
+        inner.edit_cancel.set_visible(true);
+        inner.edit_banner.set_visible(true);
+        inner.composer.grab_focus();
+    }
+
+    fn cancel_edit(&self) {
+        let sending = self
+            .0
+            .edit
+            .borrow()
+            .as_ref()
+            .is_some_and(|edit| edit.sending);
+        if sending {
+            return;
+        }
+        if let Some(edit) = self.end_edit() {
+            self.0.composer.buffer().set_text(&edit.draft);
+            self.0.composer.grab_focus();
+        }
+    }
+
+    /// Returns the composer to new messages, leaving its text.
+    fn end_edit(&self) -> Option<Edit> {
+        let edit = self.0.edit.take()?;
+        self.clear_attachments();
+        self.0.edit_banner.set_visible(false);
+        self.0.composer.set_sensitive(true);
+        Some(edit)
+    }
+
+    /// Hands the edited prompt over to be sent in place of the original.
+    fn submit_edit(&self, text: &str) {
+        let inner = &self.0;
+        if !matches!(
+            inner.state.get(),
+            SessionState::Running | SessionState::Ready | SessionState::Idle
+        ) {
+            self.show_error("Claude has to be idle before it can go back to an earlier message");
+            return;
+        }
+        let blocks = inner
+            .follow
+            .borrow()
+            .transcript
+            .as_ref()
+            .map(Transcript::blocks);
+        let (edited, label) = {
+            let mut edit = inner.edit.borrow_mut();
+            let (Some(edit), Some(blocks)) = (edit.as_mut(), blocks) else {
+                return;
+            };
+            if edit.sending {
+                return;
+            }
+            let mut prompts = blocks
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Prompt { id, text, .. } => Some((id, text)),
+                    _ => None,
+                })
+                .skip_while(|(id, _)| *id != edit.id)
+                .map(|(_, text)| text);
+            let Some(original) = prompts.next() else {
+                drop(prompts);
+                return;
+            };
+            edit.sending = true;
+            let edited = Edited {
+                text: text.to_owned(),
+                images: edit.images.clone(),
+                original: Target {
+                    text: original,
+                    later: prompts.collect(),
+                },
+            };
+            (edited, "Taking Claude back to that message")
+        };
+        inner.edit_label.set_text(label);
+        inner.edit_cancel.set_visible(false);
+        inner.composer.set_sensitive(false);
+        if let Some(callback) = inner.callbacks.borrow().resend.as_ref() {
+            callback(edited);
+        }
+    }
+
+    /// The edited prompt was sent.
+    fn edit_sent(&self) {
+        self.end_edit();
+        self.0.composer.buffer().set_text("");
+        self.0.composer.grab_focus();
+        self.scroll_to_bottom();
+    }
+
+    /// The edited prompt could not be sent. Its text stays in the composer, as
+    /// an edit unless Claude already went back.
+    fn edit_failed(&self, error: &ResendError) {
+        self.show_error(&error.message);
+        if error.went_back {
+            self.end_edit();
+            self.0.composer.grab_focus();
+            return;
+        }
+        if let Some(edit) = self.0.edit.borrow_mut().as_mut() {
+            edit.sending = false;
+        }
+        self.0
+            .edit_label
+            .set_text("Editing an earlier message. It was not sent.");
+        self.0.edit_cancel.set_visible(true);
+        self.0.composer.set_sensitive(true);
+        self.0.composer.grab_focus();
+    }
+
+    /// A message went out from the terminal, with the images pasted so far.
+    pub(super) fn message_sent(&self) {
+        if self.0.edit.borrow().is_none() {
+            self.clear_attachments();
+        }
+    }
+
+    fn clear_attachments(&self) {
         let attachments = &self.0.attachments;
         while let Some(attachment) = attachments.first_child() {
             attachments.remove(&attachment);
@@ -534,26 +773,10 @@ impl Reader {
         self.0.composer.grab_focus();
     }
 
-    pub(super) fn set_callbacks(
-        &self,
-        conversation: impl Fn() -> Option<String> + 'static,
-        submit: impl Fn(&str) + 'static,
-        paste_image: impl Fn() + 'static,
-        interrupt: impl Fn() + 'static,
-        show_terminal: impl Fn() + 'static,
-    ) {
-        *self.0.callbacks.borrow_mut() = Callbacks {
-            conversation: Some(Box::new(conversation)),
-            submit: Some(Box::new(submit)),
-            paste_image: Some(Box::new(paste_image)),
-            interrupt: Some(Box::new(interrupt)),
-            show_terminal: Some(Box::new(show_terminal)),
-        };
-    }
-
     /// Shows what the session is doing above the composer.
     pub(super) fn set_state(&self, state: SessionState) {
         let inner = &self.0;
+        inner.state.set(state);
         let (text, spinning, needs_terminal) = match state {
             SessionState::Busy => ("Claude is working", true, false),
             SessionState::Waiting => ("Claude is waiting for you in the terminal", false, true),
@@ -574,10 +797,12 @@ impl Reader {
 
     fn submit(&self) {
         let buffer = self.0.composer.buffer();
-        let text = buffer
-            .text(&buffer.start_iter(), &buffer.end_iter(), false)
-            .to_string();
+        let text = self.composer_text();
         if text.trim().is_empty() && self.0.attachments.first_child().is_none() {
+            return;
+        }
+        if self.0.edit.borrow().is_some() {
+            self.submit_edit(text.trim_end());
             return;
         }
         if let Some(callback) = self.0.callbacks.borrow().submit.as_ref() {
@@ -720,6 +945,8 @@ impl Reader {
         self.0.body.set_visible(false);
         self.0.empty.set_visible(true);
         self.render_queue(&[]);
+        // The message being edited is not in the new conversation.
+        self.end_edit();
     }
 
     fn render_queue(&self, queued: &[String]) {
@@ -833,7 +1060,7 @@ impl Reader {
 
     fn block_widget(&self, block: &Block) -> (gtk::Widget, Option<Activity>) {
         match block {
-            Block::Prompt { text, images } => (prompt_widget(text, images), None),
+            Block::Prompt { id, text, images } => (self.prompt_widget(id, text, images), None),
             Block::Command { name, args, output } => (command_widget(name, args, output), None),
             Block::Prose { markdown } => (prose_widget(markdown), None),
             Block::Activity { steps } => {
@@ -852,6 +1079,30 @@ impl Reader {
             }
             Block::TurnEnd { duration_ms } => (turn_end_widget(*duration_ms), None),
         }
+    }
+
+    /// A prompt's bubble, with a button to edit it while the pointer is there.
+    fn prompt_widget(&self, id: &str, text: &str, images: &[Image]) -> gtk::Widget {
+        let button = gtk::Button::from_icon_name("document-edit-symbolic");
+        button.add_css_class("flat");
+        button.add_css_class("reader-edit");
+        button.set_tooltip_text(Some("Edit this message and continue from there"));
+        button.set_valign(gtk::Align::Center);
+        button.set_focus_on_click(false);
+        let weak = Rc::downgrade(&self.0);
+        let (id, original, pictures) = (id.to_owned(), text.to_owned(), images.to_vec());
+        button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).start_edit(&id, &original, &pictures);
+            }
+        });
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        row.add_css_class("reader-prompt-row");
+        row.set_halign(gtk::Align::End);
+        row.set_margin_start(28);
+        row.append(&button);
+        row.append(&prompt_bubble(text, images));
+        row.upcast()
     }
 
     fn activity_widget(&self, steps: &[Step]) -> Activity {
@@ -949,25 +1200,20 @@ fn fit((width, height): (i32, i32), limits: (i32, i32)) -> (i32, i32) {
 
 /// Decodes an image from the log, keeping no more pixels than the reader shows
 /// on a display scaled to 200%.
-fn prompt_image(image: &Image) -> Option<gtk::Widget> {
+fn picture(image: &Image, size: (i32, i32)) -> Option<gtk::Widget> {
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(&image[..]));
     let pixbuf = gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gio::Cancellable>).ok()?;
-    let limits = (PROMPT_IMAGE_SIZE.0 * 2, PROMPT_IMAGE_SIZE.1 * 2);
+    let limits = (size.0 * 2, size.1 * 2);
     let (width, height) = fit((pixbuf.width(), pixbuf.height()), limits);
     let pixbuf = pixbuf.scale_simple(width, height, gdk_pixbuf::InterpType::Bilinear)?;
-    Some(thumbnail(
-        &gdk::Texture::for_pixbuf(&pixbuf),
-        PROMPT_IMAGE_SIZE,
-    ))
+    Some(thumbnail(&gdk::Texture::for_pixbuf(&pixbuf), size))
 }
 
-fn prompt_widget(text: &str, images: &[Image]) -> gtk::Widget {
+fn prompt_bubble(text: &str, images: &[Image]) -> gtk::Widget {
     let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
     bubble.add_css_class("reader-prompt");
-    bubble.set_halign(gtk::Align::End);
-    bubble.set_margin_start(64);
     for image in images {
-        let widget = prompt_image(image).unwrap_or_else(|| {
+        let widget = picture(image, PROMPT_IMAGE_SIZE).unwrap_or_else(|| {
             let note = gtk::Label::new(Some("Image attached"));
             note.add_css_class("dim-label");
             note.upcast()
@@ -1355,30 +1601,52 @@ impl Workspace {
         let submit_workspace = self.clone();
         let submit_id = id.to_owned();
         let paste_terminal = terminal.clone();
+        let resend_workspace = self.clone();
+        let resend_id = id.to_owned();
+        let resend_reader = Rc::downgrade(&reader.0);
+        let error_workspace = self.clone();
         let interrupt_terminal = terminal.clone();
         let terminal_workspace = self.clone();
         let terminal_id = id.to_owned();
-        reader.set_callbacks(
-            move || {
+        *reader.0.callbacks.borrow_mut() = Callbacks {
+            conversation: Some(Box::new(move || {
                 conversation_workspace
                     .sessions
                     .borrow()
                     .get(&conversation_id)
                     .and_then(|session| session.record.conversation_id.clone())
-            },
-            move |text| {
+            })),
+            submit: Some(Box::new(move |text| {
                 if submit_workspace
                     .send_session_input(&submit_id, text, true)
                     .is_none()
                 {
                     submit_workspace.show_error("The session is not running");
                 }
-            },
+            })),
+            resend: Some(Box::new(move |edited| {
+                let workspace = resend_workspace.clone();
+                let id = resend_id.clone();
+                let reader = resend_reader.clone();
+                glib::spawn_future_local(async move {
+                    let sent = workspace.resend_edited(&id, edited).await;
+                    let Some(reader) = reader.upgrade().map(Reader) else {
+                        return;
+                    };
+                    match sent {
+                        Ok(()) => reader.edit_sent(),
+                        Err(error) => reader.edit_failed(&error),
+                    }
+                });
+            })),
+            show_error: Some(Box::new(move |message| error_workspace.show_error(message))),
             // Claude reads the clipboard itself when it gets Ctrl+V.
-            move || paste_terminal.feed_child(b"\x16"),
-            move || interrupt_terminal.feed_child(b"\x1b"),
-            move || terminal_workspace.show_reader(Some(&terminal_id), false),
-        );
+            paste_image: Some(Box::new(move || paste_terminal.feed_child(b"\x16"))),
+            interrupt: Some(Box::new(move || interrupt_terminal.feed_child(b"\x1b"))),
+            show_terminal: Some(Box::new(move || {
+                terminal_workspace.show_reader(Some(&terminal_id), false);
+            })),
+        };
         reader
     }
 
