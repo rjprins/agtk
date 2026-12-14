@@ -921,12 +921,29 @@ fn wrapped_label() -> gtk::Label {
 
 fn markup_label(markup: &str) -> gtk::Label {
     let label = wrapped_label();
-    if pango::parse_markup(markup, '\0').is_ok() {
+    if is_label_markup(markup) {
         label.set_markup(markup);
     } else {
         label.set_text(markup);
     }
     label
+}
+
+/// Whether a label can show this markup. Links are markup of GTK's labels that
+/// Pango itself rejects, so they are checked as plain spans.
+fn is_label_markup(markup: &str) -> bool {
+    let mut spans = String::with_capacity(markup.len());
+    let mut rest = markup;
+    while let Some((before, link)) = rest.split_once("<a href=\"") {
+        let Some((_, after)) = link.split_once("\">") else {
+            return false;
+        };
+        spans.push_str(before);
+        spans.push_str("<span>");
+        rest = after;
+    }
+    spans.push_str(rest);
+    pango::parse_markup(&spans.replace("</a>", "</span>"), '\0').is_ok()
 }
 
 fn code_label(text: &str) -> gtk::Label {
@@ -1278,6 +1295,24 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_label_markup() {
+        for markdown in [
+            "It [rises by **27%**](https://x.y/a.pdf?b=1&c=\"2\") in Liander's area",
+            "<a href=\"https://x.y\">one</a> and [two](https://z)",
+        ] {
+            let blocks = markdown::parse(markdown);
+            let [MdBlock::Text { markup, .. }] = blocks.as_slice() else {
+                panic!("{blocks:?}");
+            };
+            assert!(markup.contains("<a href="), "{markup}");
+            assert!(is_label_markup(markup), "{markup}");
+            assert!(is_label_markup(&format!("<b>{markup}</b>")), "{markup}");
+        }
+        assert!(!is_label_markup("<a href=\"https://x.y\">open"));
+        assert!(!is_label_markup("<b><a href=\"https://x.y\">x</b></a>"));
+    }
 
     #[test]
     fn durations_read_naturally() {
