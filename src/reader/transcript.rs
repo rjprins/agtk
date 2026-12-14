@@ -6,12 +6,18 @@
 //! the chain from the newest entry back to the root.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use base64::Engine;
 use serde_json::Value;
 
 use crate::text::{truncate_chars, unescape_xml, unwrap_pasted_content};
 
 const MAX_NOTICE_CHARS: usize = 200;
+
+/// The file bytes of an image in a prompt; empty when the log has none that can
+/// be read.
+pub type Image = Arc<[u8]>;
 
 /// One thing the reader shows. Consecutive tool calls and thinking fold into
 /// one `Activity`, so prose and prompts stay next to each other.
@@ -19,7 +25,7 @@ const MAX_NOTICE_CHARS: usize = 200;
 pub enum Block {
     Prompt {
         text: String,
-        images: usize,
+        images: Vec<Image>,
     },
     Command {
         name: String,
@@ -65,7 +71,7 @@ pub struct ToolResult {
 enum Part {
     Prompt {
         text: String,
-        images: usize,
+        images: Vec<Image>,
     },
     Command {
         name: String,
@@ -170,7 +176,7 @@ fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
         match part {
             Part::Prompt { text, images } => blocks.push(Block::Prompt {
                 text: text.clone(),
-                images: *images,
+                images: images.clone(),
             }),
             Part::Command { name, args } => blocks.push(Block::Command {
                 name: name.clone(),
@@ -265,7 +271,7 @@ fn user_parts(value: &Value) -> Vec<Part> {
         return if is_meta {
             Vec::new()
         } else {
-            prompt_parts(text, 0)
+            prompt_parts(text, Vec::new())
         };
     }
     let Some(blocks) = content.as_array() else {
@@ -273,7 +279,7 @@ fn user_parts(value: &Value) -> Vec<Part> {
     };
     let mut parts = Vec::new();
     let mut prompt = String::new();
-    let mut images = 0;
+    let mut images = Vec::new();
     for block in blocks {
         match block.get("type").and_then(Value::as_str) {
             Some("tool_result") => {
@@ -295,11 +301,11 @@ fn user_parts(value: &Value) -> Vec<Part> {
                     prompt.push_str(&text);
                 }
             }
-            Some("image") if !is_meta => images += 1,
+            Some("image") if !is_meta => images.push(image(block)),
             _ => {}
         }
     }
-    if !prompt.is_empty() || images > 0 {
+    if !prompt.is_empty() || !images.is_empty() {
         parts.extend(prompt_parts(&prompt, images));
     }
     parts
@@ -307,7 +313,7 @@ fn user_parts(value: &Value) -> Vec<Part> {
 
 /// A typed prompt, or the slash command and its output that Claude Code logs
 /// as user messages.
-fn prompt_parts(text: &str, images: usize) -> Vec<Part> {
+fn prompt_parts(text: &str, images: Vec<Image>) -> Vec<Part> {
     if let Some(name) = tag(text, "command-name") {
         let args = tag(text, "command-args").unwrap_or_default();
         return vec![Part::Command {
@@ -332,14 +338,41 @@ fn prompt_parts(text: &str, images: usize) -> Vec<Part> {
         return vec![Part::Notice(notice)];
     }
     let text = unwrap_pasted_content(&strip_tag_sections(text, "system-reminder"));
-    let text = text.trim();
-    if text.is_empty() && images == 0 {
+    let mut text = text.trim();
+    if !images.is_empty() {
+        text = strip_image_markers(text);
+    }
+    if text.is_empty() && images.is_empty() {
         return Vec::new();
     }
     vec![Part::Prompt {
         text: text.to_owned(),
         images,
     }]
+}
+
+/// Removes the `[Image #1]` markers a prompt starts with, as the images
+/// themselves show. Later ones stay: the sentence around them needs them.
+fn strip_image_markers(text: &str) -> &str {
+    let mut rest = text;
+    while let Some((number, after)) = rest
+        .strip_prefix("[Image #")
+        .and_then(|marker| marker.split_once(']'))
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        rest = after.trim_start();
+    }
+    rest
+}
+
+fn image(block: &Value) -> Image {
+    block
+        .get("source")
+        .and_then(|source| source.get("data"))
+        .and_then(Value::as_str)
+        .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+        .unwrap_or_default()
+        .into()
 }
 
 fn interruption(text: &str) -> Option<String> {
@@ -416,7 +449,7 @@ fn system_parts(value: &Value) -> Vec<Part> {
             .unwrap_or_default(),
         Some("local_command") => {
             let content = string(value, "content");
-            prompt_parts(&content, 0)
+            prompt_parts(&content, Vec::new())
         }
         Some("compact_boundary") => vec![Part::Notice("Conversation compacted".to_owned())],
         _ => Vec::new(),
@@ -435,14 +468,19 @@ fn attachment_parts(value: &Value) -> Vec<Part> {
         return vec![Part::Notice(notice)];
     }
     match attachment.get("prompt") {
-        Some(Value::String(text)) => prompt_parts(text, 0),
+        Some(Value::String(text)) => prompt_parts(text, Vec::new()),
         Some(Value::Array(blocks)) => {
             let text = blocks
                 .iter()
                 .filter_map(|block| block.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n");
-            prompt_parts(&text, 0)
+            let images = blocks
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("image"))
+                .map(image)
+                .collect();
+            prompt_parts(&text, images)
         }
         _ => Vec::new(),
     }
@@ -649,7 +687,7 @@ mod tests {
             blocks[0],
             Block::Prompt {
                 text: "Fix the bug".to_owned(),
-                images: 0
+                images: Vec::new()
             }
         );
         let Block::Activity { steps } = &blocks[1] else {
@@ -727,14 +765,14 @@ mod tests {
                 },
                 Block::Prompt {
                     text: "hello  there".to_owned(),
-                    images: 0
+                    images: Vec::new()
                 },
                 Block::Notice {
                     text: "Interrupted".to_owned()
                 },
                 Block::Prompt {
                     text: "also this".to_owned(),
-                    images: 0
+                    images: Vec::new()
                 },
             ]
         );
@@ -762,8 +800,36 @@ mod tests {
                 notice("Message from another Claude session"),
                 Block::Prompt {
                     text: "what is a <task-notification>?".to_owned(),
-                    images: 0
+                    images: Vec::new()
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn prompts_keep_their_images() {
+        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cG5n"}});
+        let unreadable = json!({"type": "image", "source": {"type": "url", "url": "https://x.y"}});
+        let transcript = log(&[
+            user(
+                "1",
+                None,
+                json!([{"type": "text", "text": "[Image #1] [Image #2] is [Image #1] right?"}, image, unreadable]),
+            ),
+            json!({"type": "attachment", "uuid": "2", "parentUuid": "1", "attachment": {"type": "queued_command", "prompt": [{"type": "text", "text": "[Image #3]"}, image]}}),
+            user("3", Some("2"), json!("[Image #4] typed")),
+        ]);
+        let png = || Image::from(&b"png"[..]);
+        let prompt = |text: &str, images| Block::Prompt {
+            text: text.to_owned(),
+            images,
+        };
+        assert_eq!(
+            transcript.blocks(),
+            vec![
+                prompt("is [Image #1] right?", vec![png(), Image::default()]),
+                prompt("", vec![png()]),
+                prompt("[Image #4] typed", Vec::new()),
             ]
         );
     }

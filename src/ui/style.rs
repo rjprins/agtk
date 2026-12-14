@@ -261,5 +261,7 @@ button.brief-action.image-button.success {
   background: var(--card-bg-color);
   border: 1px solid var(--border-color);
 }
+.reader-attachments { padding: 10px 12px 0 12px; }
+.reader-image { border-radius: 8px; outline: 1px solid var(--border-color); outline-offset: -1px; }
 .reader-composer { background: transparent; font-size: 1.05em; }
 "#;
