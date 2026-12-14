@@ -247,6 +247,12 @@ button.brief-action.image-button.success {
 .reader-thinking { font-style: italic; opacity: 0.75; margin: 4px 0 8px 18px; }
 .reader-notice { font-style: italic; opacity: 0.6; font-size: 0.92em; }
 .reader-turn-end { font-size: 0.85em; opacity: 0.7; margin-bottom: 8px; }
+.reader-to-bottom {
+  /* Opaque, as the conversation runs underneath. */
+  background: color-mix(in srgb, currentColor 12%, var(--view-bg-color));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3);
+}
+.reader-to-bottom:hover { background: color-mix(in srgb, currentColor 20%, var(--view-bg-color)); }
 .reader-status { padding: 6px 20px; font-size: 0.92em; }
 .reader-status.needs-you { background: color-mix(in srgb, var(--accent-bg-color) 14%, transparent); }
 .reader-input-row { padding: 8px 20px 14px 20px; }
