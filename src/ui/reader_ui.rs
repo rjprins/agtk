@@ -25,6 +25,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const LOOKUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Blocks rendered when a conversation opens; older ones wait behind a button.
 const INITIAL_BLOCKS: usize = 120;
+/// How long a copy button shows its check mark.
+const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
 const MAX_OUTPUT_LINES: usize = 120;
 const MAX_OUTPUT_CHARS: usize = 8_000;
 const READER_STACK_NAME: &str = "agtk-reader-stack";
@@ -826,7 +828,7 @@ fn markdown_widget(block: &MdBlock) -> gtk::Widget {
             label.add_css_class("reader-quote");
             label.upcast()
         }
-        MdBlock::Code { text, .. } => code_label(text).upcast(),
+        MdBlock::Code { text, .. } => code_block(text).upcast(),
         MdBlock::Table { header, rows } => {
             let grid = gtk::Grid::builder()
                 .column_spacing(18)
@@ -876,6 +878,41 @@ fn code_label(text: &str) -> gtk::Label {
     label.set_text(text);
     label.add_css_class("reader-code");
     label
+}
+
+/// Code with a copy button in its corner, which shows while the pointer is
+/// over the block.
+fn code_block(text: &str) -> gtk::Overlay {
+    let button = gtk::Button::from_icon_name("edit-copy-symbolic");
+    button.add_css_class("reader-copy");
+    button.set_tooltip_text(Some("Copy code"));
+    button.set_halign(gtk::Align::End);
+    button.set_valign(gtk::Align::Start);
+    // Keep the focus in the composer, so you can go on typing.
+    button.set_focus_on_click(false);
+    let code = text.to_owned();
+    let copies = Rc::new(Cell::new(0_u32));
+    button.connect_clicked(move |button| {
+        button.clipboard().set_text(&code);
+        button.set_icon_name("object-select-symbolic");
+        let copy = copies.get().wrapping_add(1);
+        copies.set(copy);
+        let button = button.downgrade();
+        let copies = copies.clone();
+        glib::timeout_add_local_once(COPIED_FEEDBACK, move || {
+            // A later click restarted the feedback.
+            if copies.get() == copy
+                && let Some(button) = button.upgrade()
+            {
+                button.set_icon_name("edit-copy-symbolic");
+            }
+        });
+    });
+    let overlay = gtk::Overlay::new();
+    overlay.add_css_class("reader-code-block");
+    overlay.set_child(Some(&code_label(text)));
+    overlay.add_overlay(&button);
+    overlay
 }
 
 fn turn_end_widget(duration_ms: u64) -> gtk::Widget {

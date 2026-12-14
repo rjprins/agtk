@@ -219,6 +219,19 @@ button.brief-action.image-button.success {
   border-radius: 8px;
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
+.reader-copy {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  margin: 4px;
+  border-radius: 6px;
+  /* Opaque, as a long first line runs underneath. */
+  background: color-mix(in srgb, currentColor 14%, var(--view-bg-color));
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.reader-copy:hover { background: color-mix(in srgb, currentColor 22%, var(--view-bg-color)); }
+.reader-code-block:hover .reader-copy, .reader-copy:focus-visible { opacity: 1; }
 .reader-quote {
   padding-left: 12px;
   border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent);
