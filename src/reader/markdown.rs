@@ -1,5 +1,7 @@
 //! Turns Claude's markdown into blocks of Pango markup that GTK labels show.
 
+use std::ops::Range;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +35,26 @@ pub enum MdBlock {
 /// whether the header is still being read.
 type TableParts = (Vec<String>, Vec<Vec<String>>, Vec<String>, bool);
 
+/// Inline markup that is open in the block being built.
+struct OpenTag {
+    close: &'static str,
+    /// Set when the tag was written as HTML, not as markdown.
+    html: Option<HtmlTag>,
+}
+
+struct HtmlTag {
+    name: String,
+    source: String,
+    /// Where its opening markup sits in `Builder::markup`.
+    range: Range<usize>,
+}
+
 #[derive(Default)]
 struct Builder {
     blocks: Vec<MdBlock>,
     /// Inline markup collected for the block being built.
     markup: String,
+    open_tags: Vec<OpenTag>,
     heading: Option<u8>,
     /// One entry per open list: the next number, or None when unordered.
     lists: Vec<Option<u64>>,
@@ -49,9 +66,77 @@ struct Builder {
 }
 
 impl Builder {
+    fn open(&mut self, open: &str, close: &'static str) {
+        self.markup.push_str(open);
+        self.open_tags.push(OpenTag { close, html: None });
+    }
+
+    /// Ends the innermost markdown tag.
+    fn close(&mut self) {
+        self.abandon_html();
+        if let Some(tag) = self.open_tags.pop() {
+            self.markup.push_str(tag.close);
+        }
+    }
+
+    /// Shows HTML tags that were never closed as the text they were written as.
+    /// GTK shows nothing at all for a label whose markup is not well nested.
+    fn abandon_html(&mut self) {
+        while let Some(html) = self.open_tags.pop_if(|tag| tag.html.is_some()) {
+            if let Some(html) = html.html {
+                self.markup
+                    .replace_range(html.range, &glib::markup_escape_text(&html.source));
+            }
+        }
+    }
+
+    /// Applies the simple inline HTML Claude sometimes writes, such as links
+    /// and line breaks. Everything else shows as text.
+    fn inline_html(&mut self, source: &str) {
+        let inner = source.trim_start_matches('<').trim_end_matches('>');
+        let (is_end, inner) = match inner.strip_prefix('/') {
+            Some(inner) => (true, inner),
+            None => (false, inner),
+        };
+        let name = inner
+            .split(|character: char| character.is_whitespace() || character == '/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if name == "br" {
+            self.markup.push('\n');
+            return;
+        }
+        if is_end {
+            let matches = |tag: &mut OpenTag| tag.html.as_ref().is_some_and(|h| h.name == name);
+            if let Some(tag) = self.open_tags.pop_if(matches) {
+                self.markup.push_str(tag.close);
+                return;
+            }
+        } else if let Some((open, close)) = html_markup(&name, inner) {
+            let start = self.markup.len();
+            self.markup.push_str(&open);
+            self.open_tags.push(OpenTag {
+                close,
+                html: Some(HtmlTag {
+                    name,
+                    source: source.to_owned(),
+                    range: start..self.markup.len(),
+                }),
+            });
+            return;
+        }
+        self.markup.push_str(&glib::markup_escape_text(source));
+    }
+
+    /// The finished inline markup, always well nested.
+    fn take_markup(&mut self) -> String {
+        self.abandon_html();
+        std::mem::take(&mut self.markup).trim().to_owned()
+    }
+
     fn flush(&mut self) {
-        let markup = std::mem::take(&mut self.markup);
-        let markup = markup.trim().to_owned();
+        let markup = self.take_markup();
         if markup.is_empty() {
             return;
         }
@@ -142,14 +227,11 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
                     builder.table = Some((Vec::new(), Vec::new(), Vec::new(), true));
                 }
                 Tag::TableHead | Tag::TableRow | Tag::TableCell => {}
-                Tag::Emphasis => builder.markup.push_str("<i>"),
-                Tag::Strong => builder.markup.push_str("<b>"),
-                Tag::Strikethrough => builder.markup.push_str("<s>"),
-                Tag::Link { dest_url, .. } => builder.markup.push_str(&format!(
-                    "<a href=\"{}\">",
-                    glib::markup_escape_text(&dest_url)
-                )),
-                Tag::Image { .. } => builder.markup.push_str("<i>[image: "),
+                Tag::Emphasis => builder.open("<i>", "</i>"),
+                Tag::Strong => builder.open("<b>", "</b>"),
+                Tag::Strikethrough => builder.open("<s>", "</s>"),
+                Tag::Link { dest_url, .. } => builder.open(&link_start(&dest_url), "</a>"),
+                Tag::Image { .. } => builder.open("<i>[image: ", "]</i>"),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -164,7 +246,7 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
                 }
                 TagEnd::Item => builder.flush(),
                 TagEnd::TableCell => {
-                    let cell = std::mem::take(&mut builder.markup).trim().to_owned();
+                    let cell = builder.take_markup();
                     if let Some((_, _, row, _)) = builder.table.as_mut() {
                         row.push(cell);
                     }
@@ -185,11 +267,11 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
                         builder.blocks.push(MdBlock::Table { header, rows });
                     }
                 }
-                TagEnd::Emphasis => builder.markup.push_str("</i>"),
-                TagEnd::Strong => builder.markup.push_str("</b>"),
-                TagEnd::Strikethrough => builder.markup.push_str("</s>"),
-                TagEnd::Link => builder.markup.push_str("</a>"),
-                TagEnd::Image => builder.markup.push_str("]</i>"),
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image => builder.close(),
                 _ => {}
             },
             Event::Text(text) => builder.markup.push_str(&glib::markup_escape_text(&text)),
@@ -203,7 +285,8 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
             Event::TaskListMarker(done) => {
                 builder.markup.push_str(if done { "☑ " } else { "☐ " });
             }
-            Event::Html(html) | Event::InlineHtml(html) => {
+            Event::InlineHtml(html) => builder.inline_html(&html),
+            Event::Html(html) => {
                 builder.markup.push_str(&glib::markup_escape_text(&html));
             }
             _ => {}
@@ -216,10 +299,42 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
     builder.blocks
 }
 
+const CODE_START: &str =
+    "<span font_family=\"monospace\" size=\"92%\" bgcolor=\"#808080\" bgalpha=\"14%\">";
+
 pub fn inline_code(code: &str) -> String {
-    format!(
-        "<span font_family=\"monospace\" size=\"92%\" bgcolor=\"#808080\" bgalpha=\"14%\">{}</span>",
-        glib::markup_escape_text(code)
+    format!("{CODE_START}{}</span>", glib::markup_escape_text(code))
+}
+
+fn link_start(url: &str) -> String {
+    format!("<a href=\"{}\">", glib::markup_escape_text(url))
+}
+
+/// The Pango markup for an opening HTML tag, or None when the reader has none.
+fn html_markup(name: &str, tag: &str) -> Option<(String, &'static str)> {
+    let (open, close) = match name {
+        "a" => return Some((link_start(&href(tag)?), "</a>")),
+        "b" | "strong" => ("<b>", "</b>"),
+        "i" | "em" => ("<i>", "</i>"),
+        "s" | "del" => ("<s>", "</s>"),
+        "u" => ("<u>", "</u>"),
+        "sub" => ("<sub>", "</sub>"),
+        "sup" => ("<sup>", "</sup>"),
+        "code" | "kbd" => (CODE_START, "</span>"),
+        _ => return None,
+    };
+    Some((open.to_owned(), close))
+}
+
+/// The quoted `href` of an `<a>` tag.
+fn href(tag: &str) -> Option<String> {
+    let value = tag.split_once("href=")?.1;
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let url = value[1..].split_once(quote)?.0;
+    Some(
+        url.replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&"),
     )
 }
 
@@ -254,6 +369,44 @@ mod tests {
         assert!(markup.contains("<i>it</i>"));
         assert!(markup.contains("a&lt;b&gt;"));
         assert!(markup.contains("<a href=\"https://x.y?a=1&amp;b=2\">link</a>"));
+    }
+
+    fn paragraph(markdown: &str) -> String {
+        match parse(markdown).as_slice() {
+            [MdBlock::Text { markup, .. }] => markup.clone(),
+            blocks => panic!("{blocks:?}"),
+        }
+    }
+
+    #[test]
+    fn simple_inline_html_is_rendered() {
+        assert_eq!(
+            paragraph(
+                "Sources: <a href=\"https://x.y?a=1&amp;b=2\">one</a>, <a class='c' href='https://z'>**two**</a> (seen)"
+            ),
+            "Sources: <a href=\"https://x.y?a=1&amp;b=2\">one</a>, <a href=\"https://z\"><b>two</b></a> (seen)"
+        );
+        assert_eq!(
+            paragraph("a<br>b<br/>c <em>d</em> <strong>e</strong>"),
+            "a\nb\nc <i>d</i> <b>e</b>"
+        );
+    }
+
+    #[test]
+    fn html_that_cannot_be_rendered_shows_as_text() {
+        for (markdown, markup) in [
+            ("run <name> now", "run &lt;name&gt; now"),
+            ("a <b> c", "a &lt;b&gt; c"),
+            ("a </b> c", "a &lt;/b&gt; c"),
+            ("**a <i>b** c</i>", "<b>a &lt;i&gt;b</b> c&lt;/i&gt;"),
+            (
+                "<a name=\"x\">y</a>",
+                "&lt;a name=&quot;x&quot;&gt;y&lt;/a&gt;",
+            ),
+            ("x <b><i>y</b></i>", "x &lt;b&gt;<i>y&lt;/b&gt;</i>"),
+        ] {
+            assert_eq!(paragraph(markdown), markup);
+        }
     }
 
     #[test]
