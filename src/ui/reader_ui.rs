@@ -16,6 +16,7 @@ use vte::prelude::*;
 
 use super::rewind_ui::{Edited, ResendError};
 use super::{SessionState, Workspace, emacs_keys};
+use crate::control::{CreateSessionParams, SessionKind};
 use crate::providers::DiscoveryRoots;
 use crate::reader::find_claude_transcript;
 use crate::reader::markdown::{self, MdBlock};
@@ -89,6 +90,7 @@ struct Callbacks {
     conversation: Option<Box<dyn Fn() -> Option<String>>>,
     submit: Option<TextCallback>,
     resend: Option<Box<dyn Fn(Edited)>>,
+    run_command: Option<TextCallback>,
     show_error: Option<TextCallback>,
     paste_image: Option<Callback>,
     interrupt: Option<Callback>,
@@ -1063,7 +1065,7 @@ impl Reader {
         match block {
             Block::Prompt { id, text, images } => (self.prompt_widget(id, text, images), None),
             Block::Command { name, args, output } => (command_widget(name, args, output), None),
-            Block::Prose { markdown } => (prose_widget(markdown), None),
+            Block::Prose { markdown } => (self.prose_widget(markdown), None),
             Block::Activity { steps } => {
                 let activity = self.activity_widget(steps);
                 let widget = activity.expander.clone().upcast();
@@ -1080,6 +1082,44 @@ impl Reader {
             }
             Block::TurnEnd { duration_ms } => (turn_end_widget(*duration_ms), None),
         }
+    }
+
+    fn prose_widget(&self, markdown: &str) -> gtk::Widget {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        column.add_css_class("reader-prose");
+        for block in markdown::parse(markdown) {
+            let command = match &block {
+                MdBlock::Code { text, .. } => shell_command(text),
+                _ => None,
+            };
+            let widget = markdown_widget(&block);
+            if let (Some(command), Some(overlay)) = (command, widget.downcast_ref::<gtk::Overlay>())
+            {
+                self.add_run_button(overlay, command);
+            }
+            column.append(&widget);
+        }
+        column.upcast()
+    }
+
+    /// Puts a button on a code block that runs its command in a new shell.
+    fn add_run_button(&self, code_block: &gtk::Overlay, command: String) {
+        let button = gtk::Button::from_icon_name("media-playback-start-symbolic");
+        button.add_css_class("reader-run");
+        button.set_tooltip_text(Some("Run in a new shell"));
+        button.set_halign(gtk::Align::End);
+        button.set_valign(gtk::Align::Start);
+        button.set_focus_on_click(false);
+        let weak = Rc::downgrade(&self.0);
+        button.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade()
+                && let Some(callback) = inner.callbacks.borrow().run_command.as_ref()
+            {
+                callback(&command);
+            }
+        });
+        code_block.add_css_class("reader-runnable");
+        code_block.add_overlay(&button);
     }
 
     /// A prompt's bubble, with a button to edit it while the pointer is there.
@@ -1247,13 +1287,28 @@ fn command_widget(name: &str, args: &str, output: &str) -> gtk::Widget {
     column.upcast()
 }
 
-fn prose_widget(markdown: &str) -> gtk::Widget {
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    column.add_css_class("reader-prose");
-    for block in markdown::parse(markdown) {
-        column.append(&markdown_widget(&block));
+/// The shell command in a code block that starts with "! ", the prefix that runs
+/// a command from Claude's prompt. Every line can have the prefix.
+fn shell_command(code: &str) -> Option<String> {
+    let code = code.trim();
+    code.strip_prefix("! ")?;
+    let lines = code
+        .lines()
+        .map(|line| line.strip_prefix("! ").unwrap_or(line))
+        .collect::<Vec<_>>();
+    Some(lines.join("\n").trim().to_owned()).filter(|command| !command.is_empty())
+}
+
+/// Where a command from a session runs: the session's directory, or its
+/// worktree when the session has moved to one elsewhere.
+fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
+    let cwd = cwd.filter(|path| path.is_dir());
+    let worktree = worktree.filter(|path| path.is_dir());
+    match (cwd, worktree) {
+        (Some(cwd), Some(worktree)) if !cwd.starts_with(worktree) => Some(worktree),
+        _ => cwd.or(worktree),
     }
-    column.upcast()
+    .map(Path::to_owned)
 }
 
 fn markdown_widget(block: &MdBlock) -> gtk::Widget {
@@ -1605,6 +1660,8 @@ impl Workspace {
         let resend_workspace = self.clone();
         let resend_id = id.to_owned();
         let resend_reader = Rc::downgrade(&reader.0);
+        let run_workspace = self.clone();
+        let run_id = id.to_owned();
         let error_workspace = self.clone();
         let interrupt_terminal = terminal.clone();
         let terminal_workspace = self.clone();
@@ -1640,6 +1697,9 @@ impl Workspace {
                     }
                 });
             })),
+            run_command: Some(Box::new(move |command| {
+                run_workspace.run_in_new_shell(&run_id, command);
+            })),
             show_error: Some(Box::new(move |message| error_workspace.show_error(message))),
             // Claude reads the clipboard itself when it gets Ctrl+V.
             paste_image: Some(Box::new(move || paste_terminal.feed_child(b"\x16"))),
@@ -1649,6 +1709,36 @@ impl Workspace {
             })),
         };
         reader
+    }
+
+    /// Runs a command in a new shell that takes the selection, where session `id` works.
+    fn run_in_new_shell(&self, id: &str, command: &str) {
+        let Some(record) = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|session| session.record.clone())
+        else {
+            return;
+        };
+        let worktree = record.worktree_path.filter(|path| path.is_dir());
+        let Some(cwd) = command_dir(record.cwd.as_deref(), worktree.as_deref()) else {
+            self.show_error("The session's directory no longer exists");
+            return;
+        };
+        self.launch_controlled(
+            CreateSessionParams {
+                kind: SessionKind::Shell,
+                command: None,
+                args: Vec::new(),
+                cwd: Some(cwd),
+                name: None,
+                project_root: record.project_root.filter(|path| path.is_dir()),
+                worktree_path: worktree,
+                initial_input: Some(command.to_owned()),
+            },
+            None,
+        );
     }
 
     /// Shows every Claude session's reader, or its terminal, and remembers the
@@ -1743,6 +1833,44 @@ mod tests {
         }
         assert!(!is_label_markup("<a href=\"https://x.y\">open"));
         assert!(!is_label_markup("<b><a href=\"https://x.y\">x</b></a>"));
+    }
+
+    #[test]
+    fn code_that_starts_with_an_exclamation_mark_is_a_command() {
+        let command = |code| shell_command(code);
+        assert_eq!(
+            command("! gcloud auth login\n").as_deref(),
+            Some("gcloud auth login")
+        );
+        assert_eq!(
+            command("! cd /tmp\n! ls \\\n  -la").as_deref(),
+            Some("cd /tmp\nls \\\n  -la")
+        );
+        for code in ["gcloud auth login", "!important", "ls\n! ls", "! ", ""] {
+            assert_eq!(command(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn commands_run_in_the_directory_the_session_works_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let (main, other) = (temp.path().join("main"), temp.path().join("other"));
+        let nested = main.join("src");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        assert_eq!(
+            command_dir(Some(&nested), Some(&main)),
+            Some(nested.clone())
+        );
+        assert_eq!(
+            command_dir(Some(&nested), Some(&other)),
+            Some(other.clone())
+        );
+        assert_eq!(
+            command_dir(Some(&temp.path().join("gone")), Some(&main)),
+            Some(main)
+        );
+        assert_eq!(command_dir(None, None), None);
     }
 
     #[test]

@@ -219,7 +219,7 @@ button.brief-action.image-button.success {
   border-radius: 8px;
   background: color-mix(in srgb, currentColor 6%, transparent);
 }
-.reader-copy {
+.reader-copy, .reader-run {
   min-width: 24px;
   min-height: 24px;
   padding: 0;
@@ -227,10 +227,13 @@ button.brief-action.image-button.success {
   border-radius: 6px;
   /* Opaque, as a long first line runs underneath. */
   background: color-mix(in srgb, currentColor 14%, var(--view-bg-color));
-  opacity: 0;
-  transition: opacity 120ms;
 }
-.reader-copy:hover { background: color-mix(in srgb, currentColor 22%, var(--view-bg-color)); }
+.reader-copy { opacity: 0; transition: opacity 120ms; }
+/* The run button always shows, so the code and the copy button make room for it. */
+.reader-run { color: var(--accent-color); }
+.reader-runnable .reader-code { padding-right: 36px; }
+.reader-runnable .reader-copy { margin-right: 32px; }
+.reader-copy:hover, .reader-run:hover { background: color-mix(in srgb, currentColor 22%, var(--view-bg-color)); }
 .reader-code-block:hover .reader-copy, .reader-copy:focus-visible { opacity: 1; }
 .reader-quote {
   padding-left: 12px;
