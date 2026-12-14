@@ -9,6 +9,8 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+use crate::text::unwrap_pasted_content;
+
 /// One thing the reader shows. Consecutive tool calls and thinking fold into
 /// one `Activity`, so prose and prompts stay next to each other.
 #[derive(Debug, Clone, PartialEq)]
@@ -324,7 +326,7 @@ fn prompt_parts(text: &str, images: usize) -> Vec<Part> {
     if let Some(notice) = interruption(text) {
         return vec![Part::Notice(notice)];
     }
-    let text = strip_tag_sections(text, "system-reminder");
+    let text = unwrap_pasted_content(&strip_tag_sections(text, "system-reminder"));
     let text = text.trim();
     if text.is_empty() && images == 0 {
         return Vec::new();
@@ -675,7 +677,7 @@ mod tests {
                 Some("3"),
                 json!([{"type": "text", "text": "[Request interrupted by user]"}]),
             ),
-            json!({"type": "attachment", "uuid": "5", "parentUuid": "4", "attachment": {"type": "queued_command", "prompt": "also this"}}),
+            json!({"type": "attachment", "uuid": "5", "parentUuid": "4", "attachment": {"type": "queued_command", "prompt": "\n\n<pasted_content id=\"1f74\">\nalso this\n</pasted_content id=\"1f74\">\n"}}),
         ]);
         assert_eq!(
             transcript.blocks(),

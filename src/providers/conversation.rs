@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::{ConversationMessage, ConversationRole, LOG_PREVIEW_BYTES, MAX_MESSAGE_CHARS};
 use crate::persist::PersistResult;
-use crate::text::truncate_chars;
+use crate::text::{truncate_chars, unwrap_pasted_content};
 use crate::timestamps::parse_utc_millis;
 
 const LAST_MESSAGE_TAIL_BYTES: u64 = 256 * 1024;
@@ -143,7 +143,11 @@ pub(super) fn message(entry: &Map<String, Value>) -> Option<(ConversationRole, S
                 ConversationRole::Assistant
             };
             let content = entry.get("message")?.as_object()?.get("content")?;
-            extract_text(content).map(|text| (role, text))
+            let text = extract_text(content)?;
+            Some(match role {
+                ConversationRole::User => (role, unwrap_pasted_content(&text)),
+                ConversationRole::Assistant => (role, text),
+            })
         }
         Some("response_item") => {
             let payload = entry.get("payload")?.as_object()?;
