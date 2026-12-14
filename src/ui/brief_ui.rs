@@ -681,16 +681,9 @@ pub(super) fn collapsible_header(
 
 fn hidden_row(item: &BriefItem) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let text = gtk::Label::new(Some(&item.text));
-    text.set_xalign(0.0);
-    text.set_hexpand(true);
-    text.set_wrap(true);
-    text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    let text = item_label(item);
     text.add_css_class("dim-label");
     text.set_tooltip_text(Some(&item.section));
-    if item.done {
-        strike_through(&text);
-    }
     row.append(&text);
     // Undoing done brings a done item back, so it needs no unhide button.
     if item.done {
@@ -704,11 +697,35 @@ fn hidden_row(item: &BriefItem) -> gtk::Box {
     row
 }
 
-fn strike_through(text: &gtk::Label) {
-    let strikethrough = gtk::pango::AttrList::new();
-    strikethrough.insert(gtk::pango::AttrInt::new_strikethrough(true));
-    text.set_attributes(Some(&strikethrough));
-    text.add_css_class("dim-label");
+/// The item's text, struck through when done, with its timestamp small and
+/// gray behind it.
+fn item_label(item: &BriefItem) -> gtk::Label {
+    let text_end = item.text.len() as u32;
+    let mut text = item.text.clone();
+    let attributes = gtk::pango::AttrList::new();
+    if item.done {
+        let mut strikethrough = gtk::pango::AttrInt::new_strikethrough(true);
+        strikethrough.set_end_index(text_end);
+        attributes.insert(strikethrough);
+    }
+    if let Some(timestamp) = item.timestamp_label() {
+        // No-break spaces, so a timestamp moves to the next line in one piece.
+        text.push_str("  ");
+        text.push_str(&timestamp.replace(' ', "\u{a0}"));
+        let mut small = gtk::pango::AttrFloat::new_scale(0.8);
+        small.set_start_index(text_end);
+        attributes.insert(small);
+        let mut gray = gtk::pango::AttrInt::new_foreground_alpha(u16::MAX / 100 * 55);
+        gray.set_start_index(text_end);
+        attributes.insert(gray);
+    }
+    let label = gtk::Label::new(Some(&text));
+    label.set_attributes(Some(&attributes));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label
 }
 
 fn done_button(item: &BriefItem) -> gtk::Button {
@@ -729,14 +746,10 @@ fn done_button(item: &BriefItem) -> gtk::Button {
 
 fn brief_row(item: &BriefItem) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    let text = gtk::Label::new(Some(&item.text));
-    text.set_xalign(0.0);
-    text.set_hexpand(true);
-    text.set_wrap(true);
-    text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    let text = item_label(item);
     // Done items are hidden, unless the assistant shows one again.
     if item.done {
-        strike_through(&text);
+        text.add_css_class("dim-label");
     }
     row.append(&text);
     let target = item.id.to_variant();

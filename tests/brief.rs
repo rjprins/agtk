@@ -12,6 +12,7 @@ fn item(id: &str, section: &str, text: &str) -> BriefItemInput {
         text: text.to_owned(),
         link: None,
         session: None,
+        timestamp: None,
     }
 }
 
@@ -1007,4 +1008,57 @@ fn the_tab_title_counts_from_the_last_post_even_one_that_changes_nothing() {
         Brief::from_value_lossy(saved).tab_title(3 * MINUTE),
         "Brief (2m)"
     );
+}
+
+#[test]
+fn timestamps_are_optional_and_shown_in_local_time() {
+    let stamped = |timestamp: Option<&str>| {
+        let mut input = item("gmail:abc", "Mail", "Invoice");
+        input.timestamp = timestamp.map(str::to_owned);
+        post(vec![input])
+    };
+    let year = gtk::glib::DateTime::now_local().unwrap().year();
+    let mut brief = Brief::default();
+    for (timestamp, label) in [
+        (format!("{year}-03-04"), "Mar 4".to_owned()),
+        (format!("{year}-03-04T09:05"), "Mar 4, 09:05".to_owned()),
+        (format!("{year}-03-04T09:05:30"), "Mar 4, 09:05".to_owned()),
+        ("2019-03-04".to_owned(), "Mar 4 2019".to_owned()),
+        (
+            "2019-03-04T09:05".to_owned(),
+            "Mar 4 2019, 09:05".to_owned(),
+        ),
+    ] {
+        let changes = brief.post(&stamped(Some(&timestamp)), 1_000).unwrap();
+        assert_eq!(changes.added.len() + changes.updated.len(), 1);
+        assert_eq!(
+            get(&brief, "gmail:abc").timestamp_label(),
+            Some(label),
+            "{timestamp}"
+        );
+    }
+    // With an offset, the panel converts to local time.
+    for timestamp in ["2019-03-04T12:05Z", "2019-03-04T13:05:00+01:00"] {
+        brief.post(&stamped(Some(timestamp)), 2_000).unwrap();
+        let local = gtk::glib::DateTime::from_unix_local(1_551_701_100).unwrap();
+        assert_eq!(
+            get(&brief, "gmail:abc").timestamp_label().unwrap(),
+            local.format("%b %-d %Y, %H:%M").unwrap().as_str()
+        );
+    }
+    for invalid in [
+        "",
+        "yesterday",
+        "14:30",
+        "2026-13-01",
+        "2026-12-14T25:00",
+        "2026-12-14Tééé",
+    ] {
+        assert!(
+            brief.post(&stamped(Some(invalid)), 3_000).is_err(),
+            "{invalid}"
+        );
+    }
+    brief.post(&stamped(None), 4_000).unwrap();
+    assert_eq!(get(&brief, "gmail:abc").timestamp_label(), None);
 }

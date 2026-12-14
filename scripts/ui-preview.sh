@@ -249,9 +249,9 @@ for surface in "${surfaces[@]}"; do
       {"id":"next","section":"Next action","text":"Reply to Sanne about the cursor pagination rollout"},
       {"id":"cal:standup","section":"Today","text":"09:30 Stand-up"},
       {"id":"cal:review","section":"Today","text":"14:00 Sprint review"},
-      {"id":"ado-pr:2417","section":"Waiting on you","text":"Review PR 2417: Implement cursor pagination","link":"https://dev.azure.com/example/demo/_git/demo-service/pullrequest/2417"},
-      {"id":"gmail:1","section":"Waiting on you","text":"Invoice from the landlord needs an answer","link":"https://mail.google.com/mail/u/0/#inbox/1"},
-      {"id":"todoist:7","section":"Tasks","text":"Renew passport"}]}' >/dev/null
+      {"id":"ado-pr:2417","section":"Waiting on you","text":"Review PR 2417: Implement cursor pagination","timestamp":"2026-09-22T10:00:00Z","link":"https://dev.azure.com/example/demo/_git/demo-service/pullrequest/2417"},
+      {"id":"gmail:1","section":"Waiting on you","text":"Invoice from the landlord needs an answer","timestamp":"2026-09-22T16:40","link":"https://mail.google.com/mail/u/0/#inbox/1"},
+      {"id":"todoist:7","section":"Tasks","text":"Renew passport","timestamp":"2026-10-01"}]}' >/dev/null
     ctl brief >/dev/null
   fi
   if [[ $surface == reader ]]; then

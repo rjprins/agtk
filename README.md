@@ -435,6 +435,8 @@ The tools cover sessions, the pinned session and its nudge, focus mode, session 
 
 `post_brief` adds items to the brief. Each item has a stable `id`, such as `ado-pr:105687` or `gmail:THREAD_ID`, a `section`, `text`, and an optional http or https `link`.
 
+An optional `timestamp` says when the thing happened or is due, such as when a mail came in. The panel shows it small and gray after the text, such as "Dec 14, 14:30". It is an ISO 8601 date (`2026-12-14`) or date and time (`2026-12-14T14:30`). Without a UTC offset it is local time. Post the item without `timestamp` to remove it.
+
 An item about an agent session can also have a `session`. Copy `id`, `kind` as `provider`, and `conversationId` from `list_sessions`:
 
 ```json

@@ -708,6 +708,7 @@ fn brief_posts_are_validated_and_round_trip() {
                 text: "Invoice".to_owned(),
                 link: Some("https://mail.google.com/mail/u/0/#inbox/abc".to_owned()),
                 session: None,
+                timestamp: Some("2026-12-14T14:30".to_owned()),
             }],
             replace_sections: vec!["Mail".to_owned()],
             retire_ids: vec!["gmail:old".to_owned()],
@@ -727,6 +728,10 @@ fn brief_posts_are_validated_and_round_trip() {
     let ControlCommand::BriefPost(params) = decoded.command else {
         panic!("not a brief post: {decoded:?}");
     };
+    assert_eq!(
+        params.items[0].timestamp.as_deref(),
+        Some("2026-12-14T14:30")
+    );
     assert_eq!(params.retire_ids, ["gmail:old"]);
     assert_eq!(params.unhide_ids, ["gmail:hidden"]);
     assert_eq!(params.clear_comments[0].commented_at, 5_000);

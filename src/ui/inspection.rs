@@ -1004,9 +1004,12 @@ fn brief_page_node(workspace: &Workspace) -> UiNode {
             id: format!("brief-item:{}", item.id),
             role: "listitem".to_owned(),
             label: Some(format!(
-                "{}: {}{}",
+                "{}: {}{}{}",
                 item.section,
                 item.text,
+                item.timestamp_label()
+                    .map(|timestamp| format!(" ({timestamp})"))
+                    .unwrap_or_default(),
                 if item.done { " (done)" } else { "" }
             )),
             is_visible: visible,
