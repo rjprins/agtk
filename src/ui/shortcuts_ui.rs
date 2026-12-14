@@ -5,7 +5,7 @@ const FIXED_SHORTCUTS: [(&str, &str); 3] = [
     ("paste", "<Control><Shift>v"),
     ("search", "<Control><Shift>f"),
 ];
-const SHORTCUT_MODIFIERS: gtk::gdk::ModifierType = gtk::gdk::ModifierType::SHIFT_MASK
+pub(super) const SHORTCUT_MODIFIERS: gtk::gdk::ModifierType = gtk::gdk::ModifierType::SHIFT_MASK
     .union(gtk::gdk::ModifierType::CONTROL_MASK)
     .union(gtk::gdk::ModifierType::ALT_MASK)
     .union(gtk::gdk::ModifierType::META_MASK)
