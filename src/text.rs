@@ -11,6 +11,35 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     value
 }
 
+/// Removes the `<pasted_content id="…">` markers Claude Code logs around pasted
+/// text, keeping the text. Only a pair with the same id counts, so a marker
+/// that is itself part of a prompt stays.
+pub(crate) fn unwrap_pasted_content(text: &str) -> String {
+    const OPEN: &str = "<pasted_content id=\"";
+    let mut rest = text;
+    let mut kept = String::new();
+    while let Some(start) = rest.find(OPEN) {
+        let after_open = &rest[start + OPEN.len()..];
+        let pasted = after_open.split_once("\">").and_then(|(id, body)| {
+            let is_id = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric());
+            is_id
+                .then(|| body.split_once(&format!("</pasted_content id=\"{id}\">")))
+                .flatten()
+        });
+        if let Some((body, after)) = pasted {
+            kept.push_str(&rest[..start]);
+            let body = body.strip_prefix('\n').unwrap_or(body);
+            kept.push_str(body.strip_suffix('\n').unwrap_or(body));
+            rest = after;
+        } else {
+            kept.push_str(&rest[..start + OPEN.len()]);
+            rest = after_open;
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
 /// Decodes percent escapes without assuming the result is UTF-8. A plus is
 /// literal here: these are URL paths, not form data.
 pub(crate) fn percent_decode(value: &str) -> Option<Vec<u8>> {
@@ -39,7 +68,7 @@ fn hex(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_decode, truncate_chars};
+    use super::{percent_decode, truncate_chars, unwrap_pasted_content};
 
     #[test]
     fn truncation_handles_unicode_and_exact_limits() {
@@ -48,6 +77,24 @@ mod tests {
         assert_eq!(truncate_chars("é🦀界", 0), "…");
         assert_eq!(truncate_chars("", 0), "");
         assert_eq!(truncate_chars("é🦀界", usize::MAX), "é🦀界");
+    }
+
+    #[test]
+    fn pasted_content_loses_its_markers_but_not_its_text() {
+        assert_eq!(
+            unwrap_pasted_content(
+                "see\n\n<pasted_content id=\"1f74\">\none\n\ntwo\n</pasted_content id=\"1f74\">\n\nand <pasted_content id=\"1f74\">\nthree\n</pasted_content id=\"1f74\">"
+            ),
+            "see\n\none\n\ntwo\n\nand three"
+        );
+        for unpaired in [
+            "why <pasted_content id=\"1f74\">?",
+            "<pasted_content id=\"1f74\">\nx\n</pasted_content id=\"9f24\">",
+            "<pasted_content id=\"",
+            "<pasted_content>x</pasted_content>",
+        ] {
+            assert_eq!(unwrap_pasted_content(unpaired), unpaired);
+        }
     }
 
     #[test]
