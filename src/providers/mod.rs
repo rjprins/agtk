@@ -181,6 +181,13 @@ pub struct ConversationMessage {
     pub timestamp: Option<u64>,
 }
 
+/// What the user last asked, when the log still shows it, and the agent's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub prompt: Option<String>,
+    pub answer: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConversationRole {

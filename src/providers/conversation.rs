@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{ConversationMessage, ConversationRole, LOG_PREVIEW_BYTES, MAX_MESSAGE_CHARS};
+use super::{ConversationMessage, ConversationRole, LOG_PREVIEW_BYTES, MAX_MESSAGE_CHARS, Turn};
 use crate::persist::PersistResult;
 use crate::text::{truncate_chars, unwrap_pasted_content};
 use crate::timestamps::parse_utc_millis;
@@ -132,6 +132,54 @@ pub(super) fn last_agent_message(
         }
     }
     Ok(None)
+}
+
+/// The agent's closing message with the prompt before it. None while the agent
+/// has yet to answer, and when an error ended the turn.
+pub(super) fn last_turn(path: &Path) -> PersistResult<Option<Turn>> {
+    let content = read_tail(path, LAST_MESSAGE_TAIL_BYTES)?;
+    let flagged = |entry: &Map<String, Value>, flag: &str| {
+        entry.get(flag).and_then(Value::as_bool) == Some(true)
+    };
+    let mut answer = None;
+    for line in content.text.lines().rev() {
+        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if ["isSidechain", "isMeta", "isCompactSummary"]
+            .iter()
+            .any(|flag| flagged(&entry, flag))
+        {
+            continue;
+        }
+        let Some((role, text)) = message(&entry) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() || (role == ConversationRole::User && skip_user_text(text)) {
+            continue;
+        }
+        match (role, answer.take()) {
+            (ConversationRole::Assistant, None) if flagged(&entry, "isApiErrorMessage") => {
+                return Ok(None);
+            }
+            (ConversationRole::Assistant, None) => answer = Some(text.to_owned()),
+            // What the agent said earlier in the turn.
+            (ConversationRole::Assistant, found) => answer = found,
+            (ConversationRole::User, None) => return Ok(None),
+            (ConversationRole::User, Some(answer)) => {
+                return Ok(Some(Turn {
+                    prompt: Some(text.to_owned()),
+                    answer,
+                }));
+            }
+        }
+    }
+    // The prompt is further back than the tail of the log.
+    Ok(answer.map(|answer| Turn {
+        prompt: None,
+        answer,
+    }))
 }
 
 pub(super) fn message(entry: &Map<String, Value>) -> Option<(ConversationRole, String)> {

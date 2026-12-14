@@ -40,6 +40,11 @@ pub struct InputTracker {
 }
 
 impl InputTracker {
+    /// Whether anything has been typed since the last submitted line.
+    pub fn has_draft(&self) -> bool {
+        !self.line.trim().is_empty()
+    }
+
     pub fn push(&mut self, data: &str) -> Option<String> {
         let mut submitted = None;
         let mut offset = 0;

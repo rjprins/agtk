@@ -32,6 +32,7 @@ pub mod projects;
 pub mod providers;
 pub mod reader;
 pub mod rebuild;
+pub mod reply_suggestions;
 pub mod session;
 mod session_names;
 pub mod shortcuts;

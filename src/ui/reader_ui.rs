@@ -757,8 +757,9 @@ impl Reader {
         attachments.set_visible(false);
     }
 
-    pub(super) fn page(&self) -> gtk::Widget {
-        self.0.stack.clone().upcast()
+    /// Holds the reader as "reader" and the terminal as "terminal".
+    pub(super) fn page(&self) -> &gtk::Stack {
+        &self.0.stack
     }
 
     /// The reader itself, without the terminal it shares the page with.
@@ -770,6 +771,10 @@ impl Reader {
         self.0
             .stack
             .set_visible_child_name(if reader { "reader" } else { "terminal" });
+    }
+
+    pub(super) fn composer(&self) -> &gtk::TextView {
+        &self.0.composer
     }
 
     pub(super) fn focus_composer(&self) {

@@ -560,3 +560,53 @@ fn the_last_agent_message_skips_tools_thinking_and_subagents() {
     );
     assert_eq!(messages.len(), 3);
 }
+
+#[test]
+fn the_last_turn_pairs_the_answer_with_its_prompt() {
+    let fixture = tempfile::tempdir().unwrap();
+    let claude = fixture.path().join("claude");
+    fs::create_dir_all(claude.join("projects/demo")).unwrap();
+    let user =
+        |text: &str| serde_json::json!({"type":"user","message":{"role":"user","content":text}});
+    let assistant = |text: &str| serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+    let mut compaction = user("This session is being continued");
+    compaction["isCompactSummary"] = true.into();
+    let mut api_error = assistant("API Error: no connection");
+    api_error["isApiErrorMessage"] = true.into();
+    let write = |id: &str, entries: &[serde_json::Value]| {
+        let lines = entries.iter().map(|entry| format!("{entry}\n"));
+        fs::write(
+            claude.join(format!("projects/demo/{id}.jsonl")),
+            lines.collect::<String>(),
+        )
+        .unwrap();
+    };
+    write(
+        "answered",
+        &[
+            user("Fix the sidebar"),
+            compaction,
+            assistant("Looking at it."),
+            assistant("Done. Shall I push?"),
+            user("<local-command-stdout>ok</local-command-stdout>"),
+        ],
+    );
+    write("asked", &[assistant("Done."), user("And the header?")]);
+    write("failed", &[user("Fix the header"), api_error]);
+    let discovery = ProviderDiscovery::new(
+        DiscoveryRoots {
+            claude_config_dir: claude.clone(),
+            codex_home_dir: fixture.path().join("codex"),
+        },
+        50,
+        90 * 24 * 60 * 60 * 1_000,
+    );
+    let last_turn = |id| discovery.last_turn(AgentProvider::Claude, id).unwrap();
+
+    let turn = last_turn("answered").unwrap();
+    assert_eq!(turn.prompt.as_deref(), Some("Fix the sidebar"));
+    assert_eq!(turn.answer, "Done. Shall I push?");
+    assert_eq!(last_turn("asked"), None);
+    assert_eq!(last_turn("failed"), None);
+    assert_eq!(last_turn("missing"), None);
+}
