@@ -18,6 +18,7 @@ pub(super) struct PreferencesDialog {
     font: adw::EntryRow,
     text_size: adw::SpinRow,
     viewer_text_size: adw::SpinRow,
+    suggest_replies: adw::SwitchRow,
     pub(super) shortcut_entries: Rc<Vec<(ShortcutAction, gtk::Entry)>>,
     shortcut_resets: Rc<Vec<(ShortcutAction, gtk::Button)>>,
     pub(super) claude_presets: adw::EntryRow,
@@ -76,6 +77,14 @@ impl PreferencesDialog {
             ))
             .build();
         interface.add(&viewer_text_size);
+        let suggest_replies = adw::SwitchRow::builder()
+            .title("Suggest Replies")
+            .subtitle(format!(
+                "Offer three replies when Claude or Codex finishes. Needs Ollama with {} on this computer.",
+                crate::reply_suggestions::MODEL
+            ))
+            .build();
+        interface.add(&suggest_replies);
         let appearance = adw::PreferencesPage::builder()
             .name(APPEARANCE_PAGE)
             .title("Appearance")
@@ -177,6 +186,7 @@ impl PreferencesDialog {
             font,
             text_size,
             viewer_text_size,
+            suggest_replies,
             shortcut_entries: Rc::new(shortcut_entries),
             shortcut_resets: Rc::new(shortcut_resets),
             claude_presets,
@@ -191,6 +201,13 @@ impl PreferencesDialog {
 
     pub(super) fn is_showing(&self, page: &str) -> bool {
         self.modal.is_visible() && self.pages.visible_child_name().as_deref() == Some(page)
+    }
+
+    /// Mirrors the saved choice without treating it as a user edit.
+    pub(super) fn show_suggest_replies(&self, enabled: bool) {
+        self.updating.set(true);
+        self.suggest_replies.set_active(enabled);
+        self.updating.set(false);
     }
 
     /// Mirrors saved appearance settings without treating them as user edits.
@@ -291,6 +308,17 @@ impl Workspace {
                         },
                         None,
                     );
+                }
+            });
+
+        preferences.show_suggest_replies(self.suggestions.is_enabled());
+        let workspace = self.clone();
+        let updating = preferences.updating.clone();
+        preferences
+            .suggest_replies
+            .connect_active_notify(move |row| {
+                if !updating.get() {
+                    workspace.set_suggest_replies(row.is_active());
                 }
             });
 

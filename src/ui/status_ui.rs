@@ -29,6 +29,7 @@ impl Workspace {
             workspace.restart_updated_agents();
             workspace.follow_prompt_logs();
             workspace.refresh_state_labels();
+            workspace.refresh_suggestions();
             glib::ControlFlow::Continue
         });
         let workspace = self.clone();
@@ -310,6 +311,9 @@ impl Workspace {
         }
         if let Some(reader) = &session.reader {
             reader.set_state(state);
+        }
+        if let Some(suggestions) = &session.suggestions {
+            suggestions.set_state(state);
         }
         refresh_state_label(session);
     }

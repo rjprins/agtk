@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use super::codex::codex_session_meta;
 use super::conversation::{
-    conversation_messages, jsonl_entries, last_agent_message, read_tail, recent_mutated_paths,
-    string_field, validate_provider_session_id,
+    conversation_messages, jsonl_entries, last_agent_message, last_turn, read_tail,
+    recent_mutated_paths, string_field, validate_provider_session_id,
 };
 use super::facts::{LogFacts, read_log_facts, session_from_facts};
 use super::{
     AgentProvider, ConversationMessage, DiscoveryRoots, LOG_PREVIEW_BYTES, ProviderPreview,
-    ProviderSession,
+    ProviderSession, Turn,
 };
 use crate::persist::PersistResult;
 
@@ -182,6 +182,14 @@ impl ProviderDiscovery {
             }
         }
         Ok(messages)
+    }
+
+    /// The turn the agent last finished in a conversation.
+    pub fn last_turn(&self, provider: AgentProvider, id: &str) -> PersistResult<Option<Turn>> {
+        match self.log_path(provider, id)? {
+            Some(path) => last_turn(&path),
+            None => Ok(None),
+        }
     }
 
     pub fn preview(

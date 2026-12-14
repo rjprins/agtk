@@ -268,6 +268,9 @@ button.brief-action.image-button.success {
 .reader-prompt-row:hover .reader-edit, .reader-edit:focus-visible { opacity: 0.8; }
 .reader-edit-banner { padding: 6px 6px 0 12px; font-size: 0.92em; }
 .reader-edit-banner label { opacity: 0.75; }
+.suggested-replies.under-reader { background: var(--view-bg-color); }
+.suggested-replies { padding: 4px 20px 6px 20px; }
+.suggested-reply { padding: 2px 10px; min-height: 22px; border-radius: 99px; font-weight: normal; font-size: 0.92em; }
 .reader-queue { padding: 8px 20px 0 20px; }
 .reader-queue-title { font-size: 0.85em; opacity: 0.6; }
 .reader-queued {

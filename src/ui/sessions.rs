@@ -210,6 +210,10 @@ impl Workspace {
                     .preference(reader_ui::READER_VIEW_PREFERENCE)?
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                let suggest_replies = store
+                    .preference(suggestions_ui::SUGGEST_REPLIES_PREFERENCE)?
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(true);
                 let brief_collapsed_sections = store.preference_or_default::<BTreeSet<String>>(
                     brief_ui::COLLAPSED_SECTIONS_PREFERENCE,
                 )?;
@@ -330,6 +334,7 @@ impl Workspace {
                     brief,
                     brief_hidden_expanded,
                     reader_view,
+                    suggest_replies,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -366,6 +371,7 @@ impl Workspace {
                     brief,
                     brief_hidden_expanded,
                     reader_view,
+                    suggest_replies,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -404,6 +410,7 @@ impl Workspace {
                     workspace.load_claude_presets(claude_presets);
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
                     workspace.reader_view.set(reader_view);
+                    workspace.load_suggest_replies(suggest_replies);
                     *workspace.brief_collapsed_sections.borrow_mut() = brief_collapsed_sections;
                     workspace.load_brief(brief);
                     {
@@ -1458,9 +1465,27 @@ impl Workspace {
         });
         let content = reader
             .as_ref()
-            .map_or(terminal_page, reader_ui::Reader::page);
+            .map_or(terminal_page, |reader| reader.page().clone().upcast());
         let (page, comment_box) =
             self.page_with_comments(&content, &terminal, reader.as_ref(), &id);
+        let (page, suggestions) =
+            if crate::providers::AgentProvider::from_kind(record.kind).is_some() {
+                let (page, suggestions) = self.page_with_suggestions(&page, reader.as_ref(), &id);
+                (page, Some(suggestions))
+            } else {
+                (page, None)
+            };
+        if let Some(suggestions) = suggestions.clone() {
+            let tracker = input_tracker.clone();
+            // After the handler above, which has the tracker read the text.
+            terminal.connect_commit(move |_, text, _| {
+                // Focus changes, mouse reports and answers to queries also pass here.
+                let typed = !text.starts_with('\u{1b}') || text.starts_with("\u{1b}[200~");
+                if typed {
+                    suggestions.set_typed_in_terminal(tracker.borrow().has_draft());
+                }
+            });
+        }
         self.stack.add_named(&page, Some(&id));
 
         let rows = self
@@ -1493,6 +1518,7 @@ impl Workspace {
                 _pty: pty,
                 control,
                 reader,
+                suggestions,
             },
         );
         self.attach_workspace_session(&id);
