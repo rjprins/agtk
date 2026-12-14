@@ -99,12 +99,21 @@ struct Entry {
     parts: Vec<Part>,
 }
 
+/// A message waiting until Claude can take it.
+#[derive(Debug)]
+struct Queued {
+    text: String,
+    /// Sent by a background task or another agent, not typed.
+    automatic: bool,
+}
+
 /// A transcript read so far. Feed it the file's bytes as they arrive.
 #[derive(Debug, Default)]
 pub struct Transcript {
     entries: HashMap<String, Entry>,
     /// The newest entry of the main conversation: the end of the chain on screen.
     tip: Option<String>,
+    queue: Vec<Queued>,
     /// The end of a line still being written.
     partial: Vec<u8>,
 }
@@ -130,6 +139,9 @@ impl Transcript {
     }
 
     fn push_entry(&mut self, value: &Value) -> bool {
+        if value.get("type").and_then(Value::as_str) == Some("queue-operation") {
+            return self.push_queue_operation(value);
+        }
         let Some(uuid) = value.get("uuid").and_then(Value::as_str) else {
             return false;
         };
@@ -143,11 +155,59 @@ impl Transcript {
             .and_then(Value::as_str)
             .or_else(|| value.get("logicalParentUuid").and_then(Value::as_str))
             .map(str::to_owned);
+        // Claude takes a message directly only when none of yours is waiting, so
+        // anything left here was lost, such as when Claude was restarted.
+        if value.get("promptSource").and_then(Value::as_str) == Some("typed") {
+            self.queue.retain(|queued| queued.automatic);
+        }
         let parts = entry_parts(value);
         self.entries
             .insert(uuid.to_owned(), Entry { parent, parts });
         self.tip = Some(uuid.to_owned());
         true
+    }
+
+    /// Follows Claude Code's queue of messages sent while it was busy. Taking one
+    /// out does not say which: yours go before automatic ones, oldest first.
+    fn push_queue_operation(&mut self, value: &Value) -> bool {
+        let text = string(value, "content");
+        match value.get("operation").and_then(Value::as_str) {
+            Some("enqueue") => {
+                let automatic = [
+                    "<task-notification>",
+                    "<agent-message",
+                    "<cross-session-message",
+                ]
+                .iter()
+                .any(|tag| text.starts_with(tag));
+                self.queue.push(Queued { text, automatic });
+            }
+            Some("dequeue") => {
+                let yours = self.queue.iter().position(|queued| !queued.automatic);
+                if !self.queue.is_empty() {
+                    self.queue.remove(yours.unwrap_or(0));
+                }
+            }
+            Some("remove") => {
+                if let Some(index) = self.queue.iter().position(|queued| queued.text == text) {
+                    self.queue.remove(index);
+                }
+            }
+            // You took them back into the terminal's input.
+            Some("popAll") => self.queue.clear(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Your messages that Claude has not taken yet, oldest first.
+    pub fn queued(&self) -> Vec<String> {
+        self.queue
+            .iter()
+            .filter(|queued| !queued.automatic)
+            .map(|queued| unwrap_pasted_content(&queued.text).trim().to_owned())
+            .filter(|text| !text.is_empty())
+            .collect()
     }
 
     /// The conversation's blocks, oldest first.
@@ -832,6 +892,38 @@ mod tests {
                 prompt("[Image #4] typed", Vec::new()),
             ]
         );
+    }
+
+    #[test]
+    fn queued_messages_wait_until_claude_takes_them() {
+        let queue = |operation: &str, content: Option<&str>| {
+            let mut value = json!({"type": "queue-operation", "operation": operation});
+            if let Some(content) = content {
+                value["content"] = json!(content);
+            }
+            value
+        };
+        let notification = "<task-notification>\n</task-notification>";
+        let mut entries = vec![
+            queue("enqueue", Some(notification)),
+            queue(
+                "enqueue",
+                Some("<pasted_content id=\"1f74\">\nfirst\n</pasted_content id=\"1f74\">"),
+            ),
+            queue("enqueue", Some("second")),
+            queue("enqueue", Some("third")),
+        ];
+        assert_eq!(log(&entries).queued(), ["first", "second", "third"]);
+        // Yours go before the notification that came in earlier.
+        entries.push(queue("dequeue", None));
+        assert_eq!(log(&entries).queued(), ["second", "third"]);
+        entries.push(queue("remove", Some("third")));
+        assert_eq!(log(&entries).queued(), ["second"]);
+        entries.push(queue("popAll", None));
+        assert!(log(&entries).queued().is_empty());
+        entries.push(queue("enqueue", Some("lost in a restart")));
+        entries.push(json!({"type": "user", "uuid": "1", "promptSource": "typed", "message": {"content": "hi"}}));
+        assert!(log(&entries).queued().is_empty());
     }
 
     #[test]

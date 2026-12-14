@@ -261,6 +261,14 @@ button.brief-action.image-button.success {
   background: var(--card-bg-color);
   border: 1px solid var(--border-color);
 }
+.reader-queue { padding: 8px 20px 0 20px; }
+.reader-queue-title { font-size: 0.85em; opacity: 0.6; }
+.reader-queued {
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--accent-bg-color) 60%, transparent);
+  opacity: 0.8;
+}
 .reader-attachments { padding: 10px 12px 0 12px; }
 .reader-image { border-radius: 8px; outline: 1px solid var(--border-color); outline-offset: -1px; }
 .reader-composer { background: transparent; font-size: 1.05em; }

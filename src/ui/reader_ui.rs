@@ -131,6 +131,8 @@ struct Inner {
     status_spinner: adw::Spinner,
     status_label: gtk::Label,
     status_terminal: gtk::Button,
+    /// Messages that Claude has not taken yet, above the composer.
+    queue: gtk::Box,
     composer: gtk::TextView,
     /// The pasted images that go with the next message.
     attachments: gtk::Box,
@@ -279,10 +281,16 @@ impl Reader {
         input_row.append(&composer_frame);
         input_row.append(&hide_activity);
         input_row.append(&terminal_button);
+        let queue = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        queue.add_css_class("reader-queue");
+        queue.set_visible(false);
+        let input = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        input.append(&queue);
+        input.append(&input_row);
         let input_clamp = adw::Clamp::builder()
             .maximum_size(860)
             .tightening_threshold(640)
-            .child(&input_row)
+            .child(&input)
             .build();
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -308,6 +316,7 @@ impl Reader {
             status_spinner,
             status_label,
             status_terminal,
+            queue,
             composer,
             attachments,
             hide_activity,
@@ -673,11 +682,13 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         let read = gio::spawn_blocking(move || {
             let changed = read_from(&path, offset, &mut transcript);
-            let blocks = changed.1.then(|| transcript.blocks());
-            (transcript, changed.0, blocks)
+            let shown = changed
+                .1
+                .then(|| (transcript.blocks(), transcript.queued()));
+            (transcript, changed.0, shown)
         });
         glib::spawn_future_local(async move {
-            let Ok((transcript, offset, blocks)) = read.await else {
+            let Ok((transcript, offset, shown)) = read.await else {
                 return;
             };
             let Some(inner) = weak.upgrade() else {
@@ -692,8 +703,9 @@ impl Reader {
                 follow.transcript = Some(transcript);
                 follow.offset = offset;
             }
-            if let Some(blocks) = blocks {
+            if let Some((blocks, queued)) = shown {
                 reader.render(blocks);
+                reader.render_queue(&queued);
             }
         });
     }
@@ -707,6 +719,35 @@ impl Reader {
         self.set_stick_to_bottom(true);
         self.0.body.set_visible(false);
         self.0.empty.set_visible(true);
+        self.render_queue(&[]);
+    }
+
+    fn render_queue(&self, queued: &[String]) {
+        let queue = &self.0.queue;
+        while let Some(child) = queue.first_child() {
+            queue.remove(&child);
+        }
+        queue.set_visible(!queued.is_empty());
+        if queued.is_empty() {
+            return;
+        }
+        let title = gtk::Label::new(Some("Queued until Claude can take it"));
+        title.add_css_class("reader-queue-title");
+        title.set_halign(gtk::Align::End);
+        queue.append(&title);
+        for text in queued {
+            let label = gtk::Label::new(Some(text));
+            label.add_css_class("reader-queued");
+            label.set_halign(gtk::Align::End);
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.set_wrap_mode(pango::WrapMode::WordChar);
+            label.set_lines(2);
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            label.set_max_width_chars(72);
+            label.set_tooltip_text(Some(text));
+            queue.append(&label);
+        }
     }
 
     /// Brings the widgets in line with `blocks`, rebuilding only from the first
