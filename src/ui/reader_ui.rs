@@ -111,7 +111,10 @@ struct Activity {
 struct Inner {
     stack: gtk::Stack,
     root: gtk::Box,
+    /// The conversation with the button that returns to its end.
+    body: gtk::Overlay,
     scrolled: gtk::ScrolledWindow,
+    to_bottom: gtk::Button,
     column: gtk::Box,
     earlier: gtk::Button,
     empty: adw::StatusPage,
@@ -131,6 +134,11 @@ struct Inner {
     stick_to_bottom: Cell<bool>,
     scroll_queued: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
+}
+
+/// Whether the end is in view, give or take a line or two.
+fn at_bottom(adjustment: &gtk::Adjustment) -> bool {
+    adjustment.value() + adjustment.page_size() >= adjustment.upper() - 48.0
 }
 
 /// A Claude session's page: its terminal and the reader, one showing at a time.
@@ -163,6 +171,20 @@ impl Reader {
             .child(&clamp)
             .build();
         scrolled.add_css_class("reader-scroll");
+        // Clicking it leaves the keyboard focus in the composer.
+        let to_bottom = gtk::Button::builder()
+            .icon_name("go-down-symbolic")
+            .tooltip_text("Scroll to the end")
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::End)
+            .margin_bottom(12)
+            .focus_on_click(false)
+            .visible(false)
+            .build();
+        to_bottom.add_css_class("circular");
+        to_bottom.add_css_class("reader-to-bottom");
+        let body = gtk::Overlay::builder().child(&scrolled).build();
+        body.add_overlay(&to_bottom);
 
         let empty = adw::StatusPage::builder()
             .icon_name("view-paged-symbolic")
@@ -248,18 +270,20 @@ impl Reader {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("reader");
-        root.append(&scrolled);
+        root.append(&body);
         root.append(&empty);
         root.append(&status);
         root.append(&input_clamp);
-        scrolled.set_visible(false);
+        body.set_visible(false);
         stack.add_named(&root, Some("reader"));
         stack.set_visible_child_name(if show { "reader" } else { "terminal" });
 
         let reader = Self(Rc::new(Inner {
             stack,
             root,
+            body,
             scrolled,
+            to_bottom,
             column,
             earlier,
             empty,
@@ -326,18 +350,20 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         adjustment.connect_value_changed(move |adjustment| {
             if let Some(inner) = weak.upgrade() {
-                inner
-                    .stick_to_bottom
-                    .set(adjustment.value() + adjustment.page_size() >= adjustment.upper() - 48.0);
+                Reader(inner).set_stick_to_bottom(at_bottom(adjustment));
             }
         });
         let weak = Rc::downgrade(&self.0);
         // The adjustment changes while GTK lays the view out; moving it then
         // leaves the viewport where it was, so scroll once layout is done.
-        adjustment.connect_changed(move |_| {
+        adjustment.connect_changed(move |adjustment| {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
+            // Folding something away can bring the end into view without a scroll.
+            if at_bottom(adjustment) {
+                Reader(inner.clone()).set_stick_to_bottom(true);
+            }
             if !inner.stick_to_bottom.get() || inner.scroll_queued.replace(true) {
                 return;
             }
@@ -346,11 +372,17 @@ impl Reader {
                 if let Some(inner) = weak.upgrade() {
                     inner.scroll_queued.set(false);
                     if inner.stick_to_bottom.get() {
-                        let adjustment = inner.scrolled.vadjustment();
-                        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                        Reader(inner).scroll_to_bottom();
                     }
                 }
             });
+        });
+
+        let weak = Rc::downgrade(&self.0);
+        self.0.to_bottom.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).scroll_to_bottom();
+            }
         });
 
         let weak = Rc::downgrade(&self.0);
@@ -470,7 +502,27 @@ impl Reader {
         }
         buffer.set_text("");
         // Your own message always brings the view to the end.
-        self.0.stick_to_bottom.set(true);
+        self.scroll_to_bottom();
+    }
+
+    fn scroll_to_bottom(&self) {
+        self.set_stick_to_bottom(true);
+        let adjustment = self.0.scrolled.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    }
+
+    /// Whether the view follows the end; the button back to it shows when not.
+    fn set_stick_to_bottom(&self, stick: bool) {
+        if self.0.stick_to_bottom.replace(stick) == stick {
+            return;
+        }
+        // This can run during layout, when showing a widget has no effect.
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.to_bottom.set_visible(!inner.stick_to_bottom.get());
+            }
+        });
     }
 
     fn start_following(&self) {
@@ -577,8 +629,8 @@ impl Reader {
         }
         self.0.first_shown.set(0);
         self.0.earlier.set_visible(false);
-        self.0.stick_to_bottom.set(true);
-        self.0.scrolled.set_visible(false);
+        self.set_stick_to_bottom(true);
+        self.0.body.set_visible(false);
         self.0.empty.set_visible(true);
     }
 
@@ -587,7 +639,7 @@ impl Reader {
     fn render(&self, blocks: Vec<Block>) {
         let inner = &self.0;
         let has_blocks = !blocks.is_empty();
-        inner.scrolled.set_visible(has_blocks);
+        inner.body.set_visible(has_blocks);
         inner.empty.set_visible(!has_blocks);
         let mut rendered = inner.rendered.borrow_mut();
         if rendered.is_empty() {
@@ -640,7 +692,7 @@ impl Reader {
             self.0.column.remove(&rendered.widget);
         }
         self.0.first_shown.set(0);
-        self.0.stick_to_bottom.set(false);
+        self.set_stick_to_bottom(false);
         // Keep the reader's place: rendering earlier blocks must not jump to the end.
         let adjustment = self.0.scrolled.vadjustment();
         let from_end = adjustment.upper() - adjustment.value();
