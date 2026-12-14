@@ -24,6 +24,8 @@ pub type Image = Arc<[u8]>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Prompt {
+        /// The log entry it came from.
+        id: String,
         text: String,
         images: Vec<Image>,
     },
@@ -70,6 +72,8 @@ pub struct ToolResult {
 #[derive(Debug, Clone)]
 enum Part {
     Prompt {
+        /// The log entry it came from.
+        id: String,
         text: String,
         images: Vec<Image>,
     },
@@ -114,6 +118,9 @@ pub struct Transcript {
     /// The newest entry of the main conversation: the end of the chain on screen.
     tip: Option<String>,
     queue: Vec<Queued>,
+    newest_prompt: Option<String>,
+    /// Claude Code logged its starting context again after the newest prompt.
+    context_is_new: bool,
     /// The end of a line still being written.
     partial: Vec<u8>,
 }
@@ -142,6 +149,9 @@ impl Transcript {
         if value.get("type").and_then(Value::as_str) == Some("queue-operation") {
             return self.push_queue_operation(value);
         }
+        if value.get("type").and_then(Value::as_str) == Some("last-prompt") {
+            return self.push_last_prompt(value);
+        }
         let Some(uuid) = value.get("uuid").and_then(Value::as_str) else {
             return false;
         };
@@ -160,11 +170,38 @@ impl Transcript {
         if value.get("promptSource").and_then(Value::as_str) == Some("typed") {
             self.queue.retain(|queued| queued.automatic);
         }
-        let parts = entry_parts(value);
+        let mut parts = entry_parts(value);
+        for part in &mut parts {
+            if let Part::Prompt { id, .. } = part {
+                uuid.clone_into(id);
+                self.newest_prompt = Some(uuid.to_owned());
+                self.context_is_new = false;
+            }
+        }
+        if value.pointer("/attachment/type").and_then(Value::as_str) == Some("environment") {
+            self.context_is_new = true;
+        }
         self.entries
             .insert(uuid.to_owned(), Entry { parent, parts });
         self.tip = Some(uuid.to_owned());
         true
+    }
+
+    /// Going back normally logs the new prompt as a branch. Going back to the
+    /// very first one does not: the prompt seems to continue the conversation it
+    /// replaced, and only an empty leaf and a new starting context tell.
+    fn push_last_prompt(&mut self, value: &Value) -> bool {
+        let is_empty = value
+            .get("leafUuid")
+            .and_then(Value::as_str)
+            .is_some_and(|leaf| leaf.bytes().all(|byte| matches!(byte, b'0' | b'-')));
+        if !is_empty || !self.context_is_new {
+            return false;
+        }
+        self.newest_prompt
+            .as_ref()
+            .and_then(|uuid| self.entries.get_mut(uuid))
+            .is_some_and(|entry| entry.parent.take().is_some())
     }
 
     /// Follows Claude Code's queue of messages sent while it was busy. Taking one
@@ -234,7 +271,8 @@ fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
     let mut tool_slots: HashMap<String, (usize, usize)> = HashMap::new();
     for part in parts {
         match part {
-            Part::Prompt { text, images } => blocks.push(Block::Prompt {
+            Part::Prompt { id, text, images } => blocks.push(Block::Prompt {
+                id: id.clone(),
                 text: text.clone(),
                 images: images.clone(),
             }),
@@ -406,6 +444,7 @@ fn prompt_parts(text: &str, images: Vec<Image>) -> Vec<Part> {
         return Vec::new();
     }
     vec![Part::Prompt {
+        id: String::new(), // Filled in for the whole entry.
         text: text.to_owned(),
         images,
     }]
@@ -413,7 +452,7 @@ fn prompt_parts(text: &str, images: Vec<Image>) -> Vec<Part> {
 
 /// Removes the `[Image #1]` markers a prompt starts with, as the images
 /// themselves show. Later ones stay: the sentence around them needs them.
-fn strip_image_markers(text: &str) -> &str {
+pub(super) fn strip_image_markers(text: &str) -> &str {
     let mut rest = text;
     while let Some((number, after)) = rest
         .strip_prefix("[Image #")
@@ -746,6 +785,7 @@ mod tests {
         assert_eq!(
             blocks[0],
             Block::Prompt {
+                id: "1".to_owned(),
                 text: "Fix the bug".to_owned(),
                 images: Vec::new()
             }
@@ -788,6 +828,38 @@ mod tests {
     }
 
     #[test]
+    fn going_back_to_the_first_prompt_drops_the_old_conversation() {
+        let environment = |uuid: &str, parent: &str| json!({"type": "attachment", "uuid": uuid, "parentUuid": parent, "attachment": {"type": "environment"}});
+        let leaf = |uuid: &str| json!({"type": "last-prompt", "leafUuid": uuid});
+        let empty = "00000000-0000-0000-0000-000000000000";
+        let mut entries = vec![
+            user("1", None, json!("first")),
+            environment("2", "1"),
+            leaf("2"),
+            user("3", Some("2"), json!("second")),
+            // Going back to a later prompt logs an empty leaf as well.
+            leaf(empty),
+        ];
+        let prompts = |entries: &[Value]| {
+            log(entries)
+                .blocks()
+                .into_iter()
+                .filter_map(|block| match block {
+                    Block::Prompt { text, .. } => Some(text),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(prompts(&entries), ["first", "second"]);
+        entries.extend([
+            user("4", Some("3"), json!("first, edited")),
+            environment("5", "4"),
+            leaf(empty),
+        ]);
+        assert_eq!(prompts(&entries), ["first, edited"]);
+    }
+
+    #[test]
     fn slash_commands_meta_and_reminders_are_cleaned_up() {
         let transcript = log(&[
             json!({"type": "user", "uuid": "0", "parentUuid": null, "isMeta": true, "message": {"content": "<local-command-caveat>x</local-command-caveat>"}}),
@@ -824,6 +896,7 @@ mod tests {
                     output: "Set model to opus".to_owned()
                 },
                 Block::Prompt {
+                    id: "3".to_owned(),
                     text: "hello  there".to_owned(),
                     images: Vec::new()
                 },
@@ -831,6 +904,7 @@ mod tests {
                     text: "Interrupted".to_owned()
                 },
                 Block::Prompt {
+                    id: "5".to_owned(),
                     text: "also this".to_owned(),
                     images: Vec::new()
                 },
@@ -859,6 +933,7 @@ mod tests {
                 notice("A subagent reported back"),
                 notice("Message from another Claude session"),
                 Block::Prompt {
+                    id: "5".to_owned(),
                     text: "what is a <task-notification>?".to_owned(),
                     images: Vec::new()
                 },
@@ -880,16 +955,17 @@ mod tests {
             user("3", Some("2"), json!("[Image #4] typed")),
         ]);
         let png = || Image::from(&b"png"[..]);
-        let prompt = |text: &str, images| Block::Prompt {
+        let prompt = |id: &str, text: &str, images| Block::Prompt {
+            id: id.to_owned(),
             text: text.to_owned(),
             images,
         };
         assert_eq!(
             transcript.blocks(),
             vec![
-                prompt("is [Image #1] right?", vec![png(), Image::default()]),
-                prompt("", vec![png()]),
-                prompt("[Image #4] typed", Vec::new()),
+                prompt("1", "is [Image #1] right?", vec![png(), Image::default()]),
+                prompt("2", "", vec![png()]),
+                prompt("3", "[Image #4] typed", Vec::new()),
             ]
         );
     }

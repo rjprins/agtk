@@ -30,3 +30,20 @@ Decisions:
 6. The choice is one global preference (`readerView`): every Claude session,
    in every window, shows the reader or the terminal together. A choice per
    session made switching sessions jump between the two.
+7. Editing an earlier prompt works Claude's `/rewind` menu in the terminal,
+   because Claude offers no other way to go back in a running session. agtk
+   reads the screen after every key and stops when it does not see what it
+   expects, so a changed menu gives an error, not a wrong choice. It picks
+   "Restore conversation", never the files. Claude only goes back when the
+   edited prompt is sent, so an edit can be cancelled. Going back to the very
+   first prompt is not logged as a branch; the reader recognises it by the
+   empty leaf and the new starting context Claude logs after it.
+8. Messages Claude has not taken yet come from the `queue-operation` entries in
+   the log. Taking one out does not say which: the user's messages go before
+   automatic ones, oldest first.
+9. Headless was weighed again on 2026-12-14 and still not chosen. The messages
+   agtk would have to send are not documented for other languages than
+   TypeScript and Python, Remote Control is documented only for terminal
+   sessions, and permissions, questions and the menus would have to be rebuilt.
+   Reasons to look again: the `/rewind` menu proves too fragile, or opening the
+   terminal for permissions becomes the main annoyance.

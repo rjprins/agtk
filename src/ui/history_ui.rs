@@ -6,7 +6,7 @@ impl Workspace {
         let hooked = self.sessions.borrow().get(id).is_some_and(|session| {
             // Images pasted in the reader went with this line.
             if let Some(reader) = &session.reader {
-                reader.clear_attachments();
+                reader.message_sent();
             }
             session.hook_signal.is_some()
         });

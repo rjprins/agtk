@@ -1,6 +1,7 @@
 //! A reader view of a Claude Code conversation, built from its transcript.
 
 pub mod markdown;
+pub mod rewind;
 pub mod transcript;
 
 use std::fs;
