@@ -406,6 +406,11 @@ impl Reader {
         self.0.stack.clone().upcast()
     }
 
+    /// The reader itself, without the terminal it shares the page with.
+    pub(super) fn view(&self) -> &gtk::Box {
+        &self.0.root
+    }
+
     pub(super) fn show(&self, reader: bool) {
         self.0
             .stack

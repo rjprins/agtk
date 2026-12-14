@@ -1451,14 +1451,16 @@ impl Workspace {
             }
         });
 
-        let (terminal_page, comment_box) = self.terminal_page_with_comments(&terminal, &id);
+        let terminal_page = terminal_page(&terminal);
         let reader = (record.kind == SessionKind::Claude).then(|| {
             let base_dir = record.worktree_path.clone().or_else(|| record.cwd.clone());
             self.build_reader(&id, &terminal, &terminal_page, base_dir)
         });
-        let page = reader
+        let content = reader
             .as_ref()
             .map_or(terminal_page, reader_ui::Reader::page);
+        let (page, comment_box) =
+            self.page_with_comments(&content, &terminal, reader.as_ref(), &id);
         self.stack.add_named(&page, Some(&id));
 
         let rows = self
@@ -1588,7 +1590,7 @@ fn is_click(press: (f64, f64), release: (f64, f64)) -> bool {
     (press.0 - release.0).hypot(press.1 - release.1) <= CLICK_SLOP
 }
 
-pub(super) fn terminal_page(terminal: &vte::Terminal) -> gtk::Widget {
+fn terminal_page(terminal: &vte::Terminal) -> gtk::Widget {
     // VTE and GtkScrolledWindow have incompatible scrolling. Let VTE own its
     // buffer and share its adjustment with a sibling scrollbar instead.
     let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);

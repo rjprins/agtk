@@ -153,9 +153,10 @@ fn comment_message(
     message
 }
 
-/// The message an agent gets for text selected in its own terminal: the text and the comment.
-pub(super) fn terminal_comment_message(text: &str, comment: &str) -> String {
-    let mut message = "Comment on this text from your terminal:\n".to_owned();
+/// The message an agent gets for text selected in its own session: where it was
+/// selected, the text and the comment.
+pub(super) fn session_comment_message(source: &str, text: &str, comment: &str) -> String {
+    let mut message = format!("Comment on this text from {source}:\n");
     push_quote(&mut message, text);
     message.push_str(printable(comment).trim());
     message
@@ -255,7 +256,7 @@ mod tests {
     #[test]
     fn quotes_terminal_text_for_its_own_session() {
         assert_eq!(
-            terminal_comment_message("error: oops\n", " Fix this \n"),
+            session_comment_message("your terminal", "error: oops\n", " Fix this \n"),
             "Comment on this text from your terminal:\n```\nerror: oops\n```\nFix this"
         );
     }
