@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
-use gtk::pango;
+use gtk::{gdk, gdk_pixbuf, pango};
 use serde_json::Value;
 use vte::prelude::*;
 
@@ -18,7 +18,7 @@ use super::{SessionState, Workspace};
 use crate::providers::DiscoveryRoots;
 use crate::reader::find_claude_transcript;
 use crate::reader::markdown::{self, MdBlock};
-use crate::reader::transcript::{self, Block, Step, ToolCall, Transcript};
+use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// How often to look for a transcript that does not exist yet.
@@ -29,6 +29,10 @@ const INITIAL_BLOCKS: usize = 120;
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
 const MAX_OUTPUT_LINES: usize = 120;
 const MAX_OUTPUT_CHARS: usize = 8_000;
+/// The largest an image in a prompt shows, in logical pixels.
+const PROMPT_IMAGE_SIZE: (i32, i32) = (420, 300);
+/// The largest a pasted image shows in the composer.
+const ATTACHMENT_SIZE: (i32, i32) = (140, 80);
 const READER_STACK_NAME: &str = "agtk-reader-stack";
 /// Claude sessions show their reader rather than their terminal, in every window.
 pub(super) const READER_VIEW_PREFERENCE: &str = "readerView";
@@ -42,10 +46,9 @@ thread_local! {
     static HIDE_ACTIVITY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Focuses where you type into a session: the reader's composer while the
-/// reader shows, else the terminal.
-pub(super) fn focus_session_input(terminal: &vte::Terminal) {
-    let composer = terminal
+/// The composer of the reader that shows in place of `terminal`, if one does.
+pub(super) fn visible_composer(terminal: &vte::Terminal) -> Option<gtk::TextView> {
+    terminal
         .ancestor(gtk::Stack::static_type())
         .and_downcast::<gtk::Stack>()
         .filter(|stack| {
@@ -60,8 +63,13 @@ pub(super) fn focus_session_input(terminal: &vte::Terminal) {
                     .find(|(candidate, _)| candidate.upgrade().as_ref() == Some(&stack))
                     .and_then(|(_, composer)| composer.upgrade())
             })
-        });
-    match composer {
+        })
+}
+
+/// Focuses where you type into a session: the reader's composer while the
+/// reader shows, else the terminal.
+pub(super) fn focus_session_input(terminal: &vte::Terminal) {
+    match visible_composer(terminal) {
         Some(composer) => {
             composer.grab_focus();
         }
@@ -78,6 +86,7 @@ type SubmitCallback = Box<dyn Fn(&str)>;
 struct Callbacks {
     conversation: Option<Box<dyn Fn() -> Option<String>>>,
     submit: Option<SubmitCallback>,
+    paste_image: Option<Callback>,
     interrupt: Option<Callback>,
     show_terminal: Option<Callback>,
 }
@@ -123,6 +132,8 @@ struct Inner {
     status_label: gtk::Label,
     status_terminal: gtk::Button,
     composer: gtk::TextView,
+    /// The pasted images that go with the next message.
+    attachments: gtk::Box,
     hide_activity: gtk::ToggleButton,
     base_dir: Option<PathBuf>,
     claude_config_dir: PathBuf,
@@ -239,8 +250,14 @@ impl Reader {
         let composer_overlay = gtk::Overlay::new();
         composer_overlay.set_child(Some(&composer_scroll));
         composer_overlay.add_overlay(&placeholder);
-        composer_overlay.add_css_class("reader-composer-frame");
-        composer_overlay.set_hexpand(true);
+        let attachments = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        attachments.add_css_class("reader-attachments");
+        attachments.set_visible(false);
+        let composer_frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        composer_frame.add_css_class("reader-composer-frame");
+        composer_frame.set_hexpand(true);
+        composer_frame.append(&attachments);
+        composer_frame.append(&composer_overlay);
         let buffer = composer.buffer();
         buffer.connect_changed(move |buffer| placeholder.set_visible(buffer.char_count() == 0));
 
@@ -259,7 +276,7 @@ impl Reader {
         terminal_button.add_css_class("flat");
         let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         input_row.add_css_class("reader-input-row");
-        input_row.append(&composer_overlay);
+        input_row.append(&composer_frame);
         input_row.append(&hide_activity);
         input_row.append(&terminal_button);
         let input_clamp = adw::Clamp::builder()
@@ -292,6 +309,7 @@ impl Reader {
             status_label,
             status_terminal,
             composer,
+            attachments,
             hide_activity,
             base_dir,
             claude_config_dir: DiscoveryRoots::from_environment().claude_config_dir,
@@ -432,6 +450,60 @@ impl Reader {
             }
         });
         self.0.composer.add_controller(keys);
+
+        // A text view pastes only text.
+        let weak = Rc::downgrade(&self.0);
+        self.0.composer.connect_paste_clipboard(move |composer| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let formats = composer.clipboard().formats();
+            let has = |kind: &str| {
+                formats
+                    .mime_types()
+                    .iter()
+                    .any(|mime_type| mime_type.starts_with(kind))
+            };
+            if has("image/") && !has("text/plain") {
+                composer.stop_signal_emission_by_name("paste-clipboard");
+                Reader(inner).paste_image();
+            }
+        });
+    }
+
+    /// Has Claude's terminal take the image from the clipboard, and shows it
+    /// above the message it will go with.
+    fn paste_image(&self) {
+        let inner = &self.0;
+        if let Some(callback) = inner.callbacks.borrow().paste_image.as_ref() {
+            callback();
+        }
+        let slot = adw::Bin::new();
+        slot.set_child(Some(&gtk::Image::from_icon_name(
+            "image-x-generic-symbolic",
+        )));
+        slot.set_tooltip_text(Some(
+            "Goes with your next message. To remove it, open the terminal.",
+        ));
+        inner.attachments.append(&slot);
+        inner.attachments.set_visible(true);
+        inner
+            .composer
+            .clipboard()
+            .read_texture_async(None::<&gio::Cancellable>, move |texture| {
+                if let Some(texture) = texture.ok().flatten() {
+                    slot.set_child(Some(&thumbnail(&texture, ATTACHMENT_SIZE)));
+                }
+            });
+    }
+
+    /// Forgets the pasted images, once they went with a message.
+    pub(super) fn clear_attachments(&self) {
+        let attachments = &self.0.attachments;
+        while let Some(attachment) = attachments.first_child() {
+            attachments.remove(&attachment);
+        }
+        attachments.set_visible(false);
     }
 
     pub(super) fn page(&self) -> gtk::Widget {
@@ -457,12 +529,14 @@ impl Reader {
         &self,
         conversation: impl Fn() -> Option<String> + 'static,
         submit: impl Fn(&str) + 'static,
+        paste_image: impl Fn() + 'static,
         interrupt: impl Fn() + 'static,
         show_terminal: impl Fn() + 'static,
     ) {
         *self.0.callbacks.borrow_mut() = Callbacks {
             conversation: Some(Box::new(conversation)),
             submit: Some(Box::new(submit)),
+            paste_image: Some(Box::new(paste_image)),
             interrupt: Some(Box::new(interrupt)),
             show_terminal: Some(Box::new(show_terminal)),
         };
@@ -494,13 +568,14 @@ impl Reader {
         let text = buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), false)
             .to_string();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && self.0.attachments.first_child().is_none() {
             return;
         }
         if let Some(callback) = self.0.callbacks.borrow().submit.as_ref() {
             callback(text.trim_end());
         }
         buffer.set_text("");
+        self.clear_attachments();
         // Your own message always brings the view to the end.
         self.scroll_to_bottom();
     }
@@ -717,7 +792,7 @@ impl Reader {
 
     fn block_widget(&self, block: &Block) -> (gtk::Widget, Option<Activity>) {
         match block {
-            Block::Prompt { text, images } => (prompt_widget(text, *images), None),
+            Block::Prompt { text, images } => (prompt_widget(text, images), None),
             Block::Command { name, args, output } => (command_widget(name, args, output), None),
             Block::Prose { markdown } => (prose_widget(markdown), None),
             Block::Activity { steps } => {
@@ -804,26 +879,66 @@ fn read_from(path: &Path, offset: u64, transcript: &mut Transcript) -> (u64, boo
     (offset + read as u64, changed)
 }
 
-fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
+/// `texture` at its own size, or scaled down to fit within `limits`.
+fn thumbnail(texture: &impl IsA<gdk::Texture>, limits: (i32, i32)) -> gtk::Widget {
+    let texture = texture.upcast_ref::<gdk::Texture>();
+    let (width, height) = fit((texture.width(), texture.height()), limits);
+    let picture = gtk::Picture::for_paintable(texture);
+    picture.add_css_class("reader-image");
+    picture.set_overflow(gtk::Overflow::Hidden);
+    // A picture may shrink to nothing, and the conversation's viewport gives
+    // its content no more than its minimum height.
+    picture.set_height_request(height);
+    adw::Clamp::builder()
+        .maximum_size(width)
+        .tightening_threshold(width)
+        .child(&picture)
+        .build()
+        .upcast()
+}
+
+/// The size of an image scaled down, never up, to fit within `limits`.
+fn fit((width, height): (i32, i32), limits: (i32, i32)) -> (i32, i32) {
+    let scale = (f64::from(limits.0) / f64::from(width.max(1)))
+        .min(f64::from(limits.1) / f64::from(height.max(1)))
+        .min(1.0);
+    let scaled = |size: i32| ((f64::from(size) * scale).round() as i32).max(1);
+    (scaled(width), scaled(height))
+}
+
+/// Decodes an image from the log, keeping no more pixels than the reader shows
+/// on a display scaled to 200%.
+fn prompt_image(image: &Image) -> Option<gtk::Widget> {
+    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from(&image[..]));
+    let pixbuf = gdk_pixbuf::Pixbuf::from_stream(&stream, None::<&gio::Cancellable>).ok()?;
+    let limits = (PROMPT_IMAGE_SIZE.0 * 2, PROMPT_IMAGE_SIZE.1 * 2);
+    let (width, height) = fit((pixbuf.width(), pixbuf.height()), limits);
+    let pixbuf = pixbuf.scale_simple(width, height, gdk_pixbuf::InterpType::Bilinear)?;
+    Some(thumbnail(
+        &gdk::Texture::for_pixbuf(&pixbuf),
+        PROMPT_IMAGE_SIZE,
+    ))
+}
+
+fn prompt_widget(text: &str, images: &[Image]) -> gtk::Widget {
     let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
     bubble.add_css_class("reader-prompt");
     bubble.set_halign(gtk::Align::End);
     bubble.set_margin_start(64);
+    for image in images {
+        let widget = prompt_image(image).unwrap_or_else(|| {
+            let note = gtk::Label::new(Some("Image attached"));
+            note.add_css_class("dim-label");
+            note.upcast()
+        });
+        widget.set_halign(gtk::Align::Start);
+        bubble.append(&widget);
+    }
     if !text.is_empty() {
         let label = wrapped_label();
         label.set_text(text);
         label.set_max_width_chars(72);
         bubble.append(&label);
-    }
-    if images > 0 {
-        let note = gtk::Label::new(Some(&if images == 1 {
-            "1 image attached".to_owned()
-        } else {
-            format!("{images} images attached")
-        }));
-        note.add_css_class("dim-label");
-        note.set_xalign(0.0);
-        bubble.append(&note);
     }
     bubble.upcast()
 }
@@ -1198,6 +1313,7 @@ impl Workspace {
         let conversation_id = id.to_owned();
         let submit_workspace = self.clone();
         let submit_id = id.to_owned();
+        let paste_terminal = terminal.clone();
         let interrupt_terminal = terminal.clone();
         let terminal_workspace = self.clone();
         let terminal_id = id.to_owned();
@@ -1217,6 +1333,8 @@ impl Workspace {
                     submit_workspace.show_error("The session is not running");
                 }
             },
+            // Claude reads the clipboard itself when it gets Ctrl+V.
+            move || paste_terminal.feed_child(b"\x16"),
             move || interrupt_terminal.feed_child(b"\x1b"),
             move || terminal_workspace.show_reader(Some(&terminal_id), false),
         );
@@ -1315,6 +1433,14 @@ mod tests {
         }
         assert!(!is_label_markup("<a href=\"https://x.y\">open"));
         assert!(!is_label_markup("<b><a href=\"https://x.y\">x</b></a>"));
+    }
+
+    #[test]
+    fn images_are_only_scaled_down() {
+        assert_eq!(fit((2000, 1000), (400, 300)), (400, 200));
+        assert_eq!(fit((100, 3000), (400, 300)), (10, 300));
+        assert_eq!(fit((50, 20), (400, 300)), (50, 20));
+        assert_eq!(fit((5000, 1), (400, 300)), (400, 1));
     }
 
     #[test]

@@ -119,7 +119,9 @@ impl Workspace {
                 return;
             }
             if let Some(terminal) = in_panel.or_else(|| workspace.selected_terminal()) {
-                if clipboard_has_image(&terminal) {
+                if let Some(composer) = super::reader_ui::visible_composer(&terminal) {
+                    composer.emit_paste_clipboard();
+                } else if clipboard_has_image(&terminal) {
                     // VTE's clipboard action only requests text. Let agent TUIs
                     // handle image paste through their native clipboard reader.
                     terminal.feed_child(b"\x16");

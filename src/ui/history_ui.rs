@@ -3,11 +3,13 @@ use super::*;
 impl Workspace {
     /// A line the user typed into the terminal, reconstructed from keystrokes.
     pub(super) fn record_typed_input(&self, id: &str, input: String) {
-        let hooked = self
-            .sessions
-            .borrow()
-            .get(id)
-            .is_some_and(|session| session.hook_signal.is_some());
+        let hooked = self.sessions.borrow().get(id).is_some_and(|session| {
+            // Images pasted in the reader went with this line.
+            if let Some(reader) = &session.reader {
+                reader.clear_attachments();
+            }
+            session.hook_signal.is_some()
+        });
         // Keystrokes are a guess: cursor motion and completions are invisible
         // here. Once an agent hook has reported, the hook delivers the prompt.
         if !hooked {
