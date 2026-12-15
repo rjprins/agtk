@@ -213,6 +213,8 @@ struct Workspace {
     window_name: Rc<RefCell<Option<String>>>,
     sidebar_heading: gtk::Label,
     suppress_session_activation: Rc<Cell<bool>>,
+    /// The session tab clicked last and when, so a second click soon after renames it.
+    last_tab_click: Rc<RefCell<Option<(String, std::time::Instant)>>>,
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
     io: IoWorker,
@@ -1055,6 +1057,7 @@ fn build_window(shared: SharedState) -> Workspace {
         window_name: Rc::default(),
         sidebar_heading: sidebar_heading.clone(),
         suppress_session_activation: Rc::new(Cell::new(false)),
+        last_tab_click: Rc::new(RefCell::new(None)),
         pr_context_generation: Arc::new(AtomicU64::new(0)),
         brief_comment_drafts: Rc::default(),
         pr_updates_seen_before: Rc::default(),
