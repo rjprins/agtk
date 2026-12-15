@@ -4,7 +4,12 @@ use std::ops::Range;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+use crate::file_links::{self, FileLink};
 use crate::text::unescape_xml;
+
+/// The href of a link to the file a path in prose names, or None when there
+/// is no such file.
+pub type FileHref<'a> = &'a dyn Fn(&FileLink) -> Option<String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MdBlock {
@@ -52,10 +57,14 @@ struct HtmlTag {
 }
 
 #[derive(Default)]
-struct Builder {
+struct Builder<'a> {
     blocks: Vec<MdBlock>,
     /// Inline markup collected for the block being built.
     markup: String,
+    /// Text that has not gone into `markup` yet, because the parser can hand
+    /// over one run of text, and so one path, in pieces.
+    text: String,
+    file_href: Option<FileHref<'a>>,
     open_tags: Vec<OpenTag>,
     heading: Option<u8>,
     /// One entry per open list: the next number, or None when unordered.
@@ -67,10 +76,40 @@ struct Builder {
     table: Option<TableParts>,
 }
 
-impl Builder {
+impl Builder<'_> {
     fn open(&mut self, open: &str, close: &'static str) {
         self.markup.push_str(open);
         self.open_tags.push(OpenTag { close, html: None });
+    }
+
+    fn in_link(&self) -> bool {
+        self.open_tags.iter().any(|tag| tag.close == "</a>")
+    }
+
+    /// Writes the text collected so far, with links on the paths of files
+    /// that exist, unless it already sits in a link.
+    fn flush_text(&mut self) {
+        if self.text.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut self.text);
+        match self.file_href {
+            Some(file_href) if !self.in_link() => {
+                self.markup.push_str(&link_paths(&text, file_href));
+            }
+            _ => self.markup.push_str(&glib::markup_escape_text(&text)),
+        }
+    }
+
+    fn inline_code(&mut self, code: &str) {
+        match self.file_href {
+            Some(file_href) if !self.in_link() => {
+                self.markup.push_str(CODE_START);
+                self.markup.push_str(&link_paths(code, file_href));
+                self.markup.push_str("</span>");
+            }
+            _ => self.markup.push_str(&inline_code(code)),
+        }
     }
 
     /// Ends the innermost markdown tag.
@@ -166,10 +205,14 @@ impl Builder {
     }
 }
 
-pub fn parse(markdown: &str) -> Vec<MdBlock> {
+/// Parses Claude's markdown. Paths of files that `file_href` knows become links.
+pub fn parse(markdown: &str, file_href: FileHref<'_>) -> Vec<MdBlock> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut builder = Builder::default();
+    let mut builder = Builder {
+        file_href: Some(file_href),
+        ..Builder::default()
+    };
     for event in Parser::new_ext(markdown, options) {
         if let Some((_, text)) = builder.code.as_mut() {
             match event {
@@ -184,6 +227,9 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
                 _ => {}
             }
             continue;
+        }
+        if !matches!(event, Event::Text(_)) {
+            builder.flush_text();
         }
         match event {
             Event::Start(tag) => match tag {
@@ -276,8 +322,8 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
                 | TagEnd::Image => builder.close(),
                 _ => {}
             },
-            Event::Text(text) => builder.markup.push_str(&glib::markup_escape_text(&text)),
-            Event::Code(code) => builder.markup.push_str(&inline_code(&code)),
+            Event::Text(text) => builder.text.push_str(&text),
+            Event::Code(code) => builder.inline_code(&code),
             Event::SoftBreak => builder.markup.push(' '),
             Event::HardBreak => builder.markup.push('\n'),
             Event::Rule => {
@@ -294,6 +340,7 @@ pub fn parse(markdown: &str) -> Vec<MdBlock> {
             _ => {}
         }
     }
+    builder.flush_text();
     builder.flush();
     if let Some((language, text)) = builder.code.take() {
         builder.blocks.push(MdBlock::Code { language, text });
@@ -306,6 +353,24 @@ const CODE_START: &str =
 
 pub fn inline_code(code: &str) -> String {
     format!("{CODE_START}{}</span>", glib::markup_escape_text(code))
+}
+
+/// Escapes text for markup, with links on the paths of files that exist.
+pub fn link_paths(text: &str, file_href: FileHref<'_>) -> String {
+    let mut markup = String::with_capacity(text.len());
+    let mut written = 0;
+    for (range, link) in file_links::find_paths(text) {
+        let Some(href) = file_href(&link) else {
+            continue;
+        };
+        markup.push_str(&glib::markup_escape_text(&text[written..range.start]));
+        markup.push_str(&link_start(&href));
+        markup.push_str(&glib::markup_escape_text(&text[range.clone()]));
+        markup.push_str("</a>");
+        written = range.end;
+    }
+    markup.push_str(&glib::markup_escape_text(&text[written..]));
+    markup
 }
 
 fn link_start(url: &str) -> String {
@@ -350,9 +415,13 @@ fn heading_level(level: HeadingLevel) -> u8 {
 mod tests {
     use super::*;
 
+    fn parse_text(markdown: &str) -> Vec<MdBlock> {
+        parse(markdown, &|_| None)
+    }
+
     #[test]
     fn inline_styles_become_pango_markup() {
-        let blocks = parse("Some **bold**, *it* and `a<b>` [link](https://x.y?a=1&b=2).");
+        let blocks = parse_text("Some **bold**, *it* and `a<b>` [link](https://x.y?a=1&b=2).");
         let [
             MdBlock::Text {
                 markup,
@@ -369,7 +438,7 @@ mod tests {
     }
 
     fn paragraph(markdown: &str) -> String {
-        match parse(markdown).as_slice() {
+        match parse_text(markdown).as_slice() {
             [MdBlock::Text { markup, .. }] => markup.clone(),
             blocks => panic!("{blocks:?}"),
         }
@@ -408,7 +477,7 @@ mod tests {
 
     #[test]
     fn lists_headings_code_and_tables() {
-        let blocks = parse(
+        let blocks = parse_text(
             "# Title\n\n1. one\n2. two\n   - nested\n\n```rust\nfn x() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
         );
         assert_eq!(
@@ -446,9 +515,37 @@ mod tests {
     }
 
     #[test]
+    fn paths_of_files_that_exist_become_links() {
+        let file_href = |link: &FileLink| {
+            (link.path == "src/a.rs" || link.path == "Cargo.toml")
+                .then(|| format!("/repo/{}:{}", link.path, link.line.unwrap_or(1)))
+        };
+        let markup = |markdown| match parse(markdown, &file_href).as_slice() {
+            [MdBlock::Text { markup, .. }] => markup.clone(),
+            blocks => panic!("{blocks:?}"),
+        };
+        assert_eq!(
+            markup("See src/a.rs:12, not src/b.rs & `Cargo.toml`."),
+            format!(
+                "See <a href=\"/repo/src/a.rs:12\">src/a.rs:12</a>, not src/b.rs &amp; \
+                 {CODE_START}<a href=\"/repo/Cargo.toml:1\">Cargo.toml</a></span>."
+            )
+        );
+        // Links are not nested.
+        assert_eq!(
+            markup("[the file src/a.rs](https://x.y) and [`src/a.rs`](src/a.rs#L3)"),
+            format!(
+                "<a href=\"https://x.y\">the file src/a.rs</a> and \
+                 <a href=\"src/a.rs#L3\">{CODE_START}src/a.rs</span></a>"
+            )
+        );
+        assert!(markup("in **src/a.rs**").contains("<b><a href=\"/repo/src/a.rs:1\">"));
+    }
+
+    #[test]
     fn an_unclosed_code_fence_still_shows_its_code() {
         assert_eq!(
-            parse("```\nstill streaming"),
+            parse_text("```\nstill streaming"),
             vec![MdBlock::Code {
                 language: String::new(),
                 text: "still streaming".to_owned()

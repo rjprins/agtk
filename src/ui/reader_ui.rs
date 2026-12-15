@@ -17,9 +17,10 @@ use vte::prelude::*;
 use super::rewind_ui::{Edited, ResendError};
 use super::{SessionState, Workspace, emacs_keys};
 use crate::control::{CreateSessionParams, SessionKind};
+use crate::file_links::{self, FileLink};
 use crate::providers::DiscoveryRoots;
 use crate::reader::find_claude_transcript;
-use crate::reader::markdown::{self, MdBlock};
+use crate::reader::markdown::{self, FileHref, MdBlock};
 use crate::reader::rewind::Target;
 use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript};
 
@@ -84,6 +85,8 @@ pub(super) fn focus_session_input(terminal: &vte::Terminal) {
 
 type Callback = Box<dyn Fn()>;
 type TextCallback = Box<dyn Fn(&str)>;
+/// Takes a link's href, and whether Ctrl was held.
+type LinkCallback = Box<dyn Fn(&str, bool)>;
 
 #[derive(Default)]
 struct Callbacks {
@@ -91,6 +94,10 @@ struct Callbacks {
     submit: Option<TextCallback>,
     resend: Option<Box<dyn Fn(Edited)>>,
     run_command: Option<TextCallback>,
+    /// Where paths in the conversation are looked up.
+    file_bases: Option<Box<dyn Fn() -> Vec<PathBuf>>>,
+    /// Follows a clicked link; files go to Emacs when the flag is set.
+    open_link: Option<LinkCallback>,
     show_error: Option<TextCallback>,
     paste_image: Option<Callback>,
     interrupt: Option<Callback>,
@@ -168,6 +175,8 @@ struct Inner {
     stick_to_bottom: Cell<bool>,
     scroll_queued: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// Whether Ctrl was held at the last click in the conversation.
+    ctrl_click: Cell<bool>,
 }
 
 /// Whether the end is in view, give or take a line or two.
@@ -371,6 +380,7 @@ impl Reader {
             stick_to_bottom: Cell::new(true),
             scroll_queued: Cell::new(false),
             timer: RefCell::default(),
+            ctrl_click: Cell::new(false),
         }));
         COMPOSERS.with_borrow_mut(|composers| {
             composers.push((reader.0.stack.downgrade(), reader.0.composer.downgrade()));
@@ -395,6 +405,21 @@ impl Reader {
         self.0
             .status_terminal
             .connect_clicked(move |_| show_terminal());
+
+        // Ctrl+click opens a file in Emacs, as in the terminal. The label that
+        // follows the link cannot tell, so the click is noted on its way there.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        click.connect_pressed(move |gesture, _, _, _| {
+            if let Some(inner) = weak.upgrade() {
+                let state = gesture.current_event_state();
+                inner
+                    .ctrl_click
+                    .set(state.contains(gdk::ModifierType::CONTROL_MASK));
+            }
+        });
+        self.0.column.add_controller(click);
 
         // Follow the transcript only while the reader is on screen.
         let weak = Rc::downgrade(&self.0);
@@ -1092,12 +1117,14 @@ impl Reader {
     fn prose_widget(&self, markdown: &str) -> gtk::Widget {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
         column.add_css_class("reader-prose");
-        for block in markdown::parse(markdown) {
+        let file_href = self.file_href();
+        let links = |label: &gtk::Label| self.connect_links(label);
+        for block in markdown::parse(markdown, &file_href) {
             let command = match &block {
                 MdBlock::Code { text, .. } => shell_command(text),
                 _ => None,
             };
-            let widget = markdown_widget(&block);
+            let widget = markdown_widget(&block, &file_href, &links);
             if let (Some(command), Some(overlay)) = (command, widget.downcast_ref::<gtk::Overlay>())
             {
                 self.add_run_button(overlay, command);
@@ -1105,6 +1132,38 @@ impl Reader {
             column.append(&widget);
         }
         column.upcast()
+    }
+
+    /// Turns a path in the conversation into a link to the file it names, when
+    /// that file is where the session works, as the terminal finds it.
+    fn file_href(&self) -> impl Fn(&FileLink) -> Option<String> + use<> {
+        let bases = self
+            .0
+            .callbacks
+            .borrow()
+            .file_bases
+            .as_ref()
+            .map(|bases| bases())
+            .unwrap_or_default();
+        let home = glib::home_dir();
+        move |link: &FileLink| {
+            let path = file_links::resolve(&link.path, &bases, &home)?;
+            Some(path_href(path.to_str()?, link.line, link.column))
+        }
+    }
+
+    /// Follows the links in a label through the workspace, rather than
+    /// handing them to whatever program claims their scheme.
+    fn connect_links(&self, label: &gtk::Label) {
+        let weak = Rc::downgrade(&self.0);
+        label.connect_activate_link(move |_, href| {
+            if let Some(inner) = weak.upgrade()
+                && let Some(callback) = inner.callbacks.borrow().open_link.as_ref()
+            {
+                callback(href, inner.ctrl_click.get());
+            }
+            glib::Propagation::Stop
+        });
     }
 
     /// Puts a button on a code block that runs its command in a new shell.
@@ -1147,7 +1206,11 @@ impl Reader {
         row.set_halign(gtk::Align::End);
         row.set_margin_start(28);
         row.append(&button);
-        row.append(&prompt_bubble(text, images));
+        let file_href = self.file_href();
+        let bubble = prompt_bubble(text, images, &file_href, &|label| {
+            self.connect_links(label);
+        });
+        row.append(&bubble);
         row.upcast()
     }
 
@@ -1255,7 +1318,12 @@ fn picture(image: &Image, size: (i32, i32)) -> Option<gtk::Widget> {
     Some(thumbnail(&gdk::Texture::for_pixbuf(&pixbuf), size))
 }
 
-fn prompt_bubble(text: &str, images: &[Image]) -> gtk::Widget {
+fn prompt_bubble(
+    text: &str,
+    images: &[Image],
+    file_href: FileHref<'_>,
+    links: &dyn Fn(&gtk::Label),
+) -> gtk::Widget {
     let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
     bubble.add_css_class("reader-prompt");
     for image in images {
@@ -1268,8 +1336,8 @@ fn prompt_bubble(text: &str, images: &[Image]) -> gtk::Widget {
         bubble.append(&widget);
     }
     if !text.is_empty() {
-        let label = wrapped_label();
-        label.set_text(text);
+        let label = text_label(text, &markdown::link_paths(text, file_href));
+        links(&label);
         label.set_max_width_chars(72);
         bubble.append(&label);
     }
@@ -1304,6 +1372,39 @@ fn shell_command(code: &str) -> Option<String> {
     Some(lines.join("\n").trim().to_owned()).filter(|command| !command.is_empty())
 }
 
+/// The href of a link to a file found in the conversation, in the form
+/// `file_links::parse_link` reads back.
+fn path_href(path: &str, line: Option<u32>, column: Option<u32>) -> String {
+    match (line, column) {
+        (Some(line), Some(column)) => format!("{path}:{line}:{column}"),
+        (Some(line), None) => format!("{path}:{line}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// The file a link in the reader leads to, with a line and column: a path
+/// found in the conversation, or one Claude linked, which may end in a
+/// GitHub-style `#L12`.
+fn link_target(
+    href: &str,
+    bases: &[PathBuf],
+    home: &Path,
+) -> Option<(PathBuf, Option<u32>, Option<u32>)> {
+    if href.starts_with("file://") {
+        let path = gio::File::for_uri(href).path()?;
+        return path.is_file().then_some((path, None, None));
+    }
+    let (rest, fragment) = href.split_once('#').unwrap_or((href, ""));
+    let link = file_links::parse_link(rest)?;
+    let path = file_links::resolve(&link.path, bases, home)?;
+    let line = fragment
+        .strip_prefix('L')
+        .and_then(|lines| lines.split('-').next()?.parse::<u32>().ok())
+        .filter(|line| *line > 0)
+        .or(link.line);
+    Some((path, line, link.column))
+}
+
 /// Where a command from a session runs: the session's directory, or its
 /// worktree when the session has moved to one elsewhere.
 fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
@@ -1316,10 +1417,21 @@ fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
     .map(Path::to_owned)
 }
 
-fn markdown_widget(block: &MdBlock) -> gtk::Widget {
+/// The widget for a block of Claude's markdown. `links` takes each label
+/// that can show links.
+fn markdown_widget(
+    block: &MdBlock,
+    file_href: FileHref<'_>,
+    links: &dyn Fn(&gtk::Label),
+) -> gtk::Widget {
+    let linked_label = |markup: &str| {
+        let label = markup_label(markup);
+        links(&label);
+        label
+    };
     match block {
         MdBlock::Text { markup, heading } => {
-            let label = markup_label(markup);
+            let label = linked_label(markup);
             match heading {
                 Some(1) => label.add_css_class("title-2"),
                 Some(2) => label.add_css_class("title-3"),
@@ -1341,17 +1453,23 @@ fn markdown_widget(block: &MdBlock) -> gtk::Widget {
             bullet.set_xalign(1.0);
             bullet.set_width_chars(2);
             row.append(&bullet);
-            let label = markup_label(markup);
+            let label = linked_label(markup);
             label.set_hexpand(true);
             row.append(&label);
             row.upcast()
         }
         MdBlock::Quote { markup } => {
-            let label = markup_label(markup);
+            let label = linked_label(markup);
             label.add_css_class("reader-quote");
             label.upcast()
         }
-        MdBlock::Code { text, .. } => code_block(text).upcast(),
+        MdBlock::Code { text, .. } => {
+            let label = text_label(text, &markdown::link_paths(text, file_href));
+            label.set_wrap_mode(pango::WrapMode::Char);
+            label.add_css_class("reader-code");
+            links(&label);
+            code_block(text, &label).upcast()
+        }
         MdBlock::Table { header, rows } => {
             let grid = gtk::Grid::builder()
                 .column_spacing(18)
@@ -1359,12 +1477,12 @@ fn markdown_widget(block: &MdBlock) -> gtk::Widget {
                 .build();
             grid.add_css_class("reader-table");
             for (column, cell) in header.iter().enumerate() {
-                let label = markup_label(&format!("<b>{cell}</b>"));
+                let label = linked_label(&format!("<b>{cell}</b>"));
                 grid.attach(&label, column as i32, 0, 1, 1);
             }
             for (row, cells) in rows.iter().enumerate() {
                 for (column, cell) in cells.iter().enumerate() {
-                    grid.attach(&markup_label(cell), column as i32, row as i32 + 1, 1, 1);
+                    grid.attach(&linked_label(cell), column as i32, row as i32 + 1, 1, 1);
                 }
             }
             grid.upcast()
@@ -1412,6 +1530,18 @@ fn is_label_markup(markup: &str) -> bool {
     pango::parse_markup(&spans.replace("</a>", "</span>"), '\0').is_ok()
 }
 
+/// A label that shows `markup`, made from `text`, or `text` itself when the
+/// markup does not hold together.
+fn text_label(text: &str, markup: &str) -> gtk::Label {
+    let label = wrapped_label();
+    if is_label_markup(markup) {
+        label.set_markup(markup);
+    } else {
+        label.set_text(text);
+    }
+    label
+}
+
 fn code_label(text: &str) -> gtk::Label {
     let label = wrapped_label();
     label.set_wrap_mode(pango::WrapMode::Char);
@@ -1420,9 +1550,9 @@ fn code_label(text: &str) -> gtk::Label {
     label
 }
 
-/// Code with a copy button in its corner, which shows while the pointer is
-/// over the block.
-fn code_block(text: &str) -> gtk::Overlay {
+/// Code shown in `label`, with a copy button in its corner, which shows while
+/// the pointer is over the block.
+fn code_block(text: &str, label: &gtk::Label) -> gtk::Overlay {
     let button = gtk::Button::from_icon_name("edit-copy-symbolic");
     button.add_css_class("reader-copy");
     button.set_tooltip_text(Some("Copy code"));
@@ -1450,7 +1580,7 @@ fn code_block(text: &str) -> gtk::Overlay {
     });
     let overlay = gtk::Overlay::new();
     overlay.add_css_class("reader-code-block");
-    overlay.set_child(Some(&code_label(text)));
+    overlay.set_child(Some(label));
     overlay.add_overlay(&button);
     overlay
 }
@@ -1667,6 +1797,10 @@ impl Workspace {
         let resend_reader = Rc::downgrade(&reader.0);
         let run_workspace = self.clone();
         let run_id = id.to_owned();
+        let bases_workspace = self.clone();
+        let bases_id = id.to_owned();
+        let link_workspace = self.clone();
+        let link_id = id.to_owned();
         let error_workspace = self.clone();
         let interrupt_terminal = terminal.clone();
         let terminal_workspace = self.clone();
@@ -1705,6 +1839,12 @@ impl Workspace {
             run_command: Some(Box::new(move |command| {
                 run_workspace.run_in_new_shell(&run_id, command);
             })),
+            file_bases: Some(Box::new(move || {
+                bases_workspace.reader_file_bases(&bases_id)
+            })),
+            open_link: Some(Box::new(move |href, in_emacs| {
+                link_workspace.open_reader_link(&link_id, href, in_emacs);
+            })),
             show_error: Some(Box::new(move |message| error_workspace.show_error(message))),
             // Claude reads the clipboard itself when it gets Ctrl+V.
             paste_image: Some(Box::new(move || paste_terminal.feed_child(b"\x16"))),
@@ -1714,6 +1854,53 @@ impl Workspace {
             })),
         };
         reader
+    }
+
+    /// Where paths in a session's reader are looked up: as in its terminal, its
+    /// worktree and directory, then the repositories that hold them.
+    fn reader_file_bases(&self, id: &str) -> Vec<PathBuf> {
+        let mut bases = super::sessions::terminal_file_bases(
+            None,
+            self.sessions
+                .borrow()
+                .get(id)
+                .map(|session| &session.record),
+        );
+        for base in bases.clone() {
+            if let Some(root) = file_links::repository_root(&base)
+                && !bases.contains(&root)
+            {
+                bases.push(root);
+            }
+        }
+        bases
+    }
+
+    /// Follows a link clicked in a session's reader: a file opens in the file
+    /// viewer, or in Emacs with `in_emacs`, and a web link in the browser.
+    fn open_reader_link(&self, id: &str, href: &str, in_emacs: bool) {
+        let is_mail = glib::Uri::peek_scheme(href).is_some_and(|scheme| scheme == "mailto");
+        if super::sessions::is_web_link(href) || is_mail {
+            let workspace = self.clone();
+            gtk::UriLauncher::new(href).launch(
+                Some(&self.window),
+                None::<&gio::Cancellable>,
+                move |result| {
+                    if let Err(error) = result {
+                        workspace.show_error(&format!("Could not open link: {error}"));
+                    }
+                },
+            );
+            return;
+        }
+        let bases = self.reader_file_bases(id);
+        match link_target(href, &bases, &glib::home_dir()) {
+            Some((path, line, column)) if in_emacs => self.open_file_in_emacs(path, line, column),
+            Some((path, line, column)) => {
+                self.open_file_from_session(Some(id.to_owned()), path, line, column);
+            }
+            None => self.show_error(&format!("Could not open {href}: no such file here")),
+        }
     }
 
     /// Runs a command in a new shell that takes the selection, where session `id` works.
@@ -1828,7 +2015,7 @@ mod tests {
             "It [rises by **27%**](https://x.y/a.pdf?b=1&c=\"2\") in Liander's area",
             "<a href=\"https://x.y\">one</a> and [two](https://z)",
         ] {
-            let blocks = markdown::parse(markdown);
+            let blocks = markdown::parse(markdown, &|_| None);
             let [MdBlock::Text { markup, .. }] = blocks.as_slice() else {
                 panic!("{blocks:?}");
             };
@@ -1838,6 +2025,45 @@ mod tests {
         }
         assert!(!is_label_markup("<a href=\"https://x.y\">open"));
         assert!(!is_label_markup("<b><a href=\"https://x.y\">x</b></a>"));
+    }
+
+    #[test]
+    fn clicked_paths_open_at_their_line() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "").unwrap();
+        let bases = [root.to_path_buf()];
+        let file = root.join("src/a.rs");
+        let found = path_href(file.to_str().unwrap(), Some(12), Some(3));
+        assert_eq!(
+            link_target(&found, &bases, root),
+            Some((file.clone(), Some(12), Some(3)))
+        );
+        assert_eq!(
+            link_target("src/a.rs#L7-L9", &bases, root),
+            Some((file.clone(), Some(7), None))
+        );
+        assert_eq!(
+            link_target("src/a.rs:4", &bases, root),
+            Some((file.clone(), Some(4), None))
+        );
+        let uri = gio::File::for_path(&file).uri();
+        assert_eq!(link_target(&uri, &bases, root), Some((file, None, None)));
+        assert_eq!(link_target("src/b.rs", &bases, root), None);
+        assert_eq!(link_target("src", &bases, root), None);
+    }
+
+    #[test]
+    fn found_paths_are_label_markup() {
+        let markup = markdown::link_paths("a <src/a.rs:3> & b", &|link| {
+            Some(path_href(&format!("/r/{}", link.path), link.line, None))
+        });
+        assert_eq!(
+            markup,
+            "a &lt;<a href=\"/r/src/a.rs:3\">src/a.rs:3</a>&gt; &amp; b"
+        );
+        assert!(is_label_markup(&markup));
     }
 
     #[test]
