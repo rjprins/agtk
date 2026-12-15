@@ -74,6 +74,49 @@ impl FocusDialog {
     fn refresh_start(&self) {
         self.start.set_sensitive(!self.chosen().is_empty());
     }
+
+    /// Whether every one of these sessions is checked.
+    fn all_checked(&self, ids: &[String]) -> bool {
+        self.checks
+            .borrow()
+            .iter()
+            .filter(|(id, _)| ids.contains(id))
+            .all(|(_, check)| check.is_active())
+    }
+
+    fn set_checked(&self, ids: &[String], active: bool) {
+        let checks = self
+            .checks
+            .borrow()
+            .iter()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(_, check)| check.clone())
+            .collect::<Vec<_>>();
+        for check in checks {
+            check.set_active(active);
+        }
+    }
+
+    /// A project's header button checks all its sessions, or clears them
+    /// once they all are.
+    fn refresh_select(&self, select: &gtk::Button, ids: &[String]) {
+        select.set_label(if self.all_checked(ids) {
+            "Select None"
+        } else {
+            "Select All"
+        });
+    }
+
+    /// Checks every session of a group, or clears them all. A whole project
+    /// gets a window of its own, named after it.
+    fn toggle_group(&self, ids: &[String], project: Option<&str>) {
+        let select = !self.all_checked(ids);
+        self.set_checked(ids, select);
+        if select && let Some(project) = project {
+            self.new_window.set_active(true);
+            self.name.set_text(project);
+        }
+    }
 }
 
 /// The row menu's entry that takes a session out of focus. It hides while
@@ -407,6 +450,22 @@ impl Workspace {
             }
             members.sort_by_key(|session| session.record.position);
             let group = adw::PreferencesGroup::builder().title(&name).build();
+            let ids = Rc::new(
+                members
+                    .iter()
+                    .map(|session| session.record.id.clone())
+                    .collect::<Vec<_>>(),
+            );
+            let select = gtk::Button::builder()
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!("Check every session in {name}"))
+                .css_classes(["flat"])
+                .build();
+            let toggling = dialog.clone();
+            let group_ids = ids.clone();
+            let project = root.is_some().then(|| name.clone());
+            select.connect_clicked(move |_| toggling.toggle_group(&group_ids, project.as_deref()));
+            group.set_header_suffix(Some(&select));
             for session in members {
                 let check = gtk::CheckButton::new();
                 check.set_active(chosen.contains(&session.record.id));
@@ -433,18 +492,25 @@ impl Workspace {
                 }
                 row.add_prefix(&check);
                 let refreshing = dialog.clone();
-                check.connect_toggled(move |_| refreshing.refresh_start());
+                let (select, ids) = (select.clone(), ids.clone());
+                check.connect_toggled(move |_| {
+                    refreshing.refresh_start();
+                    refreshing.refresh_select(&select, &ids);
+                });
                 group.add(&row);
                 dialog
                     .checks
                     .borrow_mut()
                     .push((session.record.id.clone(), check));
             }
+            dialog.refresh_select(&select, &ids);
             dialog.page.add(&group);
             dialog.groups.borrow_mut().push(group);
         }
         drop(sessions);
-        dialog.new_window.set_active(false);
+        // A focus block starts in a new window, unless this window is in one
+        // already: then the dialog is there to update or exit it.
+        dialog.new_window.set_active(!self.focus_is_active());
         self.refresh_focus_dialog_mode();
         dialog.refresh_start();
         dialog.modal.present();
