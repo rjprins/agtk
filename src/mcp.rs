@@ -849,7 +849,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "open_file",
             "Open file",
-            "Show a worktree file read-only in agtk, at an optional line and column.",
+            "Show a worktree file read-only in agtk, at an optional line and column. A PDF opens in the desktop's default app instead.",
             schema(
                 &[
                     ("sessionId", string()),
