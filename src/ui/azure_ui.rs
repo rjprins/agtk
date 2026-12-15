@@ -1228,6 +1228,7 @@ impl Workspace {
             glib::Propagation::Proceed
         });
         text.add_controller(keys);
+        emacs_keys::install(&text);
         (composer, text)
     }
 
