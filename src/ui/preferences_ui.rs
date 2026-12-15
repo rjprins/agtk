@@ -80,7 +80,7 @@ impl PreferencesDialog {
         let suggest_replies = adw::SwitchRow::builder()
             .title("Suggest Replies")
             .subtitle(format!(
-                "Offer three replies when Claude or Codex finishes. Needs Ollama with {} on this computer.",
+                "Offer two replies when Claude or Codex finishes. Needs Ollama with {} on this computer.",
                 crate::reply_suggestions::MODEL
             ))
             .build();

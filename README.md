@@ -177,7 +177,7 @@ Optional tools:
 - Closing the last session in a worktree offers to remove the worktree too. Uncommitted changes are saved to the attic first, and the branch can go with it after an attic tag.
 
 - Read a Claude session as a conversation instead of a terminal. See [Reader view](#reader-view).
-- Answer an agent with one click: a model on your own computer suggests three replies. See [Suggested replies](#suggested-replies).
+- Answer an agent with one click: a model on your own computer suggests two replies. See [Suggested replies](#suggested-replies).
 - Pin one session to the right sidebar to keep it in view next to the session you work in. See [Pinned session](#pinned-session).
 - Show only the sessions you work on now, and hide the rest until you are done. See [Focus mode](#focus-mode).
 - Open a second window on the same sessions, for example on another monitor. See [More windows](#more-windows).
@@ -206,7 +206,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 
 ### Suggested replies
 
-When Claude or Codex finishes, agtk can offer three short replies to its last message, in a row under the session. A small model on your own computer writes them, so the conversation does not leave it.
+When Claude or Codex finishes, agtk can offer two short replies to its last message, in a row under the session. A small model on your own computer writes them, so the conversation does not leave it.
 
 - Install [Ollama](https://ollama.com) and run `ollama pull qwen3:4b`. agtk finds it within a minute. Without Ollama the row does not show.
 - Click a reply to send it right away. Ctrl+click puts it in the input instead, so you can change it first.

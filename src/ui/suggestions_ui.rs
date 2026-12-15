@@ -1,4 +1,4 @@
-//! Suggested replies under a Claude or Codex session: three buttons that
+//! Suggested replies under a Claude or Codex session: two buttons that
 //! answer the agent's last message.
 
 use std::time::Instant;

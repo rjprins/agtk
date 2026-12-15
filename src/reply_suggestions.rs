@@ -11,7 +11,7 @@ use crate::AppResult;
 use crate::providers::Turn;
 
 pub const MODEL: &str = "qwen3:4b";
-pub const REPLY_COUNT: usize = 3;
+pub const REPLY_COUNT: usize = 2;
 
 const OLLAMA: ([u8; 4], u16) = ([127, 0, 0, 1], 11434);
 /// An application firewall can hold the first connection of a new build for
@@ -34,12 +34,12 @@ const MIN_ANSWER_CHARS: usize = 80;
 const MAX_REPLY_CHARS: usize = 120;
 
 const INSTRUCTIONS: &str = "You suggest replies for a user who is chatting with a coding agent. \
-Given the agent's last message, write three different replies that the user could send back to the agent.
+Given the agent's last message, write two different replies that the user could send back to the agent.
 
 - Write in the user's voice: short instructions, decisions or questions to the agent, at most 10 words each.
 - Be specific to this message: name the thing you mean. Never suggest something the agent already did.
 - When the agent asks something, every reply is about that question: reply 1 says yes or picks an option, \
-reply 2 says no or picks another, reply 3 asks about it.
+reply 2 says no or picks another.
 - When the agent asks nothing, each reply gives a sensible next step that follows from a detail in the message, \
 such as an open point, a risk or something untested.
 - Use the language the user writes in.";
@@ -60,7 +60,6 @@ to the error report.",
     replies: [
         "Yes, batch the inserts too",
         "No, only reuse the connection",
-        "What changes in the error report?",
     ],
 };
 
@@ -71,7 +70,6 @@ The `vat` column stays empty when an invoice has no rate.",
     replies: [
         "Try it on the large March file",
         "Fill vat with 0 when the rate is missing",
-        "Which invoices have no rate?",
     ],
 };
 
@@ -334,7 +332,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires Ollama with the model"]
-    fn a_question_gets_three_replies() {
+    fn a_question_gets_two_replies() {
         assert!(is_available());
         let turn = Turn {
             prompt: Some("Fix the login test".to_owned()),
