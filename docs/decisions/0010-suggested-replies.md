@@ -1,6 +1,6 @@
 # Suggested replies
 
-When an agent finishes its turn, three buttons under the session offer short
+When an agent finishes its turn, two buttons under the session offer short
 replies to its last message.
 
 Decisions:
