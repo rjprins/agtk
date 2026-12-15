@@ -56,14 +56,41 @@ pub(super) fn file_tab_label(key: &FileTabKey) -> String {
         .unwrap_or_else(|| file_tab_title(key))
 }
 
+/// Files the viewer cannot show, such as PDFs, open in the desktop's default app.
+pub(super) fn opens_in_default_app(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
 impl Workspace {
+    /// Hands `path` to the desktop's default app for its type.
+    pub(super) fn open_in_default_app(&self, path: &Path) {
+        let workspace = self.clone();
+        let name = path.display().to_string();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                if let Err(error) = result {
+                    workspace.show_error(&format!("Could not open {name}: {error}"));
+                }
+            },
+        );
+    }
+
     /// Shows `key` in the owner's file buffer, or just moves the cursor when it is already shown.
+    /// A file the viewer cannot show opens in its default app, with no tab.
     pub(super) fn open_file_tab(
         &self,
         key: FileTabKey,
         owner: String,
         position: Option<(u32, Option<u32>)>,
     ) -> Option<String> {
+        if opens_in_default_app(&key.path) {
+            self.open_in_default_app(&key.path);
+            return None;
+        }
         let tab = WorkspaceTabId::File(key.clone());
         let tab_id = WorkspaceTabs::file_tab_id(&key);
         let same_file_is_visible = self.workspace_tabs.borrow().visible_tab() == Some(&tab)
@@ -179,6 +206,14 @@ impl Workspace {
                 ErrorCode::OperationRefused,
                 "No file exists at that path",
                 Some(serde_json::json!({ "path": path.to_string_lossy() })),
+            ));
+            return;
+        }
+        if opens_in_default_app(&path) {
+            self.open_in_default_app(&path);
+            let _ = pending.respond(ControlResponse::success(
+                request_id,
+                serde_json::json!({ "opened": true, "inDefaultApp": true }),
             ));
             return;
         }
@@ -603,5 +638,19 @@ impl Workspace {
     pub(super) fn update_open_in_emacs_button(&self) {
         self.open_in_emacs_button
             .set_sensitive(self.visible_document_path().is_some());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_in_default_app;
+    use std::path::Path;
+
+    #[test]
+    fn pdfs_open_in_the_default_app() {
+        assert!(opens_in_default_app(Path::new("/tmp/report.pdf")));
+        assert!(opens_in_default_app(Path::new("/tmp/Scan.PDF")));
+        assert!(!opens_in_default_app(Path::new("/tmp/notes.md")));
+        assert!(!opens_in_default_app(Path::new("/tmp/pdf")));
     }
 }
