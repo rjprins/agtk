@@ -192,6 +192,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
 - Scroll up and the reader stays where you are while Claude writes. The round arrow button above the composer takes you back to the end.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
+- The new-page button next to the composer starts a new conversation, as `/clear` does. It works while Claude is idle.
 - Point at a code block in an answer and click the button in its corner to copy the code.
 - A code block that starts with `! `, such as `! gcloud auth login`, has a run button. It runs the command, without the `! `, in a new shell in the session's directory and takes you there.
 - Select text to copy it and comment on it, as in the [terminal](#terminal): the box opens under the selection and sends your comment with the text to Claude. A selection stays within one paragraph, list item or code block.
