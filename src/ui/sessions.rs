@@ -75,6 +75,9 @@ impl Workspace {
                         }
                     }
                     workspace.send_pending_agent_name(&updated.id);
+                    for window in workspace.all_windows() {
+                        window.render_workspace_tabs();
+                    }
                     workspace.refresh_content_title();
                     workspace.refresh_comment_sessions();
                     if let Some(pending) = pending {
@@ -128,9 +131,32 @@ impl Workspace {
             let name = editor.text().trim().to_owned();
             details.remove(editor);
             details.prepend(&label);
-            workspace.rename_session(&id, name, None);
+            workspace.finish_session_rename(&id, name);
         });
         editor.start_editing();
+    }
+
+    /// Ends an inline rename: an unchanged name (or Escape) leaves the session as it
+    /// was, and the keyboard goes back to the visible session either way.
+    pub(super) fn finish_session_rename(&self, id: &str, name: String) {
+        let current = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|session| session.record.name.clone());
+        if current.is_some_and(|current| current != name) {
+            self.rename_session(id, name, None);
+        }
+        self.render_workspace_tabs();
+        let terminal = self.selected_session_id().and_then(|selected| {
+            self.sessions
+                .borrow()
+                .get(&selected)
+                .map(|session| session.terminal.clone())
+        });
+        if let Some(terminal) = terminal {
+            super::reader_ui::focus_session_input(&terminal);
+        }
     }
 
     pub(super) fn send_pending_agent_name(&self, id: &str) {
@@ -1156,6 +1182,20 @@ impl Workspace {
             }
         });
         row.add_controller(repeat_click);
+        let rename_click = gtk::GestureClick::new();
+        rename_click.set_button(gtk::gdk::BUTTON_PRIMARY);
+        let rename_workspace = self.clone();
+        let rename_id = id.clone();
+        rename_click.connect_released(move |_, n_press, _, _| {
+            if n_press != 2 {
+                return;
+            }
+            // After the list's own handling of this release, which focuses the terminal.
+            let workspace = rename_workspace.clone();
+            let id = rename_id.clone();
+            glib::idle_add_local_once(move || workspace.start_session_rename(&id));
+        });
+        row.add_controller(rename_click);
         // Tight spacing, so the trailing PR button, state dot and menu leave the title room.
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         content.add_css_class("session-row");

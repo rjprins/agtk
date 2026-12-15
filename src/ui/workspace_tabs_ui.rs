@@ -1309,6 +1309,8 @@ impl Workspace {
                     let is_active = active.as_ref() == Some(&tab);
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                     row.add_css_class("linked");
+                    row.add_css_class("session-tab");
+                    row.set_widget_name(session_id);
                     let button = gtk::ToggleButton::with_label(&session_name);
                     button.add_css_class("workspace-tab");
                     button.add_css_class(kind_class);
@@ -1318,6 +1320,10 @@ impl Workspace {
                     let workspace = self.clone();
                     let id_for_click = session_id.clone();
                     button.connect_clicked(move |_| {
+                        if workspace.is_second_tab_click(&id_for_click) {
+                            workspace.start_tab_rename(&id_for_click);
+                            return;
+                        }
                         // Release the borrow first: selecting a row re-enters the sessions map.
                         let row = workspace.session_row(&id_for_click).map(|row| row.row);
                         if let Some(row) = row {
@@ -1417,6 +1423,74 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Whether this click on a session tab follows a click on the same tab within the
+    /// double-click time. Counted here because every click rebuilds the tabs, so no
+    /// tab widget ever sees both presses of a double-click.
+    fn is_second_tab_click(&self, session_id: &str) -> bool {
+        let now = std::time::Instant::now();
+        let window = gtk::Settings::default().map_or(400, |settings| {
+            u64::try_from(settings.gtk_double_click_time()).unwrap_or(400)
+        });
+        let previous = self
+            .last_tab_click
+            .replace(Some((session_id.to_owned(), now)));
+        let is_second = previous.is_some_and(|(id, at)| {
+            id == session_id && now.duration_since(at) <= Duration::from_millis(window)
+        });
+        if is_second {
+            // A third click starts over instead of counting as another double-click.
+            self.last_tab_click.replace(None);
+        }
+        is_second
+    }
+
+    /// Swaps a session tab's name for an inline editor; finishing the edit renames it.
+    fn start_tab_rename(&self, session_id: &str) {
+        let Some(name) = self
+            .sessions
+            .borrow()
+            .get(session_id)
+            .map(|session| session.record.name.clone())
+        else {
+            return;
+        };
+        let mut child = self.center_tabs.first_child();
+        let tab = loop {
+            let Some(widget) = child else {
+                return;
+            };
+            if widget.has_css_class("session-tab") && widget.widget_name() == session_id {
+                break widget;
+            }
+            child = widget.next_sibling();
+        };
+        let Ok(tab) = tab.downcast::<gtk::Box>() else {
+            return;
+        };
+        while let Some(child) = tab.first_child() {
+            tab.remove(&child);
+        }
+        let editor = gtk::EditableLabel::builder()
+            .text(&name)
+            .width_chars(i32::try_from(name.chars().count().clamp(8, 40)).unwrap_or(8))
+            .build();
+        editor.add_css_class("workspace-tab-rename");
+        tab.append(&editor);
+        let workspace = self.clone();
+        let id = session_id.to_owned();
+        editor.connect_editing_notify(move |editor| {
+            if editor.is_editing() {
+                return;
+            }
+            let name = editor.text().trim().to_owned();
+            let workspace = workspace.clone();
+            let id = id.clone();
+            // Rebuilding the tabs removes this editor, so leave its handler first.
+            glib::idle_add_local_once(move || workspace.finish_session_rename(&id, name));
+        });
+        editor.start_editing();
     }
 
     pub(super) fn context_key_for_session(&self, session_id: &str) -> String {

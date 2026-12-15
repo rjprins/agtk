@@ -109,6 +109,12 @@ button.workspace-tab-close:hover > image { opacity: 1; }
   background: color-mix(in srgb, var(--success-color) 24%, transparent);
   box-shadow: inset 0 -2px var(--success-color);
 }
+/* A session tab while its name is edited in place. */
+editablelabel.workspace-tab-rename {
+  padding: 0 10px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px var(--accent-bg-color);
+}
 .workspace-tab-agent.workspace-tab-close:hover {
   background: color-mix(in srgb, var(--accent-bg-color) 34%, transparent);
 }
