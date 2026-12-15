@@ -1,6 +1,7 @@
-//! File paths in terminal output that Ctrl+click opens in Emacs, and links in rendered Markdown.
+//! File paths in terminal output and the reader view that a click opens, and links in rendered Markdown.
 
 use std::ffi::OsStr;
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -13,6 +14,15 @@ const MAX_PATH_LENGTH: usize = 1024;
 /// with an extension, plus an optional `:line[:col]`, `(line[,col])` or Python
 /// `", line N` suffix. The lookbehind keeps matches from starting inside a word or URL.
 pub const TERMINAL_PATTERN: &str = r#"(?<![\w./~@+:-])(?:(?:~|\.{1,2})?(?:/[\w.@+-]+)+|[\w@+-][\w.@+-]*(?:/[\w.@+-]+)+|[\w@+-]+(?:\.[\w@+-]+)*\.[A-Za-z][\w-]{0,9}(?![\w@+-]|\.\w))(?::\d+(?::\d+)?|\(\d+(?:, ?\d+)?\)|", line \d+)?"#;
+
+/// `TERMINAL_PATTERN` without its lookarounds, which this regex engine lacks;
+/// `find_paths` checks the start by hand.
+static PROSE_PATH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?:(?:~|\.{1,2})?(?:/[\w.@+-]+)+|[\w@+-][\w.@+-]*(?:/[\w.@+-]+)+|[\w@+-]+(?:\.[\w@+-]+)*\.[A-Za-z][\w-]{0,9})(?::\d+(?::\d+)?|\(\d+(?:, ?\d+)?\)|", line \d+)?"#,
+    )
+    .expect("prose path pattern is valid")
+});
 
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -48,6 +58,32 @@ pub fn parse_link(text: &str) -> Option<FileLink> {
         line: number(["line", "pline"]).or_else(|| number(["pyline", "pyline"])),
         column: number(["column", "pcolumn"]),
     })
+}
+
+/// The path-like text in prose that the terminal would let you click, with
+/// the bytes each one covers. Whether such a file exists is up to the caller.
+pub fn find_paths(text: &str) -> Vec<(Range<usize>, FileLink)> {
+    PROSE_PATH
+        .find_iter(text)
+        .filter_map(|found| {
+            // Not from inside a word or a URL.
+            let before = text[..found.start()].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || "_./~@+:-".contains(c)) {
+                return None;
+            }
+            // A sentence-ending dot stays out of the link.
+            let matched = found.as_str().trim_end_matches('.');
+            let link = parse_link(matched)?;
+            Some((found.start()..found.start() + matched.len(), link))
+        })
+        .collect()
+}
+
+/// The repository that holds `dir`, found without running git.
+pub fn repository_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|ancestor| ancestor.join(".git").exists())
+        .map(Path::to_path_buf)
 }
 
 /// Resolves a path seen in terminal output to an existing regular file.
@@ -167,7 +203,8 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileLink, MarkdownLink, is_markdown_path, parse_link, resolve, resolve_markdown_link,
+        FileLink, MarkdownLink, find_paths, is_markdown_path, parse_link, repository_root, resolve,
+        resolve_markdown_link,
     };
     use std::path::{Path, PathBuf};
 
@@ -203,6 +240,45 @@ mod tests {
         );
         assert_eq!(parse_link("README.md."), link("README.md", None, None));
         assert_eq!(parse_link("//"), None);
+    }
+
+    #[test]
+    fn finds_paths_in_prose_as_the_terminal_does() {
+        let text = "See src/ui/mod.rs:12, `Cargo.toml` and ./run.sh. Not https://x.y/a.rs \
+                    or v1.2, but (~/notes/todo.md) and Program.cs(3,4) are.";
+        let found = find_paths(text)
+            .into_iter()
+            .map(|(range, link)| (&text[range], link))
+            .collect::<Vec<_>>();
+        let link = |path: &str, line, column| FileLink {
+            path: path.to_owned(),
+            line,
+            column,
+        };
+        assert_eq!(
+            found,
+            [
+                ("src/ui/mod.rs:12", link("src/ui/mod.rs", Some(12), None)),
+                ("Cargo.toml", link("Cargo.toml", None, None)),
+                ("./run.sh", link("./run.sh", None, None)),
+                ("~/notes/todo.md", link("~/notes/todo.md", None, None)),
+                ("Program.cs(3,4)", link("Program.cs", Some(3), Some(4))),
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_the_repository_of_a_directory() {
+        let fixture = tempfile::tempdir().unwrap();
+        let sub = fixture.path().join("repo/src/ui");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir(fixture.path().join("repo/.git")).unwrap();
+        assert_eq!(repository_root(&sub), Some(fixture.path().join("repo")));
+        // A worktree has a .git file.
+        let worktree = fixture.path().join("worktree");
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: x").unwrap();
+        assert_eq!(repository_root(&worktree), Some(worktree.clone()));
     }
 
     #[test]

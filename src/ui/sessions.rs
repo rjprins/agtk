@@ -1551,11 +1551,11 @@ pub(super) fn show_worktree_caption(label: &gtk::Label, record: &SessionRecord) 
     label.set_visible(true);
 }
 
-fn is_web_link(uri: &str) -> bool {
+pub(super) fn is_web_link(uri: &str) -> bool {
     glib::Uri::peek_scheme(uri).is_some_and(|scheme| scheme == "http" || scheme == "https")
 }
 
-fn terminal_file_bases(
+pub(super) fn terminal_file_bases(
     current_directory: Option<PathBuf>,
     record: Option<&SessionRecord>,
 ) -> Vec<PathBuf> {
