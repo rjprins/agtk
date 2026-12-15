@@ -179,6 +179,8 @@ struct Inner {
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether Ctrl was held at the last click in the conversation.
     ctrl_click: Cell<bool>,
+    /// Whether GTK followed a link at the last click.
+    link_followed: Cell<bool>,
 }
 
 /// Whether Claude takes a command now, rather than after its turn or a dialog.
@@ -401,6 +403,7 @@ impl Reader {
             scroll_queued: Cell::new(false),
             timer: RefCell::default(),
             ctrl_click: Cell::new(false),
+            link_followed: Cell::new(false),
         }));
         COMPOSERS.with_borrow_mut(|composers| {
             composers.push((reader.0.stack.downgrade(), reader.0.composer.downgrade()));
@@ -426,20 +429,7 @@ impl Reader {
             .status_terminal
             .connect_clicked(move |_| show_terminal());
 
-        // Ctrl+click opens a file in Emacs, as in the terminal. The label that
-        // follows the link cannot tell, so the click is noted on its way there.
-        let click = gtk::GestureClick::new();
-        click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(&self.0);
-        click.connect_pressed(move |gesture, _, _, _| {
-            if let Some(inner) = weak.upgrade() {
-                let state = gesture.current_event_state();
-                inner
-                    .ctrl_click
-                    .set(state.contains(gdk::ModifierType::CONTROL_MASK));
-            }
-        });
-        self.0.column.add_controller(click);
+        self.connect_link_clicks();
 
         // Follow the transcript only while the reader is on screen.
         let weak = Rc::downgrade(&self.0);
@@ -1202,13 +1192,96 @@ impl Reader {
     fn connect_links(&self, label: &gtk::Label) {
         let weak = Rc::downgrade(&self.0);
         label.connect_activate_link(move |_, href| {
-            if let Some(inner) = weak.upgrade()
-                && let Some(callback) = inner.callbacks.borrow().open_link.as_ref()
-            {
-                callback(href, inner.ctrl_click.get());
+            if let Some(inner) = weak.upgrade() {
+                inner.link_followed.set(true);
+                Reader(inner).follow_link(href);
             }
             glib::Propagation::Stop
         });
+    }
+
+    fn follow_link(&self, href: &str) {
+        if let Some(callback) = self.0.callbacks.borrow().open_link.as_ref() {
+            callback(href, self.0.ctrl_click.get());
+        }
+    }
+
+    /// A click on a link opens it, Ctrl+click a file in Emacs as in the
+    /// terminal. GTK follows a link in a selectable label only when the
+    /// pointer stays on one character and nothing was selected before, so a
+    /// click that GTK passes over opens the link it leaves the cursor in.
+    /// This runs ahead of the comment box, which takes a selection on release.
+    fn connect_link_clicks(&self) {
+        let events = gtk::EventControllerLegacy::new();
+        events.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&self.0);
+        let pressed_at = Cell::new(None::<(f64, f64)>);
+        events.connect_event(move |controller, event| {
+            let is_primary = event
+                .downcast_ref::<gdk::ButtonEvent>()
+                .is_some_and(|button| button.button() == gdk::BUTTON_PRIMARY);
+            let (Some(inner), Some(stack)) = (weak.upgrade(), controller.widget()) else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(position) = super::sessions::widget_position(&stack, event) else {
+                return glib::Propagation::Proceed;
+            };
+            if !is_primary {
+                return glib::Propagation::Proceed;
+            }
+            match event.event_type() {
+                gdk::EventType::ButtonPress => {
+                    let ctrl = event
+                        .modifier_state()
+                        .contains(gdk::ModifierType::CONTROL_MASK);
+                    inner.ctrl_click.set(ctrl);
+                    inner.link_followed.set(false);
+                    pressed_at.set(Some(position));
+                }
+                gdk::EventType::ButtonRelease => {
+                    let clicked = pressed_at
+                        .take()
+                        .is_some_and(|start| super::sessions::is_click(start, position));
+                    let label = stack
+                        .pick(position.0, position.1, gtk::PickFlags::DEFAULT)
+                        .and_then(|picked| picked.ancestor(gtk::Label::static_type()))
+                        .and_downcast::<gtk::Label>()
+                        .filter(|label| label.is_ancestor(&inner.column));
+                    if let (true, Some(label)) = (clicked, label) {
+                        // After the label has had the release.
+                        let weak = Rc::downgrade(&inner);
+                        glib::idle_add_local_once(move || {
+                            if let Some(inner) = weak.upgrade() {
+                                Reader(inner).follow_clicked_link(&label);
+                            }
+                        });
+                    }
+                }
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        });
+        self.0.stack.add_controller(events);
+    }
+
+    fn follow_clicked_link(&self, label: &gtk::Label) {
+        if self.0.link_followed.get() {
+            return;
+        }
+        // A click that slid over a character boundary selected a little; a
+        // click on a link is not meant to select.
+        let selection = label.selection_bounds();
+        if let Some((start, _)) = selection {
+            label.select_region(start, start);
+        }
+        match label.current_uri() {
+            Some(href) => self.follow_link(&href),
+            None => {
+                if let Some((start, end)) = selection {
+                    label.select_region(start, end);
+                }
+            }
+        }
     }
 
     /// Puts a button on a code block that runs its command in a new shell.

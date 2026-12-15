@@ -1612,7 +1612,7 @@ pub(super) fn widget_position(
 /// Pointer travel beyond this turns a click into a selection drag.
 const CLICK_SLOP: f64 = 4.0;
 
-fn is_click(press: (f64, f64), release: (f64, f64)) -> bool {
+pub(super) fn is_click(press: (f64, f64), release: (f64, f64)) -> bool {
     (press.0 - release.0).hypot(press.1 - release.1) <= CLICK_SLOP
 }
 
