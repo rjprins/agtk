@@ -101,6 +101,7 @@ struct Callbacks {
     show_error: Option<TextCallback>,
     paste_image: Option<Callback>,
     interrupt: Option<Callback>,
+    new_conversation: Option<Callback>,
     show_terminal: Option<Callback>,
 }
 
@@ -164,6 +165,7 @@ struct Inner {
     edit_cancel: gtk::Button,
     edit: RefCell<Option<Edit>>,
     state: Cell<SessionState>,
+    new_conversation: gtk::Button,
     hide_activity: gtk::ToggleButton,
     base_dir: Option<PathBuf>,
     claude_config_dir: PathBuf,
@@ -177,6 +179,14 @@ struct Inner {
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether Ctrl was held at the last click in the conversation.
     ctrl_click: Cell<bool>,
+}
+
+/// Whether Claude takes a command now, rather than after its turn or a dialog.
+fn idle(state: SessionState) -> bool {
+    matches!(
+        state,
+        SessionState::Running | SessionState::Ready | SessionState::Idle
+    )
 }
 
 /// Whether the end is in view, give or take a line or two.
@@ -306,6 +316,14 @@ impl Reader {
         let buffer = composer.buffer();
         buffer.connect_changed(move |buffer| placeholder.set_visible(buffer.char_count() == 0));
 
+        // Clicking it leaves the keyboard focus in the composer, for the first message.
+        let new_conversation = gtk::Button::builder()
+            .icon_name("document-new-symbolic")
+            .tooltip_text("New conversation (/clear)")
+            .valign(gtk::Align::End)
+            .focus_on_click(false)
+            .build();
+        new_conversation.add_css_class("flat");
         let hide_activity = gtk::ToggleButton::builder()
             .icon_name("view-conceal-symbolic")
             .tooltip_text("Hide tool activity")
@@ -322,6 +340,7 @@ impl Reader {
         let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         input_row.add_css_class("reader-input-row");
         input_row.append(&composer_frame);
+        input_row.append(&new_conversation);
         input_row.append(&hide_activity);
         input_row.append(&terminal_button);
         let queue = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -367,6 +386,7 @@ impl Reader {
             edit_cancel,
             edit: RefCell::default(),
             state: Cell::new(SessionState::Running),
+            new_conversation,
             hide_activity,
             base_dir,
             claude_config_dir: DiscoveryRoots::from_environment().claude_config_dir,
@@ -480,6 +500,13 @@ impl Reader {
         self.0.earlier.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 Reader(inner).show_all_blocks();
+            }
+        });
+
+        let weak = Rc::downgrade(&self.0);
+        self.0.new_conversation.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).start_new_conversation();
             }
         });
 
@@ -659,6 +686,26 @@ impl Reader {
         inner.composer.grab_focus();
     }
 
+    /// Clears Claude's conversation, as `/clear` in the terminal does.
+    fn start_new_conversation(&self) {
+        if !idle(self.0.state.get()) {
+            return;
+        }
+        self.cancel_edit();
+        if self.0.edit.borrow().is_some() {
+            return;
+        }
+        // A pasted image already sits in Claude's input, where `/clear` would join it.
+        if self.0.attachments.first_child().is_some() {
+            self.show_error("Send the pasted image before you start a new conversation");
+            return;
+        }
+        if let Some(callback) = self.0.callbacks.borrow().new_conversation.as_ref() {
+            callback();
+        }
+        self.0.composer.grab_focus();
+    }
+
     fn cancel_edit(&self) {
         let sending = self
             .0
@@ -687,10 +734,7 @@ impl Reader {
     /// Hands the edited prompt over to be sent in place of the original.
     fn submit_edit(&self, text: &str) {
         let inner = &self.0;
-        if !matches!(
-            inner.state.get(),
-            SessionState::Running | SessionState::Ready | SessionState::Idle
-        ) {
+        if !idle(inner.state.get()) {
             self.show_error("Claude has to be idle before it can go back to an earlier message");
             return;
         }
@@ -817,6 +861,7 @@ impl Reader {
             SessionState::Reconnecting => ("Reconnecting", true, false),
             SessionState::Running | SessionState::Ready | SessionState::Idle => ("", false, false),
         };
+        inner.new_conversation.set_sensitive(idle(state));
         inner.status.set_visible(!text.is_empty());
         inner.status_label.set_text(text);
         inner.status_spinner.set_visible(spinning);
@@ -1803,6 +1848,7 @@ impl Workspace {
         let link_id = id.to_owned();
         let error_workspace = self.clone();
         let interrupt_terminal = terminal.clone();
+        let clear_terminal = terminal.clone();
         let terminal_workspace = self.clone();
         let terminal_id = id.to_owned();
         *reader.0.callbacks.borrow_mut() = Callbacks {
@@ -1849,6 +1895,8 @@ impl Workspace {
             // Claude reads the clipboard itself when it gets Ctrl+V.
             paste_image: Some(Box::new(move || paste_terminal.feed_child(b"\x16"))),
             interrupt: Some(Box::new(move || interrupt_terminal.feed_child(b"\x1b"))),
+            // No turn follows, so the session is not marked busy.
+            new_conversation: Some(Box::new(move || clear_terminal.feed_child(b"/clear\r"))),
             show_terminal: Some(Box::new(move || {
                 terminal_workspace.show_reader(Some(&terminal_id), false);
             })),
