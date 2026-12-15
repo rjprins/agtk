@@ -429,6 +429,7 @@ impl Workspace {
             }
         });
         view.add_controller(keys);
+        emacs_keys::install(&view);
         let focus = gtk::EventControllerFocus::new();
         let focused = self.brief_comment_focus.clone();
         let focus_id = id.to_owned();

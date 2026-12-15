@@ -1,7 +1,11 @@
 //! Emacs keys in a text view. GTK 4 has no key themes, so it ignores the desktop's
 //! Emacs setting. The same keys as in the code viewer's comment box (comment.js).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gtk::gdk::{Key, ModifierType};
+use gtk::glib;
 use gtk::prelude::*;
 use gtk::{DeleteType, MovementStep};
 
@@ -45,14 +49,27 @@ fn command(key: Key, modifiers: ModifierType) -> Option<Command> {
     }
 }
 
-/// Runs the Emacs motion or edit a key asks for. Returns whether there was one.
-pub(super) fn handle(view: &gtk::TextView, key: Key, modifiers: ModifierType) -> bool {
-    match command(key, modifiers) {
-        Some(Command::Move(step, count)) => view.emit_move_cursor(step, count, false),
-        Some(Command::Delete(kind, count)) => view.emit_delete_from_cursor(kind, count),
-        None => return false,
-    }
-    true
+/// Gives `view` the Emacs motions and edits.
+pub(super) fn install(view: &gtk::TextView) {
+    // An input method uses the keys itself while it composes.
+    let composing = Rc::new(Cell::new(false));
+    let preedit = composing.clone();
+    view.connect_preedit_changed(move |_, text| preedit.set(!text.is_empty()));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |keys, key, _, modifiers| {
+        let Some(view) = keys.widget().and_downcast::<gtk::TextView>() else {
+            return glib::Propagation::Proceed;
+        };
+        match command(key, modifiers) {
+            _ if composing.get() => return glib::Propagation::Proceed,
+            Some(Command::Move(step, count)) => view.emit_move_cursor(step, count, false),
+            Some(Command::Delete(kind, count)) => view.emit_delete_from_cursor(kind, count),
+            None => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    });
+    view.add_controller(keys);
 }
 
 #[cfg(test)]

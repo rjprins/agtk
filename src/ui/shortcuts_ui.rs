@@ -140,7 +140,7 @@ impl Workspace {
 
         // Capture before WebKit handles Ctrl+F. Keep the terminal's Ctrl+F
         // available to the shell or agent running in it, and the comment
-        // box's, where it moves forward a character.
+        // boxes', where it moves forward a character.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let workspace = self.clone();
@@ -153,6 +153,8 @@ impl Workspace {
                     .borrow()
                     .as_ref()
                     .is_some_and(|viewer| viewer.comment_has_focus())
+                && !GtkWindowExt::focus(&workspace.window)
+                    .is_some_and(|focus| focus.is::<gtk::TextView>())
             {
                 workspace.open_search();
                 return glib::Propagation::Stop;

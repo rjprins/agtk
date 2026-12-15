@@ -80,6 +80,7 @@ impl TerminalComment {
             .right_margin(6)
             .build();
         view.update_property(&[gtk::accessible::Property::Label("Comment")]);
+        emacs_keys::install(&view);
         let field = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)

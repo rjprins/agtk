@@ -195,7 +195,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 - Point at a code block in an answer and click the button in its corner to copy the code.
 - A code block that starts with `! `, such as `! gcloud auth login`, has a run button. It runs the command, without the `! `, in a new shell in the session's directory and takes you there.
 - Select text to copy it and comment on it, as in the [terminal](#terminal): the box opens under the selection and sends your comment with the text to Claude. A selection stays within one paragraph, list item or code block.
-- Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude. The usual Emacs keys work in it: `Ctrl+A/E/B/F/P/N/D/H/K` and `Alt+B/F/D/Backspace`.
+- Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude. It has the usual [Emacs keys](#keyboard-shortcuts).
 - Point at one of your prompts and click the pencil to edit it. When you send it, Claude goes back to that point and the conversation continues from there. Files stay as they are. Esc or Cancel stops the edit. Claude has to be idle, and cannot go back to before a compaction.
 - A message you send while Claude is busy shows above the composer until Claude takes it.
 - Paste an image in the composer to send it with your message. It shows above the text until you send, and in your prompt after that. To remove it before you send, open the terminal.
@@ -330,6 +330,8 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 Session navigation shortcuts skip sessions in collapsed projects. Next and previous session also skip the [pinned session](#pinned-session).
 
 The Claude preset shortcut opens a chooser for the selected Claude session. Press the shortcut again to move to the next preset, Enter to apply it, and Escape to cancel. Apply a preset only when Claude is at an empty prompt.
+
+The reader's composer and every comment box have the usual Emacs keys: `Ctrl+A/E/B/F/P/N/D/H/K` and `Alt+B/F/D/Backspace`. That covers comments on a terminal or reader selection, a file or diff, or a Brief item, and replies to PR comments. There `Ctrl+A` goes to the start of the line, and `Ctrl+F` moves forward a character instead of opening Find.
 
 ## Agent states
 

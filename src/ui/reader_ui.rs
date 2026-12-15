@@ -498,11 +498,11 @@ impl Reader {
                     }
                     glib::Propagation::Stop
                 }
-                _ if emacs_keys::handle(&inner.composer, key, modifiers) => glib::Propagation::Stop,
                 _ => glib::Propagation::Proceed,
             }
         });
         self.0.composer.add_controller(keys);
+        emacs_keys::install(&self.0.composer);
 
         let weak = Rc::downgrade(&self.0);
         self.0.edit_cancel.connect_clicked(move |_| {
