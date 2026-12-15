@@ -97,6 +97,24 @@ quota-chart.warning { color: var(--warning-color); }
   background: color-mix(in srgb, var(--success-color) 24%, transparent);
   box-shadow: inset 0 -2px var(--success-color);
 }
+/* A session tab's close button: narrow, and tinted like the tab it closes. */
+button.workspace-tab-close { min-width: 0; padding-left: 4px; padding-right: 6px; }
+button.workspace-tab-close > image { opacity: 0.6; }
+button.workspace-tab-close:hover > image { opacity: 1; }
+.workspace-tab-agent.workspace-tab-close.active {
+  background: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
+  box-shadow: inset 0 -2px var(--accent-bg-color);
+}
+.workspace-tab-shell.workspace-tab-close.active {
+  background: color-mix(in srgb, var(--success-color) 24%, transparent);
+  box-shadow: inset 0 -2px var(--success-color);
+}
+.workspace-tab-agent.workspace-tab-close:hover {
+  background: color-mix(in srgb, var(--accent-bg-color) 34%, transparent);
+}
+.workspace-tab-shell.workspace-tab-close:hover {
+  background: color-mix(in srgb, var(--success-color) 34%, transparent);
+}
 .session-state { min-width: 12px; font-weight: bold; }
 vte-terminal { padding: 6px 10px; }
 .session-state.state-busy { color: var(--warning-color); }

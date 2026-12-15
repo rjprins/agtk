@@ -1301,27 +1301,46 @@ impl Workspace {
                     else {
                         continue;
                     };
-                    let button = gtk::ToggleButton::with_label(&session_name);
-                    button.add_css_class("workspace-tab");
-                    button.add_css_class(if session_kind == crate::session::SessionKind::Shell {
+                    let kind_class = if session_kind == crate::session::SessionKind::Shell {
                         "workspace-tab-shell"
                     } else {
                         "workspace-tab-agent"
-                    });
-                    button.set_active(active.as_ref() == Some(&tab));
+                    };
+                    let is_active = active.as_ref() == Some(&tab);
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    row.add_css_class("linked");
+                    let button = gtk::ToggleButton::with_label(&session_name);
+                    button.add_css_class("workspace-tab");
+                    button.add_css_class(kind_class);
+                    button.set_active(is_active);
                     button.set_tooltip_text(Some(&session_name));
                     button.set_accessible_role(gtk::AccessibleRole::Tab);
                     let workspace = self.clone();
-                    let session_id = session_id.clone();
+                    let id_for_click = session_id.clone();
                     button.connect_clicked(move |_| {
                         // Release the borrow first: selecting a row re-enters the sessions map.
-                        let row = workspace.session_row(&session_id).map(|row| row.row);
+                        let row = workspace.session_row(&id_for_click).map(|row| row.row);
                         if let Some(row) = row {
                             workspace.list.select_row(Some(&row));
                         }
-                        workspace.activate_session(&session_id);
+                        workspace.activate_session(&id_for_click);
                     });
-                    self.center_tabs.append(&button);
+                    // The close button carries the tab's tint, so the two read as one tab.
+                    let close = gtk::Button::builder()
+                        .icon_name("window-close-symbolic")
+                        .tooltip_text(format!("Close {session_name}"))
+                        .build();
+                    close.add_css_class("workspace-tab-close");
+                    close.add_css_class(kind_class);
+                    if is_active {
+                        close.add_css_class("active");
+                    }
+                    let workspace = self.clone();
+                    let id_for_close = session_id.clone();
+                    close.connect_clicked(move |_| workspace.close_session(&id_for_close));
+                    row.append(&button);
+                    row.append(&close);
+                    self.center_tabs.append(&row);
                 }
                 WorkspaceTabId::Diff(key) => {
                     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
