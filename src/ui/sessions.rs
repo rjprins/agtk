@@ -978,7 +978,12 @@ impl Workspace {
             };
             if let Some((text, tag)) = link_at(&terminal, x, y, url_tag, file_tag) {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
-                workspace.open_link(&terminal, &text, tag == file_tag, true);
+                workspace.terminal_window(&terminal).open_link(
+                    &terminal,
+                    &text,
+                    tag == file_tag,
+                    true,
+                );
             }
         });
         terminal.add_controller(click);
@@ -1042,7 +1047,12 @@ impl Workspace {
             let source =
                 glib::timeout_add_local_once(Duration::from_millis(u64::from(delay)), move || {
                     open_pending.borrow_mut().take();
-                    open_workspace.open_link(&terminal, &text, tag == file_tag, false);
+                    open_workspace.terminal_window(&terminal).open_link(
+                        &terminal,
+                        &text,
+                        tag == file_tag,
+                        false,
+                    );
                 });
             pending.borrow_mut().replace(source);
             glib::Propagation::Proceed
@@ -1084,6 +1094,12 @@ impl Workspace {
                 },
             );
         }
+    }
+
+    /// The window that shows the terminal's session.
+    fn terminal_window(&self, terminal: &vte::Terminal) -> Workspace {
+        self.session_id_for_terminal(terminal)
+            .map_or_else(|| self.clone(), |id| self.session_window(&id))
     }
 
     fn session_id_for_terminal(&self, terminal: &vte::Terminal) -> Option<String> {

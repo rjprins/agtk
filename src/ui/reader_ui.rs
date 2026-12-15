@@ -1920,6 +1920,7 @@ impl Workspace {
         let link_workspace = self.clone();
         let link_id = id.to_owned();
         let error_workspace = self.clone();
+        let error_id = id.to_owned();
         let interrupt_terminal = terminal.clone();
         let clear_terminal = terminal.clone();
         let terminal_workspace = self.clone();
@@ -1937,7 +1938,9 @@ impl Workspace {
                     .send_session_input(&submit_id, text, true)
                     .is_none()
                 {
-                    submit_workspace.show_error("The session is not running");
+                    submit_workspace
+                        .session_window(&submit_id)
+                        .show_error("The session is not running");
                 }
             })),
             resend: Some(Box::new(move |edited| {
@@ -1956,15 +1959,23 @@ impl Workspace {
                 });
             })),
             run_command: Some(Box::new(move |command| {
-                run_workspace.run_in_new_shell(&run_id, command);
+                run_workspace
+                    .session_window(&run_id)
+                    .run_in_new_shell(&run_id, command);
             })),
             file_bases: Some(Box::new(move || {
                 bases_workspace.reader_file_bases(&bases_id)
             })),
             open_link: Some(Box::new(move |href, in_emacs| {
-                link_workspace.open_reader_link(&link_id, href, in_emacs);
+                link_workspace
+                    .session_window(&link_id)
+                    .open_reader_link(&link_id, href, in_emacs);
             })),
-            show_error: Some(Box::new(move |message| error_workspace.show_error(message))),
+            show_error: Some(Box::new(move |message| {
+                error_workspace
+                    .session_window(&error_id)
+                    .show_error(message);
+            })),
             // Claude reads the clipboard itself when it gets Ctrl+V.
             paste_image: Some(Box::new(move || paste_terminal.feed_child(b"\x16"))),
             interrupt: Some(Box::new(move || interrupt_terminal.feed_child(b"\x1b"))),
