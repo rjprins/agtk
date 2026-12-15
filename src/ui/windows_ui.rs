@@ -299,6 +299,13 @@ impl Workspace {
         })
     }
 
+    /// The window that shows the session, or this one when none does. A
+    /// session's handlers belong to the window that attached it, but focus
+    /// can move it to another, and what they open belongs where the user is.
+    pub(super) fn session_window(&self, id: &str) -> Workspace {
+        self.window_holding(id).unwrap_or_else(|| self.clone())
+    }
+
     /// Moves the session's terminal into this window's main area, from
     /// wherever it is. Returns false when it already was here.
     pub(super) fn claim_session_page(&self, id: &str) -> bool {
