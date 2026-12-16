@@ -153,7 +153,6 @@ struct Workspace {
     new_shell_button: gtk::Button,
     content_title: adw::WindowTitle,
     menus: menus::Menus,
-    claude_model_button: gtk::Button,
     claude_model_window: modal::Modal,
     claude_model_chooser: claude_ui::ClaudeModelChooser,
     selected_claude_preset: Rc<Cell<i32>>,
@@ -867,7 +866,6 @@ fn build_window(shared: SharedState) -> Workspace {
 
     let overlay = adw::ToastOverlay::new();
     let status_bar = status_bar::StatusBar::new(&stack);
-    let claude_model_button = status_bar.model_button.clone();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     split.set_vexpand(true);
     body.append(&split);
@@ -1014,7 +1012,6 @@ fn build_window(shared: SharedState) -> Workspace {
         new_shell_button: new_shell.clone(),
         content_title: content_title.clone(),
         menus,
-        claude_model_button,
         claude_model_window,
         claude_model_chooser,
         selected_claude_preset: Rc::new(Cell::new(0)),
@@ -1067,10 +1064,7 @@ fn build_window(shared: SharedState) -> Workspace {
         viewing: Rc::new(RefCell::new(None)),
     };
 
-    let dialog_workspace = workspace.clone();
-    workspace
-        .claude_model_button
-        .connect_clicked(move |_| dialog_workspace.open_or_cycle_claude_presets());
+    workspace.install_claude_menus();
     let dialog_workspace = workspace.clone();
     workspace
         .status_bar

@@ -324,12 +324,52 @@ impl Workspace {
         let Some(commands) = self.claude_model_chooser.commands() else {
             return;
         };
+        self.claude_model_window.hide();
+        self.send_to_selected_claude(&commands);
+    }
+
+    /// Sends what the status bar's model and effort menus pick to the selected session.
+    pub(super) fn install_claude_menus(&self) {
+        let workspace = self.clone();
+        self.status_bar
+            .model_action
+            .connect_activate(move |_, target| {
+                if let Some(model) = target
+                    .and_then(|target| target.get::<String>())
+                    .filter(|model| valid_model(model))
+                {
+                    workspace.send_to_selected_claude(&[format!("/model {model}\r")]);
+                }
+            });
+        let workspace = self.clone();
+        self.status_bar
+            .effort_action
+            .connect_activate(move |_, target| {
+                let target = target.and_then(|target| target.get::<String>());
+                if let Some(effort) = ClaudeEffort::ALL
+                    .into_iter()
+                    .find(|effort| target.as_deref() == Some(effort.as_str()))
+                {
+                    workspace.send_to_selected_claude(&[format!("/effort {}\r", effort.as_str())]);
+                }
+            });
+    }
+
+    /// Types `commands` into the selected Claude session, then gives it the
+    /// keyboard back from the menu or dialog they came from.
+    fn send_to_selected_claude(&self, commands: &[String]) {
         let Some(session_id) = self.selected_session_id() else {
             return;
         };
-        self.claude_model_window.hide();
-        if !self.send_claude_commands(&session_id, &commands) {
+        if !self.send_claude_commands(&session_id, commands) {
             self.show_error("Model changes apply only to live Claude sessions");
+            return;
+        }
+        if let Some(terminal) = self.selected_terminal() {
+            // After the menu closes and hands focus back to its button.
+            glib::idle_add_local_once(move || {
+                terminal.grab_focus();
+            });
         }
     }
 
@@ -384,14 +424,17 @@ impl Workspace {
         }
     }
 
-    pub(super) fn update_claude_actions(&self) {
-        let selected_is_claude = self.selected_session_id().is_some_and(|id| {
+    pub(super) fn selected_is_live_claude(&self) -> bool {
+        self.selected_session_id().is_some_and(|id| {
             self.sessions.borrow().get(&id).is_some_and(|session| {
                 session.record.kind == SessionKind::Claude
                     && session.record.state != SessionState::Exited
             })
-        });
-        self.claude_model_button.set_sensitive(selected_is_claude);
+        })
+    }
+
+    pub(super) fn update_claude_actions(&self) {
+        let selected_is_claude = self.selected_is_live_claude();
         self.status_bar.set_model_choosable(selected_is_claude);
         self.status_bar
             .set_compactable(self.compactable_terminal().is_some());

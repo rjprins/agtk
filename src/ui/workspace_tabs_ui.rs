@@ -1539,8 +1539,8 @@ impl Workspace {
             .set_sensitive(!enabled && self.selected_session_id().is_some());
         self.search_button
             .set_sensitive(!enabled && self.selected_session_id().is_some());
-        self.claude_model_button
-            .set_sensitive(!enabled && self.selected_session_id().is_some());
+        self.status_bar
+            .set_model_sensitive(!enabled && self.selected_is_live_claude());
     }
 }
 

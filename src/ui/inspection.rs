@@ -918,16 +918,31 @@ impl Workspace {
                 bounds: widget_bounds(&segment.button, &self.window),
                 children: Vec::new(),
             })
-            .chain([UiNode {
-                id: "claude-model".to_owned(),
-                role: "button".to_owned(),
-                label: Some("Claude model and effort".to_owned()),
-                is_visible: self.claude_model_button.is_visible(),
-                is_enabled: self.claude_model_button.is_sensitive(),
-                is_selected: self.claude_model_window.is_visible(),
-                bounds: widget_bounds(&self.claude_model_button, &self.window),
-                children: Vec::new(),
-            }])
+            .chain(
+                [
+                    (
+                        "claude-model",
+                        "Claude model",
+                        &self.status_bar.model_button,
+                    ),
+                    (
+                        "claude-effort",
+                        "Claude effort",
+                        &self.status_bar.effort_button,
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, label, button)| UiNode {
+                    id: id.to_owned(),
+                    role: "button".to_owned(),
+                    label: Some(label.to_owned()),
+                    is_visible: button.is_visible(),
+                    is_enabled: button.is_sensitive(),
+                    is_selected: button.is_active(),
+                    bounds: widget_bounds(button, &self.window),
+                    children: Vec::new(),
+                }),
+            )
             .collect(),
         });
         if let Some(prompt) = self.resume_prompt.borrow().as_ref() {

@@ -324,7 +324,7 @@ impl Workspace {
                             false
                         }
                     }
-                    UiSurface::ClaudeModels if self.claude_model_button.is_sensitive() => {
+                    UiSurface::ClaudeModels if self.status_bar.model_button.is_sensitive() => {
                         self.claude_model_window.present();
                         true
                     }

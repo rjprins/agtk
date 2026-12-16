@@ -19,7 +19,7 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 
 - Every session shows a live state: busy, waiting for you, ready, or idle. `Ctrl+Shift+Space` jumps to the next session that is ready. See [Agent states](#agent-states).
 - Claude Code reports its state through hooks that agtk adds when it starts Claude. Codex, Gemini and Antigravity are read from the screen. You don't change any agent configuration.
-- The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model to switch Claude to another model or effort.
+- The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model or the effort to pick another one for Claude from a menu.
 - Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
 
 ### Run many agents without losing any
@@ -169,7 +169,7 @@ Optional tools:
 - Resume an Antigravity conversation with `/resume` inside the CLI, or launch with `--continue` to open the latest conversation.
 - Restart Agent in the row menu stops an agent and resumes the same conversation, so an updated Claude or Codex takes over. Restart Idle Agents in the main menu does this for every agent that is between turns.
 - Fork Conversation in the row menu starts a copy of a Claude or Codex conversation in a new row below it. The original keeps running. Both agents use the same worktree, so give them work on different files.
-- Switch Claude model and effort with presets, or with the model button in the status bar. See [Status bar](#status-bar).
+- Switch Claude model and effort with presets, or with the model and effort menus in the status bar. See [Status bar](#status-bar).
 - Each project row has a Claude button that launches Claude in the project's main checkout in one click.
 - Drag a session to reorder it, or drop it on another project. A session in a Git worktree stays in its repository's project.
 - Choose Start Claude with Remote Control in a project's menu to start every Claude session in that project with `--remote-control`.
@@ -264,7 +264,7 @@ A second window shows the same sessions, for example on another monitor.
 
 - On the left: the quota left on your Claude and Codex accounts. Click it for reset times and a graph of the week so far, with the rest of the week projected at the current pace.
 - In the middle: the selected session's tokens, a ring that shows how full its context is, and its model and effort. Claude and Codex token usage comes from their local logs. Codex logs report the context size. Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
-- Click the model of a Claude session to open the Claude Model dialog. Pick a preset, or any model and effort, and agtk sends it to Claude.
+- Click the model or the effort of a Claude session to open a menu above it. Pick a model or an effort level, and agtk sends it to Claude and closes the menu. The model menu ends with Presets and other models…, which opens the Claude Model dialog.
 - On the right: CPU and RAM of the whole machine.
 
 ### Terminal
