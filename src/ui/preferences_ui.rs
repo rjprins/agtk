@@ -33,6 +33,7 @@ impl PreferencesDialog {
         let theme_names = ThemeKey::ALL.map(|key| theme(key).name);
         let theme_row = adw::ComboRow::builder()
             .title("Theme")
+            .subtitle("Colors the window and the terminals. Neutral keeps the system's colors.")
             .model(&gtk::StringList::new(&theme_names))
             .build();
         let follow_system = adw::SwitchRow::builder()
@@ -44,9 +45,10 @@ impl PreferencesDialog {
             .show_apply_button(true)
             .build();
         font.set_tooltip_text(Some("A Pango font description, such as Monospace 11"));
+        let colors = adw::PreferencesGroup::builder().title("Theme").build();
+        colors.add(&theme_row);
+        colors.add(&follow_system);
         let terminal = adw::PreferencesGroup::builder().title("Terminal").build();
-        terminal.add(&theme_row);
-        terminal.add(&follow_system);
         terminal.add(&font);
         let text_size = adw::SpinRow::builder()
             .title("Interface Text Size")
@@ -90,6 +92,7 @@ impl PreferencesDialog {
             .title("Appearance")
             .icon_name("preferences-desktop-appearance-symbolic")
             .build();
+        appearance.add(&colors);
         appearance.add(&terminal);
         appearance.add(&interface);
         pages.add_titled_with_icon(

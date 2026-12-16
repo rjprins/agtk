@@ -1,4 +1,6 @@
-use agtk::appearance::{AppearancePreferences, ThemeKey, resolve_system_theme, theme};
+use agtk::appearance::{
+    AppearancePreferences, ThemeKey, forced_darkness, resolve_system_theme, theme,
+};
 
 #[test]
 fn registry_preserves_every_original_agmux_theme() {
@@ -106,4 +108,33 @@ fn the_pinned_panel_has_no_font_size_of_its_own_until_one_is_set() {
         serde_json::from_value::<AppearancePreferences>(json).unwrap(),
         preferences
     );
+}
+
+#[test]
+fn the_window_is_light_or_dark_like_the_theme() {
+    // A theme with a partner of each kind follows the desktop.
+    for key in [
+        ThemeKey::Neutral,
+        ThemeKey::NeutralLight,
+        ThemeKey::Dracula,
+        ThemeKey::TokyoNight,
+        ThemeKey::SolarizedDark,
+        ThemeKey::SolarizedLight,
+    ] {
+        assert_eq!(forced_darkness(key, true), None, "{key:?}");
+    }
+    // Light stays light on a dark desktop, so its window does too.
+    assert_eq!(forced_darkness(ThemeKey::Light, true), Some(false));
+    // Without following the desktop, every theme sets its own.
+    for key in ThemeKey::ALL {
+        assert_eq!(forced_darkness(key, false), Some(theme(key).is_dark));
+    }
+}
+
+#[test]
+fn neutral_keeps_libadwaitas_own_colors() {
+    for key in ThemeKey::ALL {
+        let neutral = matches!(key, ThemeKey::Neutral | ThemeKey::NeutralLight);
+        assert_eq!(theme(key).chrome.is_none(), neutral, "{key:?}");
+    }
 }

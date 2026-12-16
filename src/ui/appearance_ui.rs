@@ -1,7 +1,8 @@
 use super::*;
 use crate::appearance::{
     MAX_TERMINAL_FONT_SIZE, MAX_UI_FONT_SIZE, MAX_VIEWER_FONT_SIZE, MIN_TERMINAL_FONT_SIZE,
-    MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE, clamp_ui_font_size, resolve_system_theme, theme,
+    MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE, clamp_ui_font_size, forced_darkness,
+    resolve_system_theme, theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,8 +161,18 @@ impl Workspace {
 
     pub(super) fn apply_appearance(&self) {
         let preferences = self.appearance.borrow().clone();
-        self.chrome_style.apply(preferences.ui_font_size);
+        // Set light or dark first: the effective theme reads it back. When it
+        // changes, the dark notify runs this again with the same settings.
+        self.style_manager.set_color_scheme(
+            match forced_darkness(preferences.theme, preferences.follow_system) {
+                Some(true) => adw::ColorScheme::ForceDark,
+                Some(false) => adw::ColorScheme::ForceLight,
+                None => adw::ColorScheme::Default,
+            },
+        );
         let effective = self.effective_terminal_theme();
+        self.chrome_style
+            .apply(preferences.ui_font_size, theme(effective).chrome);
         self.preferences.show_appearance(&preferences);
         let pinned_font = pinned_terminal_font(&preferences);
         let terminals = self

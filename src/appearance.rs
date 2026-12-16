@@ -98,7 +98,9 @@ pub struct Theme {
     pub key: ThemeKey,
     pub name: &'static str,
     pub is_dark: bool,
-    pub chrome: ChromePalette,
+    /// The colors of the window around the terminals, or None to keep
+    /// libadwaita's own colors and the desktop's accent color.
+    pub chrome: Option<ChromePalette>,
     pub terminal: TerminalPalette,
 }
 
@@ -107,11 +109,8 @@ pub struct ChromePalette {
     pub background: &'static str,
     pub panel: &'static str,
     pub text: &'static str,
-    pub muted: &'static str,
     pub accent: &'static str,
     pub danger: &'static str,
-    pub line: &'static str,
-    pub hover: &'static str,
     pub ready: &'static str,
 }
 
@@ -154,21 +153,27 @@ pub const fn resolve_system_theme(key: ThemeKey, prefers_dark: bool) -> ThemeKey
     }
 }
 
+/// Whether the window must be dark (`Some(true)`) or light (`Some(false)`)
+/// for this theme, or None when it follows the desktop's light or dark style.
+pub const fn forced_darkness(key: ThemeKey, follow_system: bool) -> Option<bool> {
+    if !follow_system {
+        return Some(theme(key).is_dark);
+    }
+    let in_dark = theme(resolve_system_theme(key, true)).is_dark;
+    let in_light = theme(resolve_system_theme(key, false)).is_dark;
+    if in_dark == in_light {
+        Some(in_dark)
+    } else {
+        None
+    }
+}
+
 const NEUTRAL: Theme = Theme {
     key: ThemeKey::Neutral,
     name: "Neutral",
     is_dark: true,
-    chrome: ChromePalette {
-        background: "#0a0a0a",
-        panel: "#111111",
-        text: "#e5e5e5",
-        muted: "#737373",
-        accent: "#3b82f6",
-        danger: "#ef4444",
-        line: "rgba(255,255,255,0.10)",
-        hover: "rgba(255,255,255,0.08)",
-        ready: "#22c55e",
-    },
+    // Neutral is libadwaita's own look.
+    chrome: None,
     terminal: TerminalPalette {
         background: "#2d2d2d",
         foreground: "#d4d4d4",
@@ -185,17 +190,8 @@ const NEUTRAL_LIGHT: Theme = Theme {
     key: ThemeKey::NeutralLight,
     name: "Neutral Light",
     is_dark: false,
-    chrome: ChromePalette {
-        background: "#fafafa",
-        panel: "#ffffff",
-        text: "#171717",
-        muted: "#737373",
-        accent: "#2563eb",
-        danger: "#dc2626",
-        line: "rgba(0,0,0,0.12)",
-        hover: "rgba(0,0,0,0.07)",
-        ready: "#16a34a",
-    },
+    // Neutral is libadwaita's own look.
+    chrome: None,
     terminal: TerminalPalette {
         background: "#fafafa",
         foreground: "#171717",
@@ -212,17 +208,14 @@ const DRACULA: Theme = Theme {
     key: ThemeKey::Dracula,
     name: "Dracula",
     is_dark: true,
-    chrome: ChromePalette {
+    chrome: Some(ChromePalette {
         background: "#0b0e14",
         panel: "#101626",
         text: "#e7ecff",
-        muted: "#99a2c2",
         accent: "#ffcc66",
         danger: "#ff5f87",
-        line: "rgba(255,255,255,0.10)",
-        hover: "#1a2440",
         ready: "#5fd18c",
-    },
+    }),
     terminal: TerminalPalette {
         background: "#0b0e14",
         foreground: "#e7ecff",
@@ -239,17 +232,14 @@ const TOKYO_NIGHT: Theme = Theme {
     key: ThemeKey::TokyoNight,
     name: "Tokyo Night",
     is_dark: true,
-    chrome: ChromePalette {
+    chrome: Some(ChromePalette {
         background: "#1a1b26",
         panel: "#16161e",
         text: "#c0caf5",
-        muted: "#565f89",
         accent: "#7aa2f7",
         danger: "#f7768e",
-        line: "rgba(255,255,255,0.09)",
-        hover: "rgba(255,255,255,0.07)",
         ready: "#9ece6a",
-    },
+    }),
     terminal: TerminalPalette {
         background: "#1a1b26",
         foreground: "#c0caf5",
@@ -266,17 +256,14 @@ const SOLARIZED_DARK: Theme = Theme {
     key: ThemeKey::SolarizedDark,
     name: "Solarized Dark",
     is_dark: true,
-    chrome: ChromePalette {
+    chrome: Some(ChromePalette {
         background: "#002b36",
         panel: "#073642",
         text: "#839496",
-        muted: "#586e75",
         accent: "#b58900",
         danger: "#dc322f",
-        line: "rgba(255,255,255,0.10)",
-        hover: "rgba(255,255,255,0.07)",
         ready: "#859900",
-    },
+    }),
     terminal: TerminalPalette {
         background: "#002b36",
         foreground: "#839496",
@@ -293,17 +280,14 @@ const SOLARIZED_LIGHT: Theme = Theme {
     key: ThemeKey::SolarizedLight,
     name: "Solarized Light",
     is_dark: false,
-    chrome: ChromePalette {
+    chrome: Some(ChromePalette {
         background: "#fdf6e3",
         panel: "#eee8d5",
         text: "#657b83",
-        muted: "#93a1a1",
         accent: "#b58900",
         danger: "#dc322f",
-        line: "rgba(0,0,0,0.12)",
-        hover: "rgba(0,0,0,0.07)",
         ready: "#859900",
-    },
+    }),
     terminal: TerminalPalette {
         background: "#fdf6e3",
         foreground: "#657b83",
@@ -320,17 +304,14 @@ const LIGHT: Theme = Theme {
     key: ThemeKey::Light,
     name: "Light",
     is_dark: false,
-    chrome: ChromePalette {
+    chrome: Some(ChromePalette {
         background: "#ffffff",
         panel: "#f5f5f5",
         text: "#24292e",
-        muted: "#6a737d",
         accent: "#0366d6",
         danger: "#d73a49",
-        line: "rgba(0,0,0,0.12)",
-        hover: "rgba(0,0,0,0.07)",
         ready: "#28a745",
-    },
+    }),
     terminal: TerminalPalette {
         background: "#ffffff",
         foreground: "#24292e",
