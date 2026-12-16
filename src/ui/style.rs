@@ -39,7 +39,6 @@ const CHROME_CSS: &str = r#"
   font-size: 0.85em;
   padding: 2px 6px;
 }
-.usage-status-bar > box > button.model-chooser,
 .usage-status-bar menubutton > button {
   min-height: 24px;
   padding: 0 6px;

@@ -417,7 +417,7 @@ impl Workspace {
             .map(|session| session.terminal.clone())
     }
 
-    fn selected_terminal(&self) -> Option<vte::Terminal> {
+    pub(super) fn selected_terminal(&self) -> Option<vte::Terminal> {
         if self.stack.visible_child_name().as_deref() == Some("changes-diff") {
             return None;
         }

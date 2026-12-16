@@ -3,6 +3,8 @@
 use super::quota_chart::QuotaWeekView;
 use super::*;
 use crate::agent_hooks::{auto_compact_window, context_report_path};
+use crate::agent_models;
+use crate::claude_presets::ClaudeEffort;
 use crate::providers::{AgentProvider, DiscoveryRoots};
 use crate::usage::quota::{self, AccountQuota};
 use crate::usage::quota_history;
@@ -180,12 +182,21 @@ pub(super) struct StatusBar {
     pub account: Segment,
     pub session: Segment,
     context: ContextMeter,
-    /// Shows the session's model and effort, and opens the Claude Model dialog.
-    pub model_button: gtk::Button,
+    /// Shows the session's model, and opens a menu of Claude models above it.
+    pub model_button: gtk::MenuButton,
     model: gtk::Label,
+    /// Shows the session's effort, and opens a menu of effort levels above it.
+    pub effort_button: gtk::MenuButton,
+    effort: gtk::Label,
+    /// Activated with the model the model menu's item names.
+    pub model_action: gio::SimpleAction,
+    /// Activated with the effort level the effort menu's item names. Its state
+    /// is the session's effort, which the menu marks.
+    pub effort_action: gio::SimpleAction,
     /// Whether the selected session is a live Claude session.
     model_choosable: Rc<Cell<bool>>,
     model_known: Rc<Cell<bool>>,
+    effort_known: Rc<Cell<bool>>,
     /// Sends `/compact` to the selected session, from the session popover.
     pub compact_button: gtk::Button,
     pub system: Segment,
@@ -228,23 +239,29 @@ impl StatusBar {
         session.body.append(&compact_button);
         let model = gtk::Label::new(None);
         model.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let model_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        model_content.append(&model);
-        model_content.append(&gtk::Image::from_icon_name(
+        let model_button = chooser_button("session-model", &model, &model_menu());
+        let effort = gtk::Label::new(None);
+        let effort_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        effort_content.append(&gtk::Image::from_icon_name(
             "power-profile-performance-symbolic",
         ));
-        let model_button = gtk::Button::builder()
-            .child(&model_content)
-            .has_frame(false)
-            .sensitive(false)
-            .visible(false)
-            .build();
-        model_button.set_widget_name("session-model");
-        model_button.add_css_class("model-chooser");
+        effort_content.append(&effort);
+        let effort_button = chooser_button("session-effort", &effort_content, &effort_menu());
+        let model_action = gio::SimpleAction::new("model", Some(glib::VariantTy::STRING));
+        let effort_action = gio::SimpleAction::new_stateful(
+            "effort",
+            Some(glib::VariantTy::STRING),
+            &"".to_variant(),
+        );
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&model_action);
+        actions.add_action(&effort_action);
+        root.insert_action_group("claude", Some(&actions));
         // The layout centers its middle child under the terminal.
         let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         center.append(&session.button);
         center.append(&model_button);
+        center.append(&effort_button);
         let system = Segment::new("system-usage", "CPU — · RAM —", "computer-symbolic");
         root.append(&account.button);
         root.append(&center);
@@ -265,9 +282,14 @@ impl StatusBar {
             context,
             model_button,
             model,
+            effort_button,
+            effort,
+            model_action,
+            effort_action,
             compact_button,
             model_choosable: Rc::new(Cell::new(false)),
             model_known: Rc::new(Cell::new(false)),
+            effort_known: Rc::new(Cell::new(false)),
             system,
             collector: Rc::new(RefCell::new(Some(Collector::default()))),
             io: IoWorker::default(),
@@ -280,12 +302,13 @@ impl StatusBar {
         }
     }
 
+    /// `usage` names the model and effort the session last ran with.
     fn set_session(
         &self,
         text: &str,
         details: &str,
         context_used: Option<f64>,
-        model: Option<&str>,
+        usage: Option<&SessionUsage>,
     ) {
         self.session.set(text, details);
         self.context.set(context_used);
@@ -296,26 +319,48 @@ impl StatusBar {
                     "{text}, {used:.0}% of context used"
                 ))]);
         }
+        let model = usage.and_then(|usage| usage.model.as_deref());
+        let effort = usage.and_then(|usage| usage.effort.as_deref());
         self.model.set_text(model.unwrap_or("Model"));
         self.model_known.set(model.is_some());
-        self.sync_model_button();
+        self.effort.set_text(effort.unwrap_or("Effort"));
+        self.effort_known.set(effort.is_some());
+        self.effort_action
+            .set_state(&effort.unwrap_or_default().to_variant());
+        self.sync_model_buttons();
     }
 
-    /// Lets the model button open the Claude Model dialog, for a live Claude session.
+    /// Lets the model and effort buttons open their menus, for a live Claude session.
     pub fn set_model_choosable(&self, choosable: bool) {
         self.model_choosable.set(choosable);
-        self.sync_model_button();
+        self.set_model_sensitive(choosable);
+        self.sync_model_buttons();
     }
 
-    fn sync_model_button(&self) {
+    pub fn set_model_sensitive(&self, sensitive: bool) {
+        self.model_button.set_sensitive(sensitive);
+        self.effort_button.set_sensitive(sensitive);
+    }
+
+    fn sync_model_buttons(&self) {
         let choosable = self.model_choosable.get();
-        self.model_button
-            .set_visible(self.model_known.get() || choosable);
-        let label = self.model.text();
-        self.model_button
-            .update_property(&[gtk::accessible::Property::Label(&format!(
-                "Model and effort: {label}"
-            ))]);
+        for (button, label, known, name) in [
+            (&self.model_button, &self.model, &self.model_known, "Model"),
+            (
+                &self.effort_button,
+                &self.effort,
+                &self.effort_known,
+                "Effort",
+            ),
+        ] {
+            button.set_visible(known.get() || choosable);
+            let label = if known.get() {
+                format!("{name}: {}", label.text())
+            } else {
+                format!("Choose {}", name.to_lowercase())
+            };
+            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        }
     }
 
     /// Offers the Compact button for a live agent session.
@@ -486,7 +531,7 @@ impl Workspace {
             );
             return;
         }
-        let model = usage.and_then(model_label);
+        let reported = usage;
         let Some(usage) = usage.filter(|usage| usage.available && !usage.catching_up) else {
             let text = if usage.is_some_and(|usage| usage.catching_up) {
                 "Session · reading log…"
@@ -497,7 +542,7 @@ impl Workspace {
                 text,
                 "Usage appears after the agent writes token counts to its local conversation log.",
                 None,
-                model.as_deref(),
+                reported,
             );
             return;
         };
@@ -509,7 +554,7 @@ impl Workspace {
             ),
             &session_details(&record.name, usage),
             usage.context_fill(),
-            model.as_deref(),
+            Some(usage),
         );
     }
 
@@ -631,13 +676,57 @@ impl Workspace {
     }
 }
 
-/// The model and effort the session last ran with, such as "Opus 5.5 · high".
-fn model_label(usage: &SessionUsage) -> Option<String> {
-    let model = usage.model.as_deref()?;
-    Some(match usage.effort.as_deref() {
-        Some(effort) => format!("{model} · {effort}"),
-        None => model.to_owned(),
-    })
+/// A status bar button whose menu opens above it.
+fn chooser_button(name: &str, child: &impl IsA<gtk::Widget>, menu: &gio::Menu) -> gtk::MenuButton {
+    let button = gtk::MenuButton::builder()
+        .child(child)
+        .menu_model(menu)
+        .direction(gtk::ArrowType::Up)
+        .always_show_arrow(true)
+        .has_frame(false)
+        .sensitive(false)
+        .visible(false)
+        .build();
+    button.set_widget_name(name);
+    button
+}
+
+/// Claude's model aliases, then a way to the Claude Model dialog.
+fn model_menu() -> gio::Menu {
+    let models = gio::Menu::new();
+    // Only Codex reads its own home for models.
+    for option in agent_models::model_options(SessionKind::Claude, Path::new("")) {
+        let (value, label) = if option.value.is_empty() {
+            ("default".to_owned(), "Default".to_owned())
+        } else {
+            (option.value, option.label)
+        };
+        let item = gio::MenuItem::new(Some(&label), None);
+        item.set_action_and_target_value(Some("claude.model"), Some(&value.to_variant()));
+        models.append_item(&item);
+    }
+    let more = gio::Menu::new();
+    more.append(
+        Some("Presets and other models…"),
+        Some("win.claude-model-preset"),
+    );
+    let menu = gio::Menu::new();
+    menu.append_section(None, &models);
+    menu.append_section(None, &more);
+    menu
+}
+
+fn effort_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    for effort in ClaudeEffort::ALL {
+        let item = gio::MenuItem::new(Some(effort.as_str()), None);
+        item.set_action_and_target_value(
+            Some("claude.effort"),
+            Some(&effort.as_str().to_variant()),
+        );
+        menu.append_item(&item);
+    }
+    menu
 }
 
 fn session_details(name: &str, usage: &SessionUsage) -> String {
