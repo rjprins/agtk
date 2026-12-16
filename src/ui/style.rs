@@ -1,4 +1,4 @@
-use crate::appearance::DEFAULT_UI_FONT_SIZE;
+use crate::appearance::{ChromePalette, DEFAULT_UI_FONT_SIZE};
 
 #[derive(Clone)]
 pub(super) struct ChromeStyle {
@@ -6,7 +6,8 @@ pub(super) struct ChromeStyle {
 }
 
 impl ChromeStyle {
-    /// libadwaita owns the chrome; this only adds UI scaling and the session-state hints.
+    /// libadwaita owns the chrome; this adds UI scaling, the theme's colors and
+    /// the session-state hints.
     pub(super) fn install(display: &gtk::gdk::Display) -> Self {
         let provider = gtk::CssProvider::new();
         provider.connect_parsing_error(|_, section, error| {
@@ -18,17 +19,93 @@ impl ChromeStyle {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         let style = Self { provider };
-        style.apply(DEFAULT_UI_FONT_SIZE);
+        style.apply(DEFAULT_UI_FONT_SIZE, None);
         style
     }
 
     /// Ctrl+plus and Ctrl+minus scale the system font rather than replacing it.
-    pub(super) fn apply(&self, font_size: u8) {
+    pub(super) fn apply(&self, font_size: u8, palette: Option<ChromePalette>) {
         let percent = u32::from(font_size) * 100 / u32::from(DEFAULT_UI_FONT_SIZE);
         let icon = 16 * percent / 100;
+        let colors = palette
+            .map(|palette| palette_css(&palette))
+            .unwrap_or_default();
         self.provider.load_from_string(&format!(
-            "window {{ font-size: {percent}%; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{CHROME_CSS}"
+            "window {{ font-size: {percent}%; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{colors}{CHROME_CSS}"
         ));
+    }
+}
+
+/// Gives libadwaita's color variables the theme's colors. Its standalone
+/// accent, destructive and success colors derive from these.
+/// https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/css-variables.html
+fn palette_css(palette: &ChromePalette) -> String {
+    let ChromePalette {
+        background,
+        panel,
+        text,
+        accent,
+        danger,
+        ready,
+    } = *palette;
+    let backdrop = format!("color-mix(in srgb, {panel} 50%, {background})");
+    let on_accent = text_on(accent);
+    let on_danger = text_on(danger);
+    let on_ready = text_on(ready);
+    format!(
+        ":root {{
+  --window-bg-color: {background};
+  --window-fg-color: {text};
+  --view-bg-color: {background};
+  --view-fg-color: {text};
+  --headerbar-bg-color: {panel};
+  --headerbar-fg-color: {text};
+  --headerbar-border-color: {text};
+  --headerbar-backdrop-color: {background};
+  --sidebar-bg-color: {panel};
+  --sidebar-fg-color: {text};
+  --sidebar-backdrop-color: {backdrop};
+  --secondary-sidebar-bg-color: {panel};
+  --secondary-sidebar-fg-color: {text};
+  --secondary-sidebar-backdrop-color: {backdrop};
+  --dialog-bg-color: {panel};
+  --dialog-fg-color: {text};
+  --popover-bg-color: {panel};
+  --popover-fg-color: {text};
+  --card-fg-color: {text};
+  --thumbnail-fg-color: {text};
+  --accent-bg-color: {accent};
+  --accent-fg-color: {on_accent};
+  --destructive-bg-color: {danger};
+  --destructive-fg-color: {on_danger};
+  --error-bg-color: {danger};
+  --error-fg-color: {on_danger};
+  --success-bg-color: {ready};
+  --success-fg-color: {on_ready};
+}}
+"
+    )
+}
+
+/// Black or white text, whichever reads better on a `#rrggbb` color.
+fn text_on(color: &str) -> &'static str {
+    let channel = |at: usize| {
+        let value = color
+            .get(at..at + 2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            .map_or(0.0, |value| f64::from(value) / 255.0);
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    // WCAG relative luminance; black wins once its contrast beats white's.
+    let luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+    if (luminance + 0.05) / 0.05 > 1.05 / (luminance + 0.05) {
+        "rgb(0 0 6 / 80%)"
+    } else {
+        "white"
     }
 }
 
@@ -306,3 +383,29 @@ button.brief-action.image-button.success {
 .reader-image { border-radius: 8px; outline: 1px solid var(--border-color); outline-offset: -1px; }
 .reader-composer { background: transparent; font-size: 1.05em; }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::{ThemeKey, theme};
+
+    #[test]
+    fn text_on_a_color_is_whichever_of_black_and_white_reads_better() {
+        assert_eq!(text_on("#ffcc66"), "rgb(0 0 6 / 80%)");
+        assert_eq!(text_on("#b58900"), "rgb(0 0 6 / 80%)");
+        assert_eq!(text_on("#0366d6"), "white");
+        assert_eq!(text_on("#dc322f"), "white");
+    }
+
+    #[test]
+    fn every_themed_palette_sets_the_window_and_accent_colors() {
+        for key in ThemeKey::ALL {
+            let Some(palette) = theme(key).chrome else {
+                continue;
+            };
+            let css = palette_css(&palette);
+            assert!(css.contains(&format!("--window-bg-color: {};", palette.background)));
+            assert!(css.contains(&format!("--accent-bg-color: {};", palette.accent)));
+        }
+    }
+}
