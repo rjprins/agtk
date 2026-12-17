@@ -987,77 +987,21 @@ impl Workspace {
             }
         });
         terminal.add_controller(click);
-        self.enable_plain_link_clicks(terminal, url_tag, file_tag);
-    }
-
-    /// A plain click on a link opens it once the double-click window has passed, so
-    /// drags still select and double-clicks still select a word. Raw events are used
-    /// because a click gesture would lose the sequence to VTE's own gestures.
-    fn enable_plain_link_clicks(&self, terminal: &vte::Terminal, url_tag: i32, file_tag: i32) {
-        let events = gtk::EventControllerLegacy::new();
-        events.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let pressed_at = Rc::new(Cell::new(None::<(f64, f64)>));
-        let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
+        // A plain click opens once the double-click time has passed, so drags
+        // and double-clicks still select, and the terminal never sees it.
         let workspace = self.clone();
-        events.connect_event(move |controller, event| {
-            let is_press = event.event_type() == gtk::gdk::EventType::ButtonPress;
-            let is_release = event.event_type() == gtk::gdk::EventType::ButtonRelease;
-            let is_primary = event
-                .downcast_ref::<gtk::gdk::ButtonEvent>()
-                .is_some_and(|button| button.button() == gtk::gdk::BUTTON_PRIMARY);
-            if !(is_press || is_release) || !is_primary {
-                return glib::Propagation::Proceed;
-            }
-            let Some(terminal) = controller.widget().and_downcast::<vte::Terminal>() else {
-                return glib::Propagation::Proceed;
-            };
-            let Some(position) = widget_position(&terminal, event) else {
-                return glib::Propagation::Proceed;
-            };
-            if is_press {
-                // A second press within the double-click window means the user is selecting.
-                if let Some(source) = pending.borrow_mut().take() {
-                    source.remove();
-                }
-                pressed_at.set(Some(position));
-                return glib::Propagation::Proceed;
-            }
-            let modified = event.modifier_state().intersects(
-                gtk::gdk::ModifierType::CONTROL_MASK
-                    | gtk::gdk::ModifierType::SHIFT_MASK
-                    | gtk::gdk::ModifierType::ALT_MASK,
-            );
-            let Some(start) = pressed_at.take() else {
-                return glib::Propagation::Proceed;
-            };
-            if modified || !is_click(start, position) {
-                return glib::Propagation::Proceed;
-            }
-            let Some((text, tag)) = link_at(&terminal, position.0, position.1, url_tag, file_tag)
-            else {
-                return glib::Propagation::Proceed;
-            };
-            let delay = terminal
-                .settings()
-                .gtk_double_click_time()
-                .max(0)
-                .unsigned_abs();
-            let open_workspace = workspace.clone();
-            let open_pending = pending.clone();
-            let source =
-                glib::timeout_add_local_once(Duration::from_millis(u64::from(delay)), move || {
-                    open_pending.borrow_mut().take();
-                    open_workspace.terminal_window(&terminal).open_link(
-                        &terminal,
-                        &text,
-                        tag == file_tag,
-                        false,
-                    );
-                });
-            pending.borrow_mut().replace(source);
-            glib::Propagation::Proceed
-        });
-        terminal.add_controller(events);
+        terminal_link_clicks::open_links_on_click(
+            terminal,
+            move |terminal, x, y| link_at(terminal, x, y, url_tag, file_tag),
+            move |terminal, (text, tag)| {
+                workspace.terminal_window(terminal).open_link(
+                    terminal,
+                    &text,
+                    tag == file_tag,
+                    false,
+                );
+            },
+        );
     }
 
     /// Opens a link from terminal output; files go to Emacs when `in_emacs` is set,

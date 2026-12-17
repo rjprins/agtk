@@ -5685,3 +5685,207 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
         app.request("session.close", json!({"sessionId":id}));
     }
 }
+
+/// A TUI that takes the mouse, shows a file path, and writes the mouse reports
+/// it gets to the file in its first argument.
+const MOUSE_REPORTING_TUI: &str = r#"
+import os, sys, tty
+tty.setraw(0)
+os.write(1, b"\x1b[?1000h\x1b[?1002h\x1b[?1006hlinked.rs is the file\r\n__READY__")
+with open(sys.argv[1], "ab", buffering=0) as received:
+    while data := os.read(0, 4096):
+        received.write(data)
+"#;
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
+    use glib::variant::ToVariant;
+
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    // A maximized window starts at (0, 0), so its coordinates are the pointer's.
+    let mut app = App::new();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference(
+            "windowSize",
+            &json!({"width":1200,"height":800,"maximized":true}),
+        )
+        .unwrap();
+    app.start();
+    std::fs::write(app.directory.path().join("linked.rs"), "fn main() {}\n").unwrap();
+    let reports = app.directory.path().join("mouse-reports");
+    let id = app.request(
+        "session.create",
+        json!({
+            "kind":"claude","command":"/usr/bin/python3",
+            "args":["-c", MOUSE_REPORTING_TUI, reports],
+            "cwd":app.directory.path(),"name":"mouse"
+        }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.wait_text(&id, "__READY__");
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let button = |down: bool| {
+        call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        thread::sleep(Duration::from_millis(40));
+    };
+    let nudge = |x: f64| {
+        call(
+            "NotifyPointerMotionRelative",
+            Some((x, 0.0_f64).to_variant()),
+        );
+        thread::sleep(Duration::from_millis(40));
+    };
+    // The start of the terminal's first line, where the path is.
+    let first_line = || {
+        let inspection = app.request("ui.inspect", json!({}));
+        let bounds = &find(&inspection["root"], "terminal-pane").unwrap()["bounds"];
+        (
+            bounds["x"].as_f64().unwrap() + 14.0,
+            bounds["y"].as_f64().unwrap() + 14.0,
+        )
+    };
+    let move_to_link = || {
+        let (x, y) = first_line();
+        call(
+            "NotifyPointerMotionRelative",
+            Some((-10000.0_f64, -10000.0_f64).to_variant()),
+        );
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+        thread::sleep(Duration::from_millis(100));
+    };
+    // Presses and releases of the left button, from the SGR mouse reports.
+    let clicks = || {
+        let reports = std::fs::read_to_string(&reports).unwrap_or_default();
+        let reports: Vec<&str> = reports.split("\x1b[<").skip(1).collect();
+        let count = |end: char| {
+            reports
+                .iter()
+                .filter(|report| report.starts_with("0;") && report.ends_with(end))
+                .count()
+        };
+        (count('M'), count('m'))
+    };
+    let file_tab_open = || {
+        app.request("ui.inspect", json!({}))
+            .to_string()
+            .contains("linked.rs (File)")
+    };
+
+    // A click makes the window the active one; well below the path.
+    thread::sleep(Duration::from_millis(700));
+    let (x, y) = first_line();
+    call(
+        "NotifyPointerMotionRelative",
+        Some((-10000.0_f64, -10000.0_f64).to_variant()),
+    );
+    call(
+        "NotifyPointerMotionRelative",
+        Some((x, y + 200.0).to_variant()),
+    );
+    button(true);
+    button(false);
+    thread::sleep(Duration::from_millis(600));
+    // On a small screen that click only closes the sidebar over the terminal.
+    let (presses, releases) = clicks();
+    let after = |more: usize| (presses + more, releases + more);
+
+    // A double-click on the path goes to the program, which selects with it,
+    // and opens nothing.
+    move_to_link();
+    for _ in 0..2 {
+        button(true);
+        button(false);
+    }
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(
+        clicks(),
+        after(2),
+        "a double-click on a link reaches the program"
+    );
+    assert!(!file_tab_open(), "a double-click opened the link");
+
+    // A drag that starts on the path selects in the program.
+    thread::sleep(Duration::from_millis(600));
+    move_to_link();
+    button(true);
+    for _ in 0..4 {
+        nudge(15.0);
+    }
+    button(false);
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(clicks(), after(3), "a drag from a link reaches the program");
+    assert!(
+        std::fs::read_to_string(&reports)
+            .unwrap()
+            .contains("\x1b[<32;"),
+        "the program saw no drag"
+    );
+    assert!(!file_tab_open(), "a drag opened the link");
+
+    // A plain click, with a little travel as a hand makes, opens the file in
+    // agtk, and the program never sees it. Each step above also shows that
+    // the handed-back clicks left nothing waiting.
+    thread::sleep(Duration::from_millis(600));
+    move_to_link();
+    button(true);
+    nudge(2.0);
+    button(false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !file_tab_open() {
+        assert!(Instant::now() < deadline, "the click did not open the file");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(clicks(), after(3), "the program saw the click on the link");
+
+    call("Stop", None);
+    app.request("session.close", json!({"sessionId":id}));
+}

@@ -93,6 +93,7 @@ mod status_ui;
 mod style;
 mod suggestions_ui;
 mod terminal_comments_ui;
+mod terminal_link_clicks;
 mod visits_ui;
 mod window_size;
 mod windows_ui;
