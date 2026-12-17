@@ -957,6 +957,11 @@ impl Workspace {
             .is_some_and(|session| status_ui::is_agent(session.record.kind));
         // Open threads first; within each group, the order Azure DevOps uses.
         threads.sort_by_key(|thread| !thread.is_unresolved());
+        // The comments of the open threads, to mark sent when all go at once.
+        let unresolved_comments: Rc<RefCell<Vec<(gtk::Box, gtk::Button)>>> = Rc::default();
+        if is_agent {
+            self.append_send_unresolved_bar(context, &threads, &unresolved_comments);
+        }
         for (index, thread) in threads.into_iter().enumerate() {
             if index > 0 {
                 self.context_pr_comments
@@ -1034,13 +1039,18 @@ impl Workspace {
                                 sent_item.remove_css_class("pr-comment-new");
                                 sent_item.add_css_class("pr-comment-sent");
                             }
-                            workspace.remember_sent_pr_comment(sent_key);
+                            workspace.remember_sent_pr_comments([sent_key]);
                             "Sent the comment to the agent"
                         } else {
                             "The agent is not connected, so the comment was not sent"
                         };
                         workspace.overlay.add_toast(adw::Toast::new(message));
                     });
+                    if thread.is_unresolved() {
+                        unresolved_comments
+                            .borrow_mut()
+                            .push((item.clone(), send.clone()));
+                    }
                     top.append(&send);
                 }
                 item.append(&top);
@@ -1071,10 +1081,99 @@ impl Workspace {
         }
     }
 
-    fn remember_sent_pr_comment(&self, key: (u64, u64, u64)) {
+    /// A bar over the comments that sends every unresolved thread to the
+    /// agent in one prompt. Left out when no thread is open.
+    fn append_send_unresolved_bar(
+        &self,
+        context: &SelectedPrContext,
+        threads: &[crate::azure::PrThread],
+        unresolved_comments: &Rc<RefCell<Vec<(gtk::Box, gtk::Button)>>>,
+    ) {
+        let open: Vec<&crate::azure::PrThread> = threads
+            .iter()
+            .filter(|thread| thread.is_unresolved() && !thread.comments.is_empty())
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let keys: Vec<(u64, u64, u64)> = open
+            .iter()
+            .flat_map(|thread| {
+                thread
+                    .comments
+                    .iter()
+                    .map(|comment| (context.pull_request.id, thread.id, comment.id))
+            })
+            .collect();
+        let all_sent = {
+            let sent = self.sent_pr_comments.borrow();
+            keys.iter().all(|key| sent.contains(key))
+        };
+        let count = match open.len() {
+            1 => "1 unresolved thread".to_owned(),
+            count => format!("{count} unresolved threads"),
+        };
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let label = gtk::Label::new(Some(&count));
+        label.add_css_class("dim-label");
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+        bar.append(&label);
+        let content = adw::ButtonContent::builder()
+            .icon_name(if all_sent {
+                "object-select-symbolic"
+            } else {
+                "mail-send-symbolic"
+            })
+            .label("Send all unresolved")
+            .build();
+        let send = gtk::Button::builder().child(&content).build();
+        send.add_css_class("flat");
+        send.set_widget_name("pr-send-unresolved");
+        send.set_tooltip_text(Some(if all_sent {
+            "Sent to the agent; click to send them again"
+        } else {
+            "Ask the agent to look into all unresolved threads in one prompt"
+        }));
+        let prompt = crate::azure::unresolved_threads_prompt(&context.pull_request, threads);
+        let session_id = context.session_id.clone();
+        let workspace = self.clone();
+        let comments = unresolved_comments.clone();
+        let threads_sent = count.clone();
+        send.connect_clicked(move |button| {
+            if !workspace.send_agent_prompt(&session_id, &prompt) {
+                workspace.overlay.add_toast(adw::Toast::new(
+                    "The agent is not connected, so the comments were not sent",
+                ));
+                return;
+            }
+            content.set_icon_name("object-select-symbolic");
+            button.set_tooltip_text(Some("Sent to the agent; click to send them again"));
+            for (item, send) in comments.borrow().iter() {
+                item.remove_css_class("pr-comment-new");
+                item.add_css_class("pr-comment-sent");
+                send.set_icon_name("object-select-symbolic");
+                send.set_tooltip_text(Some("Sent to the agent; click to send it again"));
+            }
+            workspace.remember_sent_pr_comments(keys.iter().copied());
+            workspace.overlay.add_toast(adw::Toast::new(&format!(
+                "Sent {threads_sent} to the agent"
+            )));
+        });
+        bar.append(&send);
+        self.context_pr_comments.append(&bar);
+        self.context_pr_comments
+            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    }
+
+    fn remember_sent_pr_comments(&self, keys: impl IntoIterator<Item = (u64, u64, u64)>) {
         let value = {
             let mut sent = self.sent_pr_comments.borrow_mut();
-            if !sent.insert(key) {
+            let mut added = false;
+            for key in keys {
+                added |= sent.insert(key);
+            }
+            if !added {
                 return;
             }
             while sent.len() > MAX_SENT_PR_COMMENTS {
