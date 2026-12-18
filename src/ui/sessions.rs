@@ -1291,6 +1291,18 @@ impl Workspace {
         actions.add_css_class("flat");
         actions.add_css_class("session-actions");
         content.append(&actions);
+        // Closes like the menu item; the style shows it on the hovered or selected row.
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Close session")
+            .build();
+        close.add_css_class("flat");
+        close.add_css_class("session-close");
+        let close_workspace = self.clone();
+        let close_id = id.clone();
+        close.connect_clicked(move |_| close_workspace.close_session(&close_id));
+        content.append(&close);
         row.set_child(Some(&content));
         menus::open_menu_on_right_click(&row, &actions);
         self.enable_session_drag(&row, &id);
