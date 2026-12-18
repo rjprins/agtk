@@ -144,6 +144,18 @@ quota-chart.warning { color: var(--warning-color); }
    enough left padding for its approved mark. */
 .session-row > button.session-pr { min-width: 0; padding: 2px 4px 2px 12px; }
 .session-row > menubutton.session-actions > button { min-width: 0; padding: 4px 2px; }
+/* The close button keeps its room on every row, so nothing shifts, but only shows on the
+   hovered or selected row. */
+.session-row > button.session-close {
+  min-width: 0;
+  padding: 4px 2px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.session-list row:hover .session-row > button.session-close,
+.session-list row:selected .session-row > button.session-close,
+.session-list row .session-row > button.session-close:focus-visible { opacity: 0.6; }
+.session-list row .session-row > button.session-close:hover { opacity: 1; }
 /* Where a dragged session will land. */
 .session-list row.drop-above { box-shadow: inset 0 3px var(--accent-bg-color); }
 .session-list row.drop-below { box-shadow: inset 0 -3px var(--accent-bg-color); }
