@@ -1247,6 +1247,7 @@ impl Workspace {
             select: pending.is_none(),
             pin: false,
             hidden: false,
+            unattended: false,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
     }
@@ -1409,6 +1410,7 @@ impl Workspace {
             select: self.selected_session_id().as_deref() == Some(id),
             pin: self.is_pinned(id),
             hidden: self.focus_hides(id),
+            unattended: false,
         };
         self.stop_session_then(id, pending, move |workspace, pending| {
             workspace.launch_session(params, conversation_id, Some(placement), pending);

@@ -639,6 +639,7 @@ impl Workspace {
         // A background launch still fills an empty view, so the first row shows.
         let select =
             !pin && (placement.is_none_or(|p| p.select) || self.selected_session_id().is_none());
+        let unattended = placement.is_some_and(|p| p.unattended);
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
         let paths = self.paths.clone();
         let host_binary = self.host_binary.clone();
@@ -792,6 +793,20 @@ impl Workspace {
             move |workspace, result| match result {
                 Ok((record, control, attachment, initial_input)) => {
                     let id = record.id.clone();
+                    // A session no window started shows where its project is in
+                    // focus, not in whichever window happened to start it.
+                    let (workspace, select) = match record
+                        .project_root
+                        .as_deref()
+                        .filter(|_| unattended)
+                        .and_then(|root| workspace.project_focus_window(root))
+                    {
+                        Some(window) => {
+                            let select = window.selected_session_id().is_none();
+                            (window, select)
+                        }
+                        None => (workspace.clone(), select),
+                    };
                     if join_focus {
                         workspace.focus_join(&id);
                     }
@@ -1795,6 +1810,9 @@ pub(super) struct Placement {
     pub(super) pin: bool,
     /// Replaces a session that focus mode hides, so it stays out of the focus set.
     pub(super) hidden: bool,
+    /// No window started it, so it shows in the window whose focus holds its
+    /// project, when one does.
+    pub(super) unattended: bool,
 }
 
 impl Placement {
@@ -1805,6 +1823,15 @@ impl Placement {
             select: false,
             pin: false,
             hidden: false,
+            unattended: false,
+        }
+    }
+
+    /// A background launch that agtk starts on its own, such as an automatic PR review.
+    pub(super) const fn unattended() -> Self {
+        Self {
+            unattended: true,
+            ..Self::in_background()
         }
     }
 }

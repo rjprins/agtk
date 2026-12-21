@@ -217,6 +217,7 @@ impl Workspace {
             select: self.selected_session_id().as_deref() == Some(id),
             pin: self.is_pinned(id),
             hidden: self.focus_hides(id),
+            unattended: false,
         };
         self.stop_session_then(id, None, move |workspace, pending| {
             workspace.launch_session(params, None, Some(placement), pending);

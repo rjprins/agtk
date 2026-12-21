@@ -312,6 +312,27 @@ impl Workspace {
         }
     }
 
+    /// The window whose focus holds this project's sessions, for a session
+    /// that no window started, such as an automatic PR review.
+    pub(super) fn project_focus_window(&self, root: &Path) -> Option<Workspace> {
+        let key = azure_ui::pr_cache_key(root);
+        let windows = self.all_windows();
+        let index = {
+            let sessions = self.sessions.borrow();
+            let focuses = windows
+                .iter()
+                .map(|window| window.focus.borrow())
+                .collect::<Vec<_>>();
+            focus::project_holder(focuses.iter().map(|focus| &**focus), |id| {
+                sessions
+                    .get(id)
+                    .and_then(|session| session.record.project_root.as_deref())
+                    .is_some_and(|root| azure_ui::pr_cache_key(root) == key)
+            })?
+        };
+        windows.into_iter().nth(index)
+    }
+
     /// A closed session leaves the focus set.
     pub(super) fn focus_forget(&self, id: &str) {
         if self.focus.borrow_mut().forget(id) {

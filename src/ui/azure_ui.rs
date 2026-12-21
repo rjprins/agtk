@@ -1475,7 +1475,12 @@ impl Workspace {
                             && !item.pull_request.is_draft
                             && !item.pull_request.is_own_author
                     }) {
-                        workspace.launch_pr_review(&loaded.context.project_root, item, None);
+                        workspace.launch_pr_review(
+                            &loaded.context.project_root,
+                            item,
+                            super::sessions::Placement::unattended(),
+                            None,
+                        );
                     }
                 }
             }
@@ -1921,7 +1926,12 @@ impl Workspace {
                 })
             },
             move |workspace, result| match result {
-                Ok(item) => workspace.launch_pr_review(&project_root, &item, Some(pending)),
+                Ok(item) => workspace.launch_pr_review(
+                    &project_root,
+                    &item,
+                    super::sessions::Placement::in_background(),
+                    Some(pending),
+                ),
                 Err(error) => workspace.report_failure(
                     Some(pending),
                     ErrorCode::OperationRefused,
@@ -1936,6 +1946,7 @@ impl Workspace {
         &self,
         project_root: &Path,
         item: &PrItem,
+        placement: super::sessions::Placement,
         pending: Option<PendingRequest>,
     ) {
         let settings = self.pr_preferences.borrow().review.clone();
@@ -1952,15 +1963,19 @@ impl Workspace {
                 worktree_path: None,
                 initial_input: Some(settings.prompt(item.pull_request.id)),
             },
+            placement,
             pending,
         );
     }
 
+    /// A review never takes the selection: it can start while the user is
+    /// typing elsewhere.
     pub(super) fn launch_pr_review_with_params(
         &self,
         project_root: &Path,
         item: &PrItem,
         mut params: CreateSessionParams,
+        placement: super::sessions::Placement,
         pending: Option<PendingRequest>,
     ) {
         let project_root = project_root.to_path_buf();
@@ -1982,16 +1997,10 @@ impl Workspace {
                 )
             },
             move |workspace, result| match result {
-                // A review can start while the user is typing elsewhere, so it never takes focus.
                 Ok(worktree_path) => {
                     params.cwd = Some(worktree_path.clone());
                     params.worktree_path = Some(worktree_path);
-                    workspace.launch_session(
-                        params,
-                        None,
-                        Some(super::sessions::Placement::in_background()),
-                        pending,
-                    );
+                    workspace.launch_session(params, None, Some(placement), pending);
                 }
                 Err(error) => workspace.report_failure(
                     pending,

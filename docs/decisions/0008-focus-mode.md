@@ -19,7 +19,9 @@ Decisions:
    leaves the list too, and so does Inactive Projects.
 4. Every session that starts while focus mode is on joins the set, also one
    that an agent or script starts. The assistant that starts work during a
-   block means it to be seen.
+   block means it to be seen. An automatic PR review has no window that
+   started it: it joins the focus set that holds the most sessions of its
+   project, since that window is where the user works on the project.
 5. A session that replaces another one keeps its side. Restart Agent and a
    resume after a reboot start a new session with a new id, so the launch
    carries whether the old one was hidden. A closed session leaves the set.

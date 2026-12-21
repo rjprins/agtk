@@ -697,6 +697,7 @@ impl Workspace {
                     worktree_path: None,
                     initial_input: Some(prompt),
                 },
+                super::sessions::Placement::in_background(),
                 None,
             );
         } else if mode == WorktreeMode::PullRequest {

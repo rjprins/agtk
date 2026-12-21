@@ -242,6 +242,7 @@ Focus mode shows only the sessions you choose in the session list. The other ses
 - Click Select All next to a project to check all its sessions. This also turns on New Window and names the window after the project. Click Select None to clear them again.
 - To change the set while focus mode is on, open Focus Mode in the main menu again and click Update Focus. To take one session out, choose Remove from Focus in its row menu. When you remove the last session, focus mode turns off.
 - A session that starts while focus mode is on joins the set and shows. This is also true for sessions an agent or script starts.
+- An automatic PR review joins the focus of the window that holds sessions of its project, so a review for that project shows where you work on it. When more windows hold the project, it goes to the window that holds the most of its sessions.
 - A closed session leaves the set. Restart Agent and a resume after a reboot keep the new session on the same side: in focus or hidden.
 - The [pinned session](#pinned-session) always shows, also when it is not in the set.
 - agtk remembers focus mode and the set when it restarts. When you exit, agtk keeps the set for the next time.

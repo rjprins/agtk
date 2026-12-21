@@ -98,6 +98,27 @@ impl FocusMode {
     }
 }
 
+/// Which of these focus sets a session of some project joins when no window
+/// started it: the set in focus mode that holds the most of the project's
+/// sessions, the first on a tie. `None` when no set in focus mode holds one.
+pub fn project_holder<'a>(
+    modes: impl IntoIterator<Item = &'a FocusMode>,
+    in_project: impl Fn(&str) -> bool,
+) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for (index, mode) in modes.into_iter().enumerate() {
+        let held = if mode.active {
+            mode.session_ids.iter().filter(|id| in_project(id)).count()
+        } else {
+            0
+        };
+        if held > 0 && best.is_none_or(|(_, most)| held > most) {
+            best = Some((index, held));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +209,28 @@ mod tests {
         kept.exit();
         assert!(kept.release(&taken(&["a"])), "a kept set loses it too");
         assert!(!kept.holds("b"), "an inactive set holds nothing");
+    }
+
+    #[test]
+    fn a_session_no_window_started_joins_the_focus_that_holds_its_project() {
+        let flex = |id: &str| id.starts_with("flex");
+        let mut kept = focus(&["flex-1", "flex-2", "flex-3"]);
+        kept.exit();
+        let other = focus(&["agtk-1"]);
+        let one = focus(&["flex-1", "agtk-2"]);
+        let two = focus(&["flex-2", "flex-3"]);
+        assert_eq!(project_holder([&kept, &other], flex), None);
+        assert_eq!(
+            project_holder([&kept, &other, &one], flex),
+            Some(2),
+            "a set out of focus mode holds nothing"
+        );
+        assert_eq!(project_holder([&one, &two], flex), Some(1));
+        assert_eq!(
+            project_holder([&one, &focus(&["flex-9"])], flex),
+            Some(0),
+            "the first set wins a tie"
+        );
     }
 
     #[test]
