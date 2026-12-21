@@ -29,7 +29,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const LOOKUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Blocks rendered when a conversation opens; older ones wait behind a button.
 const INITIAL_BLOCKS: usize = 120;
-/// The room left above a prompt that the prompt buttons bring into view.
+/// The room left above a prompt brought to the top of the view.
 const PROMPT_ROOM: f64 = 20.0;
 /// How long a copy button shows its check mark.
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
@@ -195,7 +195,18 @@ struct Inner {
     rendered: RefCell<Vec<Rendered>>,
     /// Index of the first block shown; earlier ones are behind `earlier`.
     first_shown: Cell<usize>,
-    stick_to_bottom: Cell<bool>,
+    /// Whether the view keeps up with what Claude adds: it is at the end, or
+    /// held where your latest message reaches the top.
+    keeping_up: Cell<bool>,
+    /// Keeping up put the view at your latest message, and you have not
+    /// scrolled since, so it stays with that message as the layout shifts.
+    held: Cell<bool>,
+    /// The reader came into view while keeping up, so what came in meanwhile
+    /// opens at your latest message rather than at the end. Your own
+    /// scrolling, or a look at the transcript that finds nothing new, ends it.
+    arrived: Cell<bool>,
+    /// Whether the view is moving itself, rather than being scrolled by you.
+    scrolling_itself: Cell<bool>,
     scroll_queued: Cell<bool>,
     /// Whether the prompt buttons are due to be brought up to date.
     nav_queued: Cell<bool>,
@@ -217,6 +228,25 @@ fn idle(state: SessionState) -> bool {
 /// Whether the end is in view, give or take a line or two.
 fn at_bottom(adjustment: &gtk::Adjustment) -> bool {
     adjustment.value() + adjustment.page_size() >= adjustment.upper() - 48.0
+}
+
+/// Where the view goes to keep up with what Claude adds, and whether it is
+/// held there: towards the end, but no further than `reply_stop`, which shows
+/// your latest message with the start of the reply. A view you took past that
+/// stop yourself goes on to the end, unless `hold` keeps it at the stop: you
+/// just arrived, or it was held there and only the layout moved.
+fn catch_up_target(value: f64, end: f64, reply_stop: Option<f64>, hold: bool) -> (f64, bool) {
+    match reply_stop {
+        Some(stop) if hold || value <= stop + 1.0 => (stop.min(end), true),
+        _ => (end, false),
+    }
+}
+
+/// The scroll position that brings a message at `top` to the top of the view.
+/// One taller than half the view shows its end halfway down instead, so the
+/// start of the reply below it still comes into view.
+fn message_stop(top: f64, height: f64, page: f64) -> f64 {
+    (top - PROMPT_ROOM).max(top + height - page / 2.0)
 }
 
 /// A Claude session's page: its terminal and the reader, one showing at a time.
@@ -443,7 +473,10 @@ impl Reader {
             }),
             rendered: RefCell::default(),
             first_shown: Cell::new(0),
-            stick_to_bottom: Cell::new(true),
+            keeping_up: Cell::new(true),
+            held: Cell::new(false),
+            arrived: Cell::new(false),
+            scrolling_itself: Cell::new(false),
             scroll_queued: Cell::new(false),
             nav_queued: Cell::new(false),
             timer: RefCell::default(),
@@ -480,6 +513,7 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         self.0.root.connect_map(move |_| {
             if let Some(inner) = weak.upgrade() {
+                inner.arrived.set(inner.keeping_up.get());
                 Reader(inner).start_following();
             }
         });
@@ -496,9 +530,15 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         adjustment.connect_value_changed(move |adjustment| {
             if let Some(inner) = weak.upgrade() {
-                let reader = Reader(inner);
-                reader.set_stick_to_bottom(at_bottom(adjustment));
-                reader.queue_prompt_nav();
+                // You scrolled: where you left the view decides what comes next.
+                if !inner.scrolling_itself.get() {
+                    inner.arrived.set(false);
+                    inner.held.set(false);
+                }
+                inner
+                    .keeping_up
+                    .set(inner.held.get() || at_bottom(adjustment));
+                Reader(inner).queue_prompt_nav();
             }
         });
         let weak = Rc::downgrade(&self.0);
@@ -511,17 +551,17 @@ impl Reader {
             Reader(inner.clone()).queue_prompt_nav();
             // Folding something away can bring the end into view without a scroll.
             if at_bottom(adjustment) {
-                Reader(inner.clone()).set_stick_to_bottom(true);
+                inner.keeping_up.set(true);
             }
-            if !inner.stick_to_bottom.get() || inner.scroll_queued.replace(true) {
+            if !inner.keeping_up.get() || inner.scroll_queued.replace(true) {
                 return;
             }
             let weak = Rc::downgrade(&inner);
             glib::idle_add_local_once(move || {
                 if let Some(inner) = weak.upgrade() {
                     inner.scroll_queued.set(false);
-                    if inner.stick_to_bottom.get() {
-                        Reader(inner).scroll_to_bottom();
+                    if inner.keeping_up.get() {
+                        Reader(inner).catch_up();
                     }
                 }
             });
@@ -1060,26 +1100,49 @@ impl Reader {
         self.scroll_to_bottom();
     }
 
+    /// Goes to the end, and keeps up with it from there.
     fn scroll_to_bottom(&self) {
-        self.set_stick_to_bottom(true);
+        self.0.arrived.set(false);
+        self.0.held.set(false);
+        self.0.keeping_up.set(true);
         let adjustment = self.0.scrolled.vadjustment();
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
     }
 
-    /// Whether the view follows the end; the button back to it shows when not.
-    fn set_stick_to_bottom(&self, stick: bool) {
-        if self.0.stick_to_bottom.replace(stick) == stick {
-            return;
-        }
-        // This can run during layout, when showing a widget has no effect.
-        let weak = Rc::downgrade(&self.0);
-        glib::idle_add_local_once(move || {
-            if let Some(inner) = weak.upgrade() {
-                inner
-                    .to_bottom_reveal
-                    .set_reveal_child(!inner.stick_to_bottom.get());
-            }
-        });
+    /// Keeps up with what Claude added, once it is laid out. The view stops
+    /// where your latest message reaches the top, so you read Claude's reply
+    /// from its start, and stays there as the reply grows.
+    fn catch_up(&self) {
+        let inner = &self.0;
+        let adjustment = inner.scrolled.vadjustment();
+        let (target, held) = catch_up_target(
+            adjustment.value(),
+            adjustment.upper() - adjustment.page_size(),
+            self.reply_stop(),
+            inner.arrived.get() || inner.held.get(),
+        );
+        inner.held.set(held);
+        inner.scrolling_itself.set(true);
+        adjustment.set_value(target);
+        inner.scrolling_itself.set(false);
+    }
+
+    /// The scroll position that shows your latest message, prompt or slash
+    /// command, with the start of Claude's reply below it.
+    fn reply_stop(&self) -> Option<f64> {
+        let inner = &self.0;
+        let rendered = inner.rendered.borrow();
+        let message = rendered.iter().rev().find(|rendered| {
+            matches!(rendered.block, Block::Prompt { .. } | Block::Command { .. })
+        })?;
+        let origin = gtk::graphene::Point::new(0.0, 0.0);
+        let top = message.widget.compute_point(&inner.column, &origin)?.y();
+        let stop = message_stop(
+            f64::from(top),
+            f64::from(message.widget.height()),
+            inner.scrolled.vadjustment().page_size(),
+        );
+        Some(stop.max(0.0))
     }
 
     /// Scrolls your previous prompt, or with `earlier` false your next one,
@@ -1128,7 +1191,8 @@ impl Reader {
         stops
     }
 
-    /// Dims the prompt buttons that have nowhere to go, once layout is done.
+    /// Dims the prompt buttons that have nowhere to go, and shows the button
+    /// to the end while the end is out of view, once layout is done.
     fn queue_prompt_nav(&self) {
         if self.0.nav_queued.replace(true) {
             return;
@@ -1145,6 +1209,9 @@ impl Reader {
                 inner
                     .next_prompt
                     .set_sensitive(reader.prompt_stop(false).is_some());
+                inner
+                    .to_bottom_reveal
+                    .set_reveal_child(!at_bottom(&inner.scrolled.vadjustment()));
             }
         });
     }
@@ -1206,6 +1273,8 @@ impl Reader {
             return;
         };
         if length == follow.offset {
+            // Nothing came in while you were away: the view stays where you left it.
+            self.0.arrived.set(false);
             return;
         }
         // A read is still running.
@@ -1256,7 +1325,8 @@ impl Reader {
         }
         self.0.first_shown.set(0);
         self.0.earlier.set_visible(false);
-        self.set_stick_to_bottom(true);
+        self.0.keeping_up.set(true);
+        self.0.held.set(false);
         self.0.body.set_visible(false);
         self.0.empty.set_visible(true);
         self.render_queue(&[]);
@@ -1350,7 +1420,8 @@ impl Reader {
             self.0.column.remove(&rendered.widget);
         }
         self.0.first_shown.set(0);
-        self.set_stick_to_bottom(false);
+        self.0.keeping_up.set(false);
+        self.0.held.set(false);
         // Keep the reader's place: rendering earlier blocks must not jump to the end.
         let adjustment = self.0.scrolled.vadjustment();
         let from_end = adjustment.upper() - adjustment.value();
@@ -2500,6 +2571,45 @@ mod tests {
         assert_eq!(fit((100, 3000), (400, 300)), (10, 300));
         assert_eq!(fit((50, 20), (400, 300)), (50, 20));
         assert_eq!(fit((5000, 1), (400, 300)), (400, 1));
+    }
+
+    #[test]
+    fn keeping_up_stops_where_your_latest_message_reaches_the_top() {
+        // A reply that fits shows to its end.
+        assert_eq!(
+            catch_up_target(100.0, 300.0, Some(400.0), false),
+            (300.0, true)
+        );
+        // A longer one stops at your message, and stays there as it grows.
+        assert_eq!(
+            catch_up_target(300.0, 900.0, Some(400.0), false),
+            (400.0, true)
+        );
+        assert_eq!(
+            catch_up_target(400.0, 1500.0, Some(400.0), false),
+            (400.0, true)
+        );
+        // Past your message yourself, the view follows the end.
+        assert_eq!(
+            catch_up_target(900.0, 1500.0, Some(400.0), false),
+            (1500.0, false)
+        );
+        // Coming back to the session, or the message moving up while held
+        // there, brings the view back to it.
+        assert_eq!(
+            catch_up_target(900.0, 1500.0, Some(400.0), true),
+            (400.0, true)
+        );
+        // Without a message there is only the end.
+        assert_eq!(catch_up_target(0.0, 900.0, None, false), (900.0, false));
+    }
+
+    #[test]
+    fn a_long_message_still_shows_the_start_of_the_reply() {
+        // A short one comes to the top, with a little room above it.
+        assert_eq!(message_stop(1000.0, 80.0, 800.0), 1000.0 - PROMPT_ROOM);
+        // A tall one ends halfway down the view.
+        assert_eq!(message_stop(1000.0, 1200.0, 800.0), 1800.0);
     }
 
     #[test]
