@@ -579,7 +579,8 @@ impl Workspace {
         let row = gtk::ListBoxRow::new();
         row.set_selectable(false);
         row.set_activatable(false);
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // The session rows' spacing, so the trailing buttons line up with theirs.
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         content.add_css_class("project-actions");
         // GtkButton's `icon_name` child replaces its label child. Build the
         // compact project control explicitly so the chevron and project name
@@ -784,7 +785,8 @@ impl Workspace {
         let row = gtk::ListBoxRow::new();
         row.set_selectable(false);
         row.set_activatable(false);
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        // The session rows' spacing, so the trailing buttons line up with theirs.
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         content.add_css_class("project-actions");
         let open_contents = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let icon = gtk::Image::from_icon_name("folder-symbolic");

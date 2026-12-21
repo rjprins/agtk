@@ -162,12 +162,14 @@ quota-chart.warning { color: var(--warning-color); }
 .navigation-sidebar row.drop-into {
   background: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
 }
-/* Project rows carry several icon buttons; keep them close so the name keeps its room. */
+/* Project rows carry several icon buttons; keep them close so the name keeps its room.
+   They are as narrow as the session row's, so the launch and menu buttons sit right above
+   a session's close and menu buttons. */
 .project-actions > button:not(.project-name),
 .project-actions > menubutton > button {
-  min-width: 24px;
-  padding-left: 3px;
-  padding-right: 3px;
+  min-width: 0;
+  padding-left: 2px;
+  padding-right: 2px;
 }
 .workspace-tab-agent:not(:checked) {
   color: var(--accent-color);
