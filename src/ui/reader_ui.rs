@@ -29,6 +29,8 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 const LOOKUP_INTERVAL: Duration = Duration::from_secs(2);
 /// Blocks rendered when a conversation opens; older ones wait behind a button.
 const INITIAL_BLOCKS: usize = 120;
+/// The room left above a prompt that the prompt buttons bring into view.
+const PROMPT_ROOM: f64 = 20.0;
 /// How long a copy button shows its check mark.
 const COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
 const MAX_OUTPUT_LINES: usize = 120;
@@ -160,6 +162,9 @@ struct Inner {
     body: gtk::Overlay,
     scrolled: gtk::ScrolledWindow,
     to_bottom: gtk::Button,
+    to_bottom_reveal: gtk::Revealer,
+    previous_prompt: gtk::Button,
+    next_prompt: gtk::Button,
     column: gtk::Box,
     earlier: gtk::Button,
     empty: adw::StatusPage,
@@ -192,6 +197,8 @@ struct Inner {
     first_shown: Cell<usize>,
     stick_to_bottom: Cell<bool>,
     scroll_queued: Cell<bool>,
+    /// Whether the prompt buttons are due to be brought up to date.
+    nav_queued: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether Ctrl was held at the last click in the conversation.
     ctrl_click: Cell<bool>,
@@ -242,20 +249,36 @@ impl Reader {
             .child(&clamp)
             .build();
         scrolled.add_css_class("reader-scroll");
-        // Clicking it leaves the keyboard focus in the composer.
-        let to_bottom = gtk::Button::builder()
-            .icon_name("go-down-symbolic")
-            .tooltip_text("Scroll to the end")
-            .halign(gtk::Align::Center)
-            .valign(gtk::Align::End)
-            .margin_bottom(12)
-            .focus_on_click(false)
-            .visible(false)
+        // In the right margin: back and forth between your prompts, and back
+        // to the end. Clicking them leaves the keyboard focus in the composer.
+        let nav_button = |icon: &str, tooltip: &str| {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .focus_on_click(false)
+                .build();
+            button.add_css_class("circular");
+            button.add_css_class("reader-nav-button");
+            button
+        };
+        let previous_prompt = nav_button("go-up-symbolic", "Go to your previous prompt");
+        let next_prompt = nav_button("go-down-symbolic", "Go to your next prompt");
+        let to_bottom = nav_button("go-bottom-symbolic", "Scroll to the end");
+        // It keeps its place while hidden, so the buttons above never move
+        // under the pointer.
+        let to_bottom_reveal = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::Crossfade)
+            .child(&to_bottom)
             .build();
-        to_bottom.add_css_class("circular");
-        to_bottom.add_css_class("reader-to-bottom");
+        let nav = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        nav.add_css_class("reader-nav");
+        nav.set_halign(gtk::Align::End);
+        nav.set_valign(gtk::Align::End);
+        nav.append(&previous_prompt);
+        nav.append(&next_prompt);
+        nav.append(&to_bottom_reveal);
         let body = gtk::Overlay::builder().child(&scrolled).build();
-        body.add_overlay(&to_bottom);
+        body.add_overlay(&nav);
 
         let empty = adw::StatusPage::builder()
             .icon_name("view-paged-symbolic")
@@ -389,6 +412,9 @@ impl Reader {
             body,
             scrolled,
             to_bottom,
+            to_bottom_reveal,
+            previous_prompt,
+            next_prompt,
             column,
             earlier,
             empty,
@@ -419,6 +445,7 @@ impl Reader {
             first_shown: Cell::new(0),
             stick_to_bottom: Cell::new(true),
             scroll_queued: Cell::new(false),
+            nav_queued: Cell::new(false),
             timer: RefCell::default(),
             ctrl_click: Cell::new(false),
             link_followed: Cell::new(false),
@@ -469,7 +496,9 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         adjustment.connect_value_changed(move |adjustment| {
             if let Some(inner) = weak.upgrade() {
-                Reader(inner).set_stick_to_bottom(at_bottom(adjustment));
+                let reader = Reader(inner);
+                reader.set_stick_to_bottom(at_bottom(adjustment));
+                reader.queue_prompt_nav();
             }
         });
         let weak = Rc::downgrade(&self.0);
@@ -479,6 +508,7 @@ impl Reader {
             let Some(inner) = weak.upgrade() else {
                 return;
             };
+            Reader(inner.clone()).queue_prompt_nav();
             // Folding something away can bring the end into view without a scroll.
             if at_bottom(adjustment) {
                 Reader(inner.clone()).set_stick_to_bottom(true);
@@ -501,6 +531,18 @@ impl Reader {
         self.0.to_bottom.connect_clicked(move |_| {
             if let Some(inner) = weak.upgrade() {
                 Reader(inner).scroll_to_bottom();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        self.0.previous_prompt.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).go_to_prompt(true);
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        self.0.next_prompt.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Reader(inner).go_to_prompt(false);
             }
         });
 
@@ -1033,7 +1075,75 @@ impl Reader {
         let weak = Rc::downgrade(&self.0);
         glib::idle_add_local_once(move || {
             if let Some(inner) = weak.upgrade() {
-                inner.to_bottom.set_visible(!inner.stick_to_bottom.get());
+                inner
+                    .to_bottom_reveal
+                    .set_reveal_child(!inner.stick_to_bottom.get());
+            }
+        });
+    }
+
+    /// Scrolls your previous prompt, or with `earlier` false your next one,
+    /// to the top of the view.
+    fn go_to_prompt(&self, earlier: bool) {
+        if let Some(stop) = self.prompt_stop(earlier) {
+            self.0.scrolled.vadjustment().set_value(stop);
+        }
+    }
+
+    /// Where the view goes for your previous or next prompt, if anywhere.
+    fn prompt_stop(&self, earlier: bool) -> Option<f64> {
+        let value = self.0.scrolled.vadjustment().value();
+        let stops = self.prompt_stops().into_iter();
+        // A prompt near the end cannot come all the way up; one already
+        // there is not a stop either.
+        if earlier {
+            stops.filter(|stop| *stop < value - 1.0).reduce(f64::max)
+        } else {
+            stops.filter(|stop| *stop > value + 1.0).reduce(f64::min)
+        }
+    }
+
+    /// The scroll positions that bring each of your prompts to the top of the
+    /// view, with a little of what came before it. While earlier messages
+    /// wait behind their button, the top of the conversation is one too.
+    fn prompt_stops(&self) -> Vec<f64> {
+        let inner = &self.0;
+        let adjustment = inner.scrolled.vadjustment();
+        let last = (adjustment.upper() - adjustment.page_size()).max(0.0);
+        let mut stops = Vec::new();
+        if inner.first_shown.get() > 0 {
+            stops.push(0.0);
+        }
+        let origin = gtk::graphene::Point::new(0.0, 0.0);
+        for rendered in inner.rendered.borrow().iter() {
+            if !matches!(rendered.block, Block::Prompt { .. }) {
+                continue;
+            }
+            // The column moves with the scroll, so this holds wherever the view is.
+            if let Some(point) = rendered.widget.compute_point(&inner.column, &origin) {
+                stops.push((f64::from(point.y()) - PROMPT_ROOM).clamp(0.0, last));
+            }
+        }
+        stops
+    }
+
+    /// Dims the prompt buttons that have nowhere to go, once layout is done.
+    fn queue_prompt_nav(&self) {
+        if self.0.nav_queued.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.nav_queued.set(false);
+                let reader = Reader(inner);
+                let inner = &reader.0;
+                inner
+                    .previous_prompt
+                    .set_sensitive(reader.prompt_stop(true).is_some());
+                inner
+                    .next_prompt
+                    .set_sensitive(reader.prompt_stop(false).is_some());
             }
         });
     }

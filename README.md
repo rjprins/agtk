@@ -205,7 +205,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 
 - Click the reader button in the header or press `Ctrl+Shift+T` to switch between the reader and the terminal. The choice holds for every Claude session, in every window, and is kept across restarts.
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
-- Scroll up and the reader stays where you are while Claude writes. The round arrow button above the composer takes you back to the end.
+- Scroll up and the reader stays where you are while Claude writes. The arrow buttons in the right margin take you to your previous or next prompt. Below them, once you have scrolled away from the end, a third button takes you back to it.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
 - The new-page button next to the composer starts a new conversation, as `/clear` does. It works while Claude is idle.
 - Point at a code block in an answer and click the button in its corner to copy the code.
