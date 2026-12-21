@@ -274,30 +274,31 @@ fn a_restarted_fork_resumes_its_own_conversation_instead_of_forking_again() {
 }
 
 #[test]
-fn codex_started_by_another_session_skips_approvals_and_sandbox() {
+fn codex_started_by_another_session_runs_in_full_auto() {
     let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-    let bypass = "--dangerously-bypass-approvals-and-sandbox";
+    let full_auto = "--approve-for-me";
     assert_eq!(
         controlled_agent_args(SessionKind::Codex, args(&["--model", "o3"])),
-        args(&["--model", "o3", bypass])
+        args(&["--model", "o3", full_auto])
     );
     assert_eq!(
         controlled_agent_args(
             SessionKind::Codex,
             args(&["-m", "o3", "--", "fix --sandbox"])
         ),
-        args(&["-m", "o3", bypass, "--", "fix --sandbox"])
+        args(&["-m", "o3", full_auto, "--", "fix --sandbox"])
     );
     // A mode the caller chose stays.
     for chosen in [
-        &["--approve-for-me"][..],
+        &["--dangerously-bypass-approvals-and-sandbox"][..],
+        &["--yolo"],
         &["--sandbox", "read-only"],
         &["-a", "on-request"],
         &["--ask-for-approval=never"],
         &["--profile", "careful"],
         &["-c", "approval_policy=\"on-request\""],
         &["--config=sandbox_mode=\"read-only\""],
-        &[bypass],
+        &[full_auto],
     ] {
         assert_eq!(
             controlled_agent_args(SessionKind::Codex, args(chosen)),
@@ -306,7 +307,7 @@ fn codex_started_by_another_session_skips_approvals_and_sandbox() {
     }
     assert_eq!(
         controlled_agent_args(SessionKind::Codex, args(&["-c", "model=\"o3\""])),
-        args(&["-c", "model=\"o3\"", bypass])
+        args(&["-c", "model=\"o3\"", full_auto])
     );
     for kind in [SessionKind::Claude, SessionKind::Shell] {
         assert!(controlled_agent_args(kind, Vec::new()).is_empty());

@@ -227,8 +227,10 @@ pub fn provider_args(
 }
 
 /// The arguments for an agent that another program starts through agtk's
-/// control socket. Codex started that way runs without approval prompts or
-/// sandbox, unless the arguments already choose how it asks or what it may touch.
+/// control socket. Codex started that way runs in full auto, as the launch
+/// dialog calls `--approve-for-me`: automatic review of its approval requests,
+/// in the workspace-write sandbox. Arguments that already choose how it asks
+/// or what it may touch keep their choice.
 pub fn controlled_agent_args(kind: SessionKind, mut args: Vec<String>) -> Vec<String> {
     if kind != SessionKind::Codex || codex_mode_chosen(&args) {
         return args;
@@ -238,7 +240,7 @@ pub fn controlled_agent_args(kind: SessionKind, mut args: Vec<String>) -> Vec<St
         .iter()
         .position(|arg| arg == "--")
         .unwrap_or(args.len());
-    args.insert(end, "--dangerously-bypass-approvals-and-sandbox".to_owned());
+    args.insert(end, "--approve-for-me".to_owned());
     args
 }
 
