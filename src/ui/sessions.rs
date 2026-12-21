@@ -661,23 +661,47 @@ impl Workspace {
             return;
         };
         let id = self.next_session_id(params.kind);
-        let position = placement.and_then(|p| p.position).unwrap_or_else(|| {
-            self.sessions
-                .borrow()
-                .values()
-                .map(|s| s.record.position)
-                .max()
-                .unwrap_or(-1)
-                + 1
-        });
+        let position = placement
+            .as_ref()
+            .and_then(|p| p.position)
+            .unwrap_or_else(|| {
+                self.sessions
+                    .borrow()
+                    .values()
+                    .map(|s| s.record.position)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1
+            });
         // A relaunched pinned session goes back to its panel, not to the main area.
-        let pin = placement.is_some_and(|p| p.pin);
+        let pin = placement.as_ref().is_some_and(|p| p.pin);
         // In focus mode a new session shows; one that replaces a hidden one stays hidden.
-        let join_focus = !placement.is_some_and(|p| p.hidden);
+        let join_focus = !placement.as_ref().is_some_and(|p| p.hidden);
         // A background launch still fills an empty view, so the first row shows.
-        let select =
-            !pin && (placement.is_none_or(|p| p.select) || self.selected_session_id().is_none());
-        let unattended = placement.is_some_and(|p| p.unattended);
+        let select = !pin
+            && (placement.as_ref().is_none_or(|p| p.select)
+                || self.selected_session_id().is_none());
+        let unattended = placement.as_ref().is_some_and(|p| p.unattended);
+        // A relaunch keeps who started the row; a new session asked for from
+        // another one records that one.
+        let started_by = placement
+            .as_ref()
+            .and_then(|p| p.started_by.clone())
+            .or_else(|| {
+                pending
+                    .as_ref()
+                    .filter(|pending| {
+                        matches!(
+                            pending.request.command,
+                            ControlCommand::SessionCreate(_)
+                                | ControlCommand::SessionFork(_)
+                                | ControlCommand::AgentRestore(_)
+                                | ControlCommand::PrLaunchReview(_)
+                        )
+                    })
+                    .and_then(|pending| pending.request.origin_session_id.clone())
+                    .filter(|origin| self.sessions.borrow().contains_key(origin))
+            });
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
         let paths = self.paths.clone();
         let host_binary = self.host_binary.clone();
@@ -705,6 +729,7 @@ impl Workspace {
                 record.worktree_path = plan.worktree_path;
                 record.conversation_id = conversation_id;
                 record.position = position;
+                record.started_by = started_by;
                 record.state = SessionState::Reconnecting;
                 store.save_session(&record)?;
                 let mut hook_args: Vec<OsString> = if record.kind == SessionKind::Claude {
@@ -1901,7 +1926,7 @@ fn wheel_events(
 
 /// Where a new session goes and whether it takes the selection. A relaunch
 /// keeps the row it replaces; a review stays out of the way.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct Placement {
     /// `None` appends the row after the last one.
     pub(super) position: Option<i64>,
@@ -1913,6 +1938,8 @@ pub(super) struct Placement {
     /// No window started it, so it shows in the window whose focus holds its
     /// project, when one does.
     pub(super) unattended: bool,
+    /// The session that started the one this replaces, which a relaunch keeps.
+    pub(super) started_by: Option<String>,
 }
 
 impl Placement {
@@ -1924,14 +1951,19 @@ impl Placement {
             pin: false,
             hidden: false,
             unattended: false,
+            started_by: None,
         }
     }
 
     /// A background launch that agtk starts on its own, such as an automatic PR review.
     pub(super) const fn unattended() -> Self {
         Self {
+            position: None,
+            select: false,
+            pin: false,
+            hidden: false,
             unattended: true,
-            ..Self::in_background()
+            started_by: None,
         }
     }
 }

@@ -42,8 +42,8 @@ impl QueueGroup {
         Self::Parked,
     ];
 
-    /// `pr` is what the session's own pull request says, when it has one.
-    pub(super) fn of(record: &SessionRecord, pr: Option<PrTurn>) -> Self {
+    /// `facts` is what agtk knows about whom the session waits on.
+    pub(super) fn of(record: &SessionRecord, facts: QueueFacts) -> Self {
         if record.is_parked() {
             Self::Parked
         } else if !status_ui::is_agent(record.kind) {
@@ -53,13 +53,13 @@ impl QueueGroup {
             SessionState::Busy | SessionState::Running | SessionState::Reconnecting
         ) {
             Self::Working
-        } else if let Some(mark) = record.turn_mark.filter(|mark| mark_holds(mark, pr)) {
+        } else if let Some(mark) = record.turn_mark.filter(|mark| mark_holds(mark, facts)) {
             if mark.on_others {
                 Self::WaitingOnOthers
             } else {
                 Self::YourTurn
             }
-        } else if record.state == SessionState::Idle && pr.is_some_and(|pr| pr.waits_on_others) {
+        } else if record.state == SessionState::Idle && facts.waits_on_others() {
             // Only once the agent's last turn was seen: a new one is the user's to read.
             Self::WaitingOnOthers
         } else {
@@ -138,13 +138,69 @@ impl PrTurn {
     }
 }
 
-/// Whether the user's mark still says whose move it is: it ends once the PR
-/// it was set with saw review activity after it, or left the session.
-pub(super) fn mark_holds(mark: &TurnMark, pr: Option<PrTurn>) -> bool {
-    match mark.pr_id {
-        Some(id) => pr.is_some_and(|pr| pr.id == id && pr.activity_at <= mark.at),
-        None => true,
+/// What agtk knows about whom a session waits on, besides the session itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct QueueFacts {
+    /// The pull request linked to the session.
+    pub(super) pr: Option<PrTurn>,
+    /// A session this one started through agtk is still at work.
+    pub(super) started_working: bool,
+    /// When a session this one started last stopped work, in Unix milliseconds.
+    pub(super) started_done_at: u64,
+}
+
+impl QueueFacts {
+    /// Someone else has the move: the reviewers of the user's own PR, or a
+    /// session this one started.
+    fn waits_on_others(self) -> bool {
+        self.started_working || self.pr.is_some_and(|pr| pr.waits_on_others)
     }
+
+    /// The latest news from others: on the user's own PR, or a started
+    /// session that finished.
+    fn news_at(self) -> u64 {
+        self.pr
+            .map_or(0, PrTurn::own_activity_at)
+            .max(self.started_done_at)
+    }
+
+    /// Counts in `started`, a session this one started.
+    pub(super) fn add_started(&mut self, started: &SessionRecord) {
+        if !status_ui::is_agent(started.kind) {
+            return;
+        }
+        let at_work = !started.is_parked()
+            && matches!(
+                started.state,
+                SessionState::Busy
+                    | SessionState::Running
+                    | SessionState::Waiting
+                    | SessionState::Reconnecting
+            );
+        if at_work {
+            self.started_working = true;
+        } else {
+            let done_at = if started.state == SessionState::Exited {
+                status_ui::state_since(started)
+            } else {
+                turn_waiting_since(started)
+            };
+            self.started_done_at = self.started_done_at.max(done_at);
+        }
+    }
+}
+
+/// Whether the user's mark still says whose move it is: it ends once the PR
+/// it was set with saw review activity after it, or left the session, or a
+/// session this one started finished after it.
+pub(super) fn mark_holds(mark: &TurnMark, facts: QueueFacts) -> bool {
+    let pr_holds = match mark.pr_id {
+        Some(id) => facts
+            .pr
+            .is_some_and(|pr| pr.id == id && pr.activity_at <= mark.at),
+        None => true,
+    };
+    pr_holds && facts.started_done_at <= mark.at
 }
 
 /// What the user's mark becomes as a session goes to `next`: work for the
@@ -167,15 +223,16 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
         .unwrap_or_else(|| status_ui::state_since(record))
 }
 
-/// Since when the session waits where the queue lists it. Review news on
-/// its PR starts the wait over, as a new turn does.
-pub(super) fn queue_since(record: &SessionRecord, pr: Option<PrTurn>) -> u64 {
-    match QueueGroup::of(record, pr) {
+/// Since when the session waits where the queue lists it. News from others,
+/// on its PR or from a session it started, starts the wait over, as a new
+/// turn does.
+pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
+    match QueueGroup::of(record, facts) {
         QueueGroup::YourTurn | QueueGroup::WaitingOnOthers => {
             // A mark the user set starts the wait where they handed the move over.
-            match record.turn_mark.filter(|mark| mark_holds(mark, pr)) {
+            match record.turn_mark.filter(|mark| mark_holds(mark, facts)) {
                 Some(mark) => mark.at,
-                None => turn_waiting_since(record).max(pr.map_or(0, PrTurn::own_activity_at)),
+                None => turn_waiting_since(record).max(facts.news_at()),
             }
         }
         QueueGroup::Working => status_ui::state_since(record),
@@ -185,10 +242,10 @@ pub(super) fn queue_since(record: &SessionRecord, pr: Option<PrTurn>) -> u64 {
 }
 
 /// The Queue view's order: by group, then the longest waiting first.
-pub(super) fn queue_rank(record: &SessionRecord, pr: Option<PrTurn>) -> (QueueGroup, u64, i64) {
+pub(super) fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {
     (
-        QueueGroup::of(record, pr),
-        queue_since(record, pr),
+        QueueGroup::of(record, facts),
+        queue_since(record, facts),
         record.position,
     )
 }
@@ -351,13 +408,17 @@ impl Workspace {
     /// The sessions this window lists, per queue group in queue order. Groups
     /// without sessions are left out.
     pub(super) fn queue_groups(&self) -> Vec<(QueueGroup, Vec<String>)> {
+        let facts = self.queue_facts();
         let sessions = self.sessions.borrow();
         let mut ranked = sessions
             .values()
             .filter(|session| !self.focus_hides(&session.record.id))
             .map(|session| {
-                let pr = self.session_pr_turn(&session.record);
-                (queue_rank(&session.record, pr), session.record.id.clone())
+                let facts = facts.get(&session.record.id).copied().unwrap_or_default();
+                (
+                    queue_rank(&session.record, facts),
+                    session.record.id.clone(),
+                )
             })
             .collect::<Vec<_>>();
         ranked.sort();
@@ -379,7 +440,36 @@ impl Workspace {
     /// Where the session stands in the queue now.
     pub(super) fn queue_group_of(&self, id: &str) -> Option<QueueGroup> {
         let record = self.sessions.borrow().get(id)?.record.clone();
-        Some(QueueGroup::of(&record, self.session_pr_turn(&record)))
+        let facts = self.queue_facts().remove(id).unwrap_or_default();
+        Some(QueueGroup::of(&record, facts))
+    }
+
+    /// What agtk knows about whom each session waits on, by session id: the
+    /// pull request linked to it and the sessions it started.
+    fn queue_facts(&self) -> HashMap<String, QueueFacts> {
+        let sessions = self.sessions.borrow();
+        let mut facts = sessions
+            .values()
+            .map(|session| {
+                let pr = self.session_pr_turn(&session.record);
+                (
+                    session.record.id.clone(),
+                    QueueFacts {
+                        pr,
+                        ..QueueFacts::default()
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        for session in sessions.values() {
+            if let Some(starter) = session.record.started_by.as_deref()
+                && starter != session.record.id
+                && let Some(starter_facts) = facts.get_mut(starter)
+            {
+                starter_facts.add_started(&session.record);
+            }
+        }
+        facts
     }
 
     /// Whether the user can drag `dragged` into `group`: between Your Turn and
@@ -464,6 +554,7 @@ impl Workspace {
     /// for the project list.
     pub(super) fn show_queue_captions(&self) {
         let is_queue = self.queue.is_queue.get();
+        let facts = self.queue_facts();
         for session in self.sessions.borrow().values() {
             let Some(row) = session.row(self.window_id) else {
                 continue;
@@ -473,17 +564,18 @@ impl Workspace {
                 .flatten();
             row.project_label.set_text(prefix.as_deref().unwrap_or(""));
             row.project_label.set_visible(prefix.is_some());
-            let pr = self.session_pr_turn(&session.record);
-            let shows_age = is_queue && QueueGroup::of(&session.record, pr).shows_age();
+            let facts = facts.get(&session.record.id).copied().unwrap_or_default();
+            let shows_age = is_queue && QueueGroup::of(&session.record, facts).shows_age();
             row.age_label.set_visible(shows_age);
             if shows_age {
-                refresh_age_label(&row.age_label, &session.record, pr);
+                refresh_age_label(&row.age_label, &session.record, facts);
             }
         }
     }
 
     /// Keeps the shown waiting times current.
     pub(super) fn refresh_age_labels(&self) {
+        let mut facts = None;
         for session in self.sessions.borrow().values() {
             let rows = session
                 .all_rows()
@@ -492,9 +584,10 @@ impl Workspace {
             if rows.is_empty() {
                 continue;
             }
-            let pr = self.session_pr_turn(&session.record);
+            let facts = facts.get_or_insert_with(|| self.queue_facts());
+            let facts = facts.get(&session.record.id).copied().unwrap_or_default();
             for row in rows {
-                refresh_age_label(&row.age_label, &session.record, pr);
+                refresh_age_label(&row.age_label, &session.record, facts);
             }
         }
     }
@@ -832,7 +925,8 @@ impl Workspace {
             .values()
             .filter(|session| {
                 session.record.waiting_since.is_none()
-                    && QueueGroup::of(&session.record, None) == QueueGroup::YourTurn
+                    && QueueGroup::of(&session.record, QueueFacts::default())
+                        == QueueGroup::YourTurn
             })
             .filter_map(|session| {
                 let provider = AgentProvider::from_kind(session.record.kind)?;
@@ -934,8 +1028,8 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     }
 }
 
-fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, pr: Option<PrTurn>) {
-    let text = status_ui::elapsed_since(queue_since(record, pr));
+fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, facts: QueueFacts) {
+    let text = status_ui::elapsed_since(queue_since(record, facts));
     if label.text() != text {
         label.set_text(&text);
     }
@@ -944,9 +1038,22 @@ fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, pr: Option<PrTu
 #[cfg(test)]
 mod tests {
     use super::{
-        PrTurn, QueueGroup, can_park, mark_holds, queue_rank, row_title, turn_mark_after,
-        waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, mark_holds, queue_rank, row_title,
+        turn_mark_after, waiting_since_after,
     };
+
+    const NONE: QueueFacts = QueueFacts {
+        pr: None,
+        started_working: false,
+        started_done_at: 0,
+    };
+
+    fn with_pr(pr: PrTurn) -> QueueFacts {
+        QueueFacts {
+            pr: Some(pr),
+            ..NONE
+        }
+    }
     use crate::azure::AzurePr;
     use crate::persist::{SessionRecord, TurnMark};
     use crate::session::{SessionKind, SessionState};
@@ -965,30 +1072,30 @@ mod tests {
     #[test]
     fn sessions_fall_in_groups_by_what_they_wait_for() {
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Ready), None),
+            QueueGroup::of(&agent("a", SessionState::Ready), NONE),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Idle), None),
+            QueueGroup::of(&agent("a", SessionState::Idle), NONE),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Waiting), None),
+            QueueGroup::of(&agent("a", SessionState::Waiting), NONE),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Exited), None),
+            QueueGroup::of(&agent("a", SessionState::Exited), NONE),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Busy), None),
+            QueueGroup::of(&agent("a", SessionState::Busy), NONE),
             QueueGroup::Working
         );
         let shell = SessionRecord::discovered("s", PathBuf::from("/unused"));
-        assert_eq!(QueueGroup::of(&shell, None), QueueGroup::Terminals);
+        assert_eq!(QueueGroup::of(&shell, NONE), QueueGroup::Terminals);
         let mut parked = agent("p", SessionState::Exited);
         parked.parked_at = Some(5);
-        assert_eq!(QueueGroup::of(&parked, None), QueueGroup::Parked);
+        assert_eq!(QueueGroup::of(&parked, NONE), QueueGroup::Parked);
         for group in QueueGroup::ALL {
             assert_eq!(QueueGroup::parse(group.name()), Some(group));
         }
@@ -1004,7 +1111,7 @@ mod tests {
         old.position = 1;
         let busy = agent("busy", SessionState::Busy);
         let mut ranks = [&recent, &busy, &old]
-            .map(|record| (queue_rank(record, None), record.id.clone()))
+            .map(|record| (queue_rank(record, NONE), record.id.clone()))
             .to_vec();
         ranks.sort();
         let order = ranks.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
@@ -1024,8 +1131,8 @@ mod tests {
 
     #[test]
     fn an_own_pr_out_for_review_waits_on_others_once_the_turn_was_seen() {
-        let pr = Some(PrTurn::of(&own_pr(&[]), false));
-        assert!(pr.is_some_and(|pr| pr.waits_on_others));
+        let pr = with_pr(PrTurn::of(&own_pr(&[]), false));
+        assert!(pr.waits_on_others());
         let seen = agent("a", SessionState::Idle);
         assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::WaitingOnOthers);
         // A new turn, or a question, is the user's to read first.
@@ -1056,12 +1163,12 @@ mod tests {
             PrTurn::of(&draft, false),
             PrTurn::of(&merged, false),
         ] {
-            assert_eq!(QueueGroup::of(&seen, Some(pr)), QueueGroup::YourTurn);
+            assert_eq!(QueueGroup::of(&seen, with_pr(pr)), QueueGroup::YourTurn);
         }
         // Someone else's PR is not the user's to wait on, nor does it set their wait.
         let mut theirs = own_pr(&[]);
         theirs.is_own_author = false;
-        let theirs = Some(PrTurn::of(&theirs, false));
+        let theirs = with_pr(PrTurn::of(&theirs, false));
         assert_eq!(QueueGroup::of(&seen, theirs), QueueGroup::YourTurn);
         let mut early = agent("a", SessionState::Idle);
         early.waiting_since = Some(200);
@@ -1072,7 +1179,7 @@ mod tests {
     fn a_dragged_session_waits_until_its_pr_has_news_after_the_drag() {
         let mut review = own_pr(&[]);
         review.is_own_author = false;
-        let quiet = Some(PrTurn::of(&review, false));
+        let quiet = with_pr(PrTurn::of(&review, false));
         let mut session = agent("a", SessionState::Idle);
         session.turn_mark = Some(TurnMark {
             on_others: true,
@@ -1083,10 +1190,10 @@ mod tests {
         assert_eq!(queue_rank(&session, quiet).1, 400);
         // The author answers after the drag: it is the user's move again.
         review.latest_review_at = 500;
-        let answered = Some(PrTurn::of(&review, false));
+        let answered = with_pr(PrTurn::of(&review, false));
         assert_eq!(QueueGroup::of(&session, answered), QueueGroup::YourTurn);
         // The PR closed and left the session.
-        assert_eq!(QueueGroup::of(&session, None), QueueGroup::YourTurn);
+        assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::YourTurn);
         // Without a PR the mark lasts until the agent moves.
         let mut colleague = agent("b", SessionState::Idle);
         colleague.turn_mark = Some(TurnMark {
@@ -1095,7 +1202,7 @@ mod tests {
             pr_id: None,
         });
         assert_eq!(
-            QueueGroup::of(&colleague, None),
+            QueueGroup::of(&colleague, NONE),
             QueueGroup::WaitingOnOthers
         );
         let mark = colleague.turn_mark.as_ref().unwrap();
@@ -1104,7 +1211,7 @@ mod tests {
 
     #[test]
     fn taking_an_own_pr_back_keeps_it_in_your_turn() {
-        let waiting = Some(PrTurn::of(&own_pr(&[]), false));
+        let waiting = with_pr(PrTurn::of(&own_pr(&[]), false));
         let mut session = agent("a", SessionState::Idle);
         session.turn_mark = Some(TurnMark {
             on_others: false,
@@ -1112,6 +1219,57 @@ mod tests {
             pr_id: Some(7),
         });
         assert_eq!(QueueGroup::of(&session, waiting), QueueGroup::YourTurn);
+    }
+
+    #[test]
+    fn a_session_waits_on_others_while_one_it_started_works() {
+        let mut review = agent("review", SessionState::Busy);
+        review.started_by = Some("lead".to_owned());
+        let mut facts = NONE;
+        facts.add_started(&review);
+        let mut lead = agent("lead", SessionState::Idle);
+        lead.waiting_since = Some(100);
+        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::WaitingOnOthers);
+        assert_eq!(queue_rank(&lead, facts).1, 100);
+        // A new turn of its own is the user's to read first.
+        let fresh = agent("lead", SessionState::Ready);
+        assert_eq!(QueueGroup::of(&fresh, facts), QueueGroup::YourTurn);
+        // Asking for permission is still work the lead waits on.
+        let mut asks = agent("review", SessionState::Waiting);
+        asks.started_by = Some("lead".to_owned());
+        let mut facts = NONE;
+        facts.add_started(&asks);
+        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::WaitingOnOthers);
+    }
+
+    #[test]
+    fn a_finished_started_session_hands_the_move_back_from_then() {
+        let mut review = agent("review", SessionState::Ready);
+        review.waiting_since = Some(500);
+        let mut facts = NONE;
+        facts.add_started(&review);
+        let mut lead = agent("lead", SessionState::Idle);
+        lead.waiting_since = Some(100);
+        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::YourTurn);
+        assert_eq!(queue_rank(&lead, facts).1, 500);
+        // A shell it opened, or a parked agent, is no work it waits on.
+        let shell = SessionRecord::discovered("s", PathBuf::from("/unused"));
+        let mut parked = agent("p", SessionState::Busy);
+        parked.parked_at = Some(1);
+        let mut facts = NONE;
+        facts.add_started(&shell);
+        facts.add_started(&parked);
+        assert!(!facts.started_working);
+        // A drag before the started session finished gives way to that news.
+        let mut marked = agent("lead", SessionState::Idle);
+        marked.turn_mark = Some(TurnMark {
+            on_others: true,
+            at: 400,
+            pr_id: None,
+        });
+        let mut facts = NONE;
+        facts.add_started(&review);
+        assert_eq!(QueueGroup::of(&marked, facts), QueueGroup::YourTurn);
     }
 
     #[test]

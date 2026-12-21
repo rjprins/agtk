@@ -110,6 +110,8 @@ pub struct SessionSummary {
     pub parked_at: Option<u64>,
     /// When the agent's last turn ended; looking at the session leaves it alone.
     pub waiting_since: Option<u64>,
+    /// The session whose agent started this one through agtk.
+    pub started_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

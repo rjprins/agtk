@@ -57,6 +57,10 @@ pub struct SessionRecord {
     /// The user's own call, from dragging the session in the queue, on whose move it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_mark: Option<TurnMark>,
+    /// The session whose agent started this one through agtk, such as a review
+    /// it asked for. That session waits on others while this one works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
 }
 
 /// Whose move a session is, as the user set it by hand. It lasts until the
@@ -95,6 +99,7 @@ impl SessionRecord {
             parked_at: None,
             waiting_since: None,
             turn_mark: None,
+            started_by: None,
         }
     }
 
