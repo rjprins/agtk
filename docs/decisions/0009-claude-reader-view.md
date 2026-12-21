@@ -47,3 +47,10 @@ Decisions:
    sessions, and permissions, questions and the menus would have to be rebuilt.
    Reasons to look again: the `/rewind` menu proves too fragile, or opening the
    terminal for permissions becomes the main annoyance.
+10. Up and Down in the composer go through Claude Code's own prompt history
+    (`history.jsonl` in its config directory), not the prompts in the
+    transcript or agtk's history of the session. That is the list Up gives in
+    Claude's terminal: it outlives `/clear` and an agtk restart, and holds
+    the project's other conversations too. As Claude does, the conversation's
+    own prompts come first, and the pasted text that Claude keeps apart is
+    put back in.

@@ -1,6 +1,7 @@
 //! A reader view of a Claude Code conversation, built from its transcript.
 
 pub mod markdown;
+pub mod prompt_history;
 pub mod rewind;
 pub mod transcript;
 

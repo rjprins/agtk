@@ -19,10 +19,10 @@ use super::{SessionState, Workspace, emacs_keys};
 use crate::control::{CreateSessionParams, SessionKind};
 use crate::file_links::{self, FileLink};
 use crate::providers::DiscoveryRoots;
-use crate::reader::find_claude_transcript;
 use crate::reader::markdown::{self, FileHref, MdBlock};
 use crate::reader::rewind::Target;
 use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript};
+use crate::reader::{find_claude_transcript, prompt_history};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// How often to look for a transcript that does not exist yet.
@@ -91,6 +91,8 @@ type LinkCallback = Box<dyn Fn(&str, bool)>;
 #[derive(Default)]
 struct Callbacks {
     conversation: Option<Box<dyn Fn() -> Option<String>>>,
+    /// The directory Claude was started in, which its prompt history goes by.
+    project: Option<Box<dyn Fn() -> Option<PathBuf>>>,
     submit: Option<TextCallback>,
     resend: Option<Box<dyn Fn(Edited)>>,
     run_command: Option<TextCallback>,
@@ -125,6 +127,16 @@ struct Edit {
     draft: String,
     /// Claude is going back to it.
     sending: bool,
+}
+
+/// Earlier prompts brought back into the composer with Up and Down.
+struct Recall {
+    /// Newest first.
+    prompts: Vec<String>,
+    /// How far back the composer is: 1 shows the newest prompt.
+    back: usize,
+    /// What the composer held before.
+    draft: String,
 }
 
 struct Rendered {
@@ -164,6 +176,10 @@ struct Inner {
     edit_label: gtk::Label,
     edit_cancel: gtk::Button,
     edit: RefCell<Option<Edit>>,
+    recall: RefCell<Option<Recall>>,
+    /// Keeps the end of a prompt brought back with Down in view while the
+    /// composer resizes to it; any key ends it.
+    composer_to_end: Cell<bool>,
     state: Cell<SessionState>,
     new_conversation: gtk::Button,
     hide_activity: gtk::ToggleButton,
@@ -387,6 +403,8 @@ impl Reader {
             edit_label,
             edit_cancel,
             edit: RefCell::default(),
+            recall: RefCell::default(),
+            composer_to_end: Cell::new(false),
             state: Cell::new(SessionState::Running),
             new_conversation,
             hide_activity,
@@ -524,6 +542,7 @@ impl Reader {
             if composing.get() {
                 return glib::Propagation::Proceed;
             }
+            inner.composer_to_end.set(false);
             let plain = !modifiers.intersects(gtk::accelerator_get_default_mod_mask());
             match key {
                 gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if plain => {
@@ -540,11 +559,35 @@ impl Reader {
                     }
                     glib::Propagation::Stop
                 }
+                gtk::gdk::Key::Up | gtk::gdk::Key::KP_Up
+                    if plain && Reader(inner.clone()).recall(true) =>
+                {
+                    glib::Propagation::Stop
+                }
+                gtk::gdk::Key::Down | gtk::gdk::Key::KP_Down
+                    if plain && Reader(inner.clone()).recall(false) =>
+                {
+                    glib::Propagation::Stop
+                }
                 _ => glib::Propagation::Proceed,
             }
         });
         self.0.composer.add_controller(keys);
         emacs_keys::install(&self.0.composer);
+
+        // The composer grows to a prompt brought back only after the text view
+        // has laid it out, so the end is scrolled to as its size changes.
+        if let Some(adjustment) = self.0.composer.vadjustment() {
+            let weak = Rc::downgrade(&self.0);
+            adjustment.connect_changed(move |adjustment| {
+                if weak
+                    .upgrade()
+                    .is_some_and(|inner| inner.composer_to_end.get())
+                {
+                    adjustment.set_value(adjustment.upper() - adjustment.page_size());
+                }
+            });
+        }
 
         let weak = Rc::downgrade(&self.0);
         self.0.edit_cancel.connect_clicked(move |_| {
@@ -634,6 +677,97 @@ impl Reader {
             .into()
     }
 
+    /// Brings back the prompt before the one in the composer, or with `older`
+    /// false the one after it, as Up and Down do in Claude's terminal. They
+    /// do so only from the composer's first or last line, so they still move
+    /// within a longer message. The prompts are Claude's history for the
+    /// project, this conversation's first; past the newest is the draft.
+    /// Returns whether the composer changed.
+    fn recall(&self, older: bool) -> bool {
+        let inner = &self.0;
+        if inner.edit.borrow().is_some() {
+            return false;
+        }
+        let composer = &inner.composer;
+        let buffer = composer.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        let edge = if older {
+            buffer.start_iter()
+        } else {
+            buffer.end_iter()
+        };
+        // Characters on one display line share the top of their rectangle.
+        if composer.iter_location(&cursor).y() != composer.iter_location(&edge).y() {
+            return false;
+        }
+        let mut recall = inner.recall.borrow_mut();
+        if recall.is_none() && older {
+            *recall = Some(Recall {
+                prompts: self.prompt_history(),
+                back: 0,
+                draft: self.composer_text(),
+            });
+        }
+        let Some(state) = recall.as_mut() else {
+            return false;
+        };
+        let back = if older {
+            state.back + 1
+        } else {
+            state.back.saturating_sub(1)
+        };
+        let text = match back {
+            0 => Some(state.draft.clone()),
+            back => state.prompts.get(back - 1).cloned(),
+        };
+        // There is no older prompt.
+        let Some(text) = text else {
+            if state.back == 0 {
+                *recall = None;
+            }
+            return false;
+        };
+        state.back = back;
+        if back == 0 {
+            *recall = None;
+        }
+        drop(recall);
+        buffer.set_text(&text);
+        // Up leaves the cursor at the top and Down at the bottom, so holding
+        // either goes on through the prompts.
+        let place = if older {
+            buffer.start_iter()
+        } else {
+            buffer.end_iter()
+        };
+        buffer.place_cursor(&place);
+        inner.composer_to_end.set(!older);
+        true
+    }
+
+    /// The prompts sent in this session's project, newest first, this
+    /// conversation's before the rest.
+    fn prompt_history(&self) -> Vec<String> {
+        let inner = &self.0;
+        let project = inner
+            .callbacks
+            .borrow()
+            .project
+            .as_ref()
+            .and_then(|project| project());
+        let mut projects = project.into_iter().collect::<Vec<_>>();
+        // Claude goes by the directory as the system names it.
+        if let Some(real) = projects
+            .first()
+            .and_then(|project| project.canonicalize().ok())
+            .filter(|real| !projects.contains(real))
+        {
+            projects.push(real);
+        }
+        let conversation = inner.follow.borrow().conversation_id.clone();
+        prompt_history::load(&inner.claude_config_dir, &projects, conversation.as_deref())
+    }
+
     /// Puts an earlier prompt in the composer. Claude only goes back to it once
     /// the edited prompt is sent.
     fn start_edit(&self, id: &str, text: &str, images: &[Image]) {
@@ -655,6 +789,7 @@ impl Reader {
             return;
         }
         let draft = edit.map_or_else(|| self.composer_text(), |edit| edit.draft);
+        inner.recall.take();
         for image in images {
             let slot = self.add_attachment();
             if let Some(picture) = picture(image, ATTACHMENT_SIZE) {
@@ -876,6 +1011,7 @@ impl Reader {
         if let Some(callback) = self.0.callbacks.borrow().submit.as_ref() {
             callback(text.trim_end());
         }
+        self.0.recall.take();
         buffer.set_text("");
         self.clear_attachments();
         // Your own message always brings the view to the end.
@@ -1907,6 +2043,8 @@ impl Workspace {
         let reader = Reader::new(terminal_page, base_dir, self.reader_view.get());
         let conversation_workspace = self.clone();
         let conversation_id = id.to_owned();
+        let project_workspace = self.clone();
+        let project_id = id.to_owned();
         let submit_workspace = self.clone();
         let submit_id = id.to_owned();
         let paste_terminal = terminal.clone();
@@ -1932,6 +2070,13 @@ impl Workspace {
                     .borrow()
                     .get(&conversation_id)
                     .and_then(|session| session.record.conversation_id.clone())
+            })),
+            project: Some(Box::new(move || {
+                project_workspace
+                    .sessions
+                    .borrow()
+                    .get(&project_id)
+                    .and_then(|session| session.record.cwd.clone())
             })),
             submit: Some(Box::new(move |text| {
                 if submit_workspace
