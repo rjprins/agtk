@@ -268,6 +268,7 @@ impl Workspace {
             let now = now_millis();
             session.record.waiting_since =
                 queue_ui::waiting_since_after(previous, next, session.record.waiting_since, now);
+            session.record.turn_mark = queue_ui::turn_mark_after(next, session.record.turn_mark);
             session.record.state = next;
             session.record.state_changed_at = now;
             (session.record.clone(), previous)

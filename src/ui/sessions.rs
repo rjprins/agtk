@@ -1431,6 +1431,22 @@ impl Workspace {
                 return gtk::gdk::DragAction::empty();
             };
             let dragged = target.value().and_then(|value| value.get::<String>().ok());
+            // The queue keeps its own order: a drop there moves the session into this row's group.
+            if motion_workspace.queue.is_queue.get() {
+                let allowed = dragged.is_some_and(|dragged| {
+                    motion_workspace
+                        .queue_group_of(&motion_id)
+                        .is_some_and(|group| {
+                            motion_workspace.can_move_to_queue_group(&dragged, group)
+                        })
+                });
+                clear_drop_marks(&row);
+                if !allowed {
+                    return gtk::gdk::DragAction::empty();
+                }
+                row.add_css_class("drop-into");
+                return gtk::gdk::DragAction::MOVE;
+            }
             let allowed = dragged
                 .is_some_and(|dragged| motion_workspace.can_move_session(&dragged, &motion_id));
             if !allowed {
@@ -1457,6 +1473,18 @@ impl Workspace {
             let Ok(dragged) = value.get::<String>() else {
                 return false;
             };
+            if drop_workspace.queue.is_queue.get() {
+                let Some(group) = drop_workspace
+                    .queue_group_of(&drop_id)
+                    .filter(|group| drop_workspace.can_move_to_queue_group(&dragged, *group))
+                else {
+                    return false;
+                };
+                // The move rebuilds the sidebar, which can remove this row mid-drop.
+                let workspace = drop_workspace.clone();
+                glib::idle_add_local_once(move || workspace.move_to_queue_group(&dragged, group));
+                return true;
+            }
             drop_workspace.move_session(&dragged, &drop_id, drop_before(&row, y))
         });
         row.add_controller(target);
@@ -1984,6 +2012,7 @@ fn drop_before(row: &gtk::ListBoxRow, y: f64) -> bool {
 fn clear_drop_marks(row: &gtk::ListBoxRow) {
     row.remove_css_class("drop-above");
     row.remove_css_class("drop-below");
+    row.remove_css_class("drop-into");
 }
 
 fn focus_terminal_on_row_activation(row: &gtk::ListBoxRow, terminal: &vte::Terminal) {

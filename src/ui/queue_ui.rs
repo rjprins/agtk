@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::azure::PrAttention;
-use crate::persist::now_millis;
+use crate::persist::{TurnMark, now_millis};
 use crate::providers::AgentProvider;
 
 pub(super) const QUEUE_VIEW_PREFERENCE: &str = "sidebarQueueView";
@@ -53,12 +53,23 @@ impl QueueGroup {
             SessionState::Busy | SessionState::Running | SessionState::Reconnecting
         ) {
             Self::Working
+        } else if let Some(mark) = record.turn_mark.filter(|mark| mark_holds(mark, pr)) {
+            if mark.on_others {
+                Self::WaitingOnOthers
+            } else {
+                Self::YourTurn
+            }
         } else if record.state == SessionState::Idle && pr.is_some_and(|pr| pr.waits_on_others) {
             // Only once the agent's last turn was seen: a new one is the user's to read.
             Self::WaitingOnOthers
         } else {
             Self::YourTurn
         }
+    }
+
+    /// The two groups the user can drag a session between.
+    pub(super) const fn takes_drops(self) -> bool {
+        matches!(self, Self::YourTurn | Self::WaitingOnOthers)
     }
 
     pub(super) const fn name(self) -> &'static str {
@@ -91,32 +102,60 @@ impl QueueGroup {
     }
 }
 
-/// What a session's own pull request says about whose move it is.
+/// What the pull request linked to a session says about whose move it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct PrTurn {
-    /// Open and published, not approved, with no vote that asks for changes
-    /// and no review news the user has not seen: the reviewers have it.
+    pub(super) id: u64,
+    /// The user's own PR: open and published, not approved, with no vote
+    /// that asks for changes and no review news the user has not seen. The
+    /// reviewers have it. Someone else's PR never waits on others this way.
     pub(super) waits_on_others: bool,
     /// When the PR opened or last saw review activity, in Unix milliseconds.
     pub(super) activity_at: u64,
+    pub(super) is_own: bool,
 }
 
 impl PrTurn {
     /// `has_unseen_review` is review activity the user has not acknowledged.
-    /// Someone else's PR says nothing about the user's turn: it gives `None`.
-    pub(super) fn of(pull_request: &AzurePr, has_unseen_review: bool) -> Option<Self> {
-        if !pull_request.is_own_author {
-            return None;
-        }
-        let waits_on_others = pull_request.status == "active"
+    pub(super) fn of(pull_request: &AzurePr, has_unseen_review: bool) -> Self {
+        let waits_on_others = pull_request.is_own_author
+            && pull_request.status == "active"
             && !pull_request.is_draft
             && !has_unseen_review
             && pull_request.approvals() == 0
             && !pull_request.reviewer_votes.iter().any(|vote| *vote < 0);
-        Some(Self {
+        Self {
+            id: pull_request.id,
             waits_on_others,
             activity_at: pull_request.created_at.max(pull_request.latest_review_at),
-        })
+            is_own: pull_request.is_own_author,
+        }
+    }
+
+    /// The activity that counts for the user's wait: only on their own PR.
+    fn own_activity_at(self) -> u64 {
+        if self.is_own { self.activity_at } else { 0 }
+    }
+}
+
+/// Whether the user's mark still says whose move it is: it ends once the PR
+/// it was set with saw review activity after it, or left the session.
+pub(super) fn mark_holds(mark: &TurnMark, pr: Option<PrTurn>) -> bool {
+    match mark.pr_id {
+        Some(id) => pr.is_some_and(|pr| pr.id == id && pr.activity_at <= mark.at),
+        None => true,
+    }
+}
+
+/// What the user's mark becomes as a session goes to `next`: work for the
+/// agent, or a turn it ends, settles whose move it is again.
+pub(super) fn turn_mark_after(next: SessionState, mark: Option<TurnMark>) -> Option<TurnMark> {
+    match next {
+        SessionState::Busy
+        | SessionState::Running
+        | SessionState::Ready
+        | SessionState::Waiting => None,
+        _ => mark,
     }
 }
 
@@ -133,7 +172,11 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
 pub(super) fn queue_since(record: &SessionRecord, pr: Option<PrTurn>) -> u64 {
     match QueueGroup::of(record, pr) {
         QueueGroup::YourTurn | QueueGroup::WaitingOnOthers => {
-            turn_waiting_since(record).max(pr.map_or(0, |pr| pr.activity_at))
+            // A mark the user set starts the wait where they handed the move over.
+            match record.turn_mark.filter(|mark| mark_holds(mark, pr)) {
+                Some(mark) => mark.at,
+                None => turn_waiting_since(record).max(pr.map_or(0, PrTurn::own_activity_at)),
+            }
         }
         QueueGroup::Working => status_ui::state_since(record),
         QueueGroup::Terminals => 0,
@@ -328,8 +371,93 @@ impl Workspace {
                     .collect::<Vec<_>>();
                 (group, ids)
             })
-            .filter(|(_, ids)| !ids.is_empty())
+            // The two groups the user drags between stay, so either can take a drop.
+            .filter(|(group, ids)| !ids.is_empty() || group.takes_drops())
             .collect()
+    }
+
+    /// Where the session stands in the queue now.
+    pub(super) fn queue_group_of(&self, id: &str) -> Option<QueueGroup> {
+        let record = self.sessions.borrow().get(id)?.record.clone();
+        Some(QueueGroup::of(&record, self.session_pr_turn(&record)))
+    }
+
+    /// Whether the user can drag `dragged` into `group`: between Your Turn and
+    /// Waiting on Others, and only to the other one.
+    pub(super) fn can_move_to_queue_group(&self, dragged: &str, group: QueueGroup) -> bool {
+        self.queue_group_of(dragged)
+            .is_some_and(|from| from.takes_drops() && group.takes_drops() && from != group)
+    }
+
+    /// Puts the session in `group` by the user's own call, until something
+    /// happens to it; see `TurnMark`.
+    pub(super) fn move_to_queue_group(&self, id: &str, group: QueueGroup) {
+        if !self.can_move_to_queue_group(id, group) {
+            return;
+        }
+        let record = {
+            let mut sessions = self.sessions.borrow_mut();
+            let Some(session) = sessions.get_mut(id) else {
+                return;
+            };
+            let pr_id = self
+                .session_pr_cache
+                .borrow()
+                .get(id)
+                .map(|pull_request| pull_request.id);
+            session.record.turn_mark = Some(TurnMark {
+                on_others: group == QueueGroup::WaitingOnOthers,
+                at: now_millis(),
+                pr_id,
+            });
+            session.record.clone()
+        };
+        self.persist_record(record);
+        self.refresh_queue();
+    }
+
+    /// Lets a group header of the queue take a dragged session.
+    fn enable_queue_group_drop(&self, row: &gtk::ListBoxRow, group: QueueGroup) {
+        let target = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
+        target.set_preload(true);
+        let motion_workspace = self.clone();
+        target.connect_motion(move |target, _, _| {
+            let Some(row) = target.widget() else {
+                return gtk::gdk::DragAction::empty();
+            };
+            let allowed = target
+                .value()
+                .and_then(|value| value.get::<String>().ok())
+                .is_some_and(|dragged| motion_workspace.can_move_to_queue_group(&dragged, group));
+            if !allowed {
+                row.remove_css_class("drop-into");
+                return gtk::gdk::DragAction::empty();
+            }
+            row.add_css_class("drop-into");
+            gtk::gdk::DragAction::MOVE
+        });
+        target.connect_leave(|target| {
+            if let Some(row) = target.widget() {
+                row.remove_css_class("drop-into");
+            }
+        });
+        let drop_workspace = self.clone();
+        target.connect_drop(move |target, value, _, _| {
+            if let Some(row) = target.widget() {
+                row.remove_css_class("drop-into");
+            }
+            let Ok(dragged) = value.get::<String>() else {
+                return false;
+            };
+            if !drop_workspace.can_move_to_queue_group(&dragged, group) {
+                return false;
+            }
+            // The move rebuilds the sidebar, which can remove this row mid-drop.
+            let workspace = drop_workspace.clone();
+            glib::idle_add_local_once(move || workspace.move_to_queue_group(&dragged, group));
+            true
+        });
+        row.add_controller(target);
     }
 
     /// Shows the queue's extra captions on this window's rows, or hides them
@@ -381,7 +509,7 @@ impl Workspace {
             .as_deref()
             .and_then(|root| self.pr_attention(root, pull_request.id))
             == Some(PrAttention::Review);
-        PrTurn::of(pull_request, has_unseen_review)
+        Some(PrTurn::of(pull_request, has_unseen_review))
     }
 
     /// Heads one group of the Queue view; the parked group folds.
@@ -407,6 +535,14 @@ impl Workspace {
             contents.append(&label);
             contents.append(&count_label);
             row.set_child(Some(&contents));
+            if group.takes_drops() {
+                row.set_tooltip_text(Some(if group == QueueGroup::YourTurn {
+                    "Drag a session here when it is your move again"
+                } else {
+                    "Drag a session here while you wait on someone else"
+                }));
+                self.enable_queue_group_drop(&row, group);
+            }
             return row;
         }
         let icon = gtk::Image::from_icon_name(if is_expanded {
@@ -807,9 +943,12 @@ fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, pr: Option<PrTu
 
 #[cfg(test)]
 mod tests {
-    use super::{PrTurn, QueueGroup, can_park, queue_rank, row_title, waiting_since_after};
+    use super::{
+        PrTurn, QueueGroup, can_park, mark_holds, queue_rank, row_title, turn_mark_after,
+        waiting_since_after,
+    };
     use crate::azure::AzurePr;
-    use crate::persist::SessionRecord;
+    use crate::persist::{SessionRecord, TurnMark};
     use crate::session::{SessionKind, SessionState};
     use std::path::PathBuf;
 
@@ -885,7 +1024,7 @@ mod tests {
 
     #[test]
     fn an_own_pr_out_for_review_waits_on_others_once_the_turn_was_seen() {
-        let pr = PrTurn::of(&own_pr(&[]), false);
+        let pr = Some(PrTurn::of(&own_pr(&[]), false));
         assert!(pr.is_some_and(|pr| pr.waits_on_others));
         let seen = agent("a", SessionState::Idle);
         assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::WaitingOnOthers);
@@ -917,11 +1056,82 @@ mod tests {
             PrTurn::of(&draft, false),
             PrTurn::of(&merged, false),
         ] {
-            assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::YourTurn);
+            assert_eq!(QueueGroup::of(&seen, Some(pr)), QueueGroup::YourTurn);
         }
+        // Someone else's PR is not the user's to wait on, nor does it set their wait.
         let mut theirs = own_pr(&[]);
         theirs.is_own_author = false;
-        assert_eq!(PrTurn::of(&theirs, false), None);
+        let theirs = Some(PrTurn::of(&theirs, false));
+        assert_eq!(QueueGroup::of(&seen, theirs), QueueGroup::YourTurn);
+        let mut early = agent("a", SessionState::Idle);
+        early.waiting_since = Some(200);
+        assert_eq!(queue_rank(&early, theirs).1, 200);
+    }
+
+    #[test]
+    fn a_dragged_session_waits_until_its_pr_has_news_after_the_drag() {
+        let mut review = own_pr(&[]);
+        review.is_own_author = false;
+        let quiet = Some(PrTurn::of(&review, false));
+        let mut session = agent("a", SessionState::Idle);
+        session.turn_mark = Some(TurnMark {
+            on_others: true,
+            at: 400,
+            pr_id: Some(7),
+        });
+        assert_eq!(QueueGroup::of(&session, quiet), QueueGroup::WaitingOnOthers);
+        assert_eq!(queue_rank(&session, quiet).1, 400);
+        // The author answers after the drag: it is the user's move again.
+        review.latest_review_at = 500;
+        let answered = Some(PrTurn::of(&review, false));
+        assert_eq!(QueueGroup::of(&session, answered), QueueGroup::YourTurn);
+        // The PR closed and left the session.
+        assert_eq!(QueueGroup::of(&session, None), QueueGroup::YourTurn);
+        // Without a PR the mark lasts until the agent moves.
+        let mut colleague = agent("b", SessionState::Idle);
+        colleague.turn_mark = Some(TurnMark {
+            on_others: true,
+            at: 400,
+            pr_id: None,
+        });
+        assert_eq!(
+            QueueGroup::of(&colleague, None),
+            QueueGroup::WaitingOnOthers
+        );
+        let mark = colleague.turn_mark.as_ref().unwrap();
+        assert!(mark_holds(mark, answered));
+    }
+
+    #[test]
+    fn taking_an_own_pr_back_keeps_it_in_your_turn() {
+        let waiting = Some(PrTurn::of(&own_pr(&[]), false));
+        let mut session = agent("a", SessionState::Idle);
+        session.turn_mark = Some(TurnMark {
+            on_others: false,
+            at: 400,
+            pr_id: Some(7),
+        });
+        assert_eq!(QueueGroup::of(&session, waiting), QueueGroup::YourTurn);
+    }
+
+    #[test]
+    fn the_agent_moving_ends_the_users_mark() {
+        let mark = Some(TurnMark {
+            on_others: true,
+            at: 1,
+            pr_id: None,
+        });
+        for state in [
+            SessionState::Busy,
+            SessionState::Running,
+            SessionState::Ready,
+            SessionState::Waiting,
+        ] {
+            assert_eq!(turn_mark_after(state, mark), None);
+        }
+        // Looking at the session turns Ready into Idle: that is no move.
+        assert_eq!(turn_mark_after(SessionState::Idle, mark), mark);
+        assert_eq!(turn_mark_after(SessionState::Exited, mark), mark);
     }
 
     #[test]

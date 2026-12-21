@@ -54,6 +54,24 @@ pub struct SessionRecord {
     /// session leaves it alone; only new work for the agent moves it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<u64>,
+    /// The user's own call, from dragging the session in the queue, on whose move it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_mark: Option<TurnMark>,
+}
+
+/// Whose move a session is, as the user set it by hand. It lasts until the
+/// agent gets work or ends a turn, or until its pull request has news.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnMark {
+    /// True when the user handed the session to others, false when they took it back.
+    pub on_others: bool,
+    /// When they did, in Unix milliseconds.
+    pub at: u64,
+    /// The pull request linked to the session then: its review activity after
+    /// `at`, or its closing, ends the mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_id: Option<u64>,
 }
 
 impl SessionRecord {
@@ -76,6 +94,7 @@ impl SessionRecord {
             renamed: false,
             parked_at: None,
             waiting_since: None,
+            turn_mark: None,
         }
     }
 

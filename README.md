@@ -191,6 +191,7 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 - Queue groups the sessions by what they wait for. Your Turn lists the agents that finished a turn, ask something, or have no work yet, the one that waited longest at the top, with how long it has waited. Looking at a session does not reset that time: only work you give the agent does. Below it, Working lists the agents at work, Waiting on Others the agents whose pull request waits on reviewers, Terminals the shells and other programs, and Parked the parked sessions, folded.
 - A session goes to Waiting on Others on its own once you have seen the agent's last turn and its own Azure DevOps pull request is published, not approved, without a vote for changes and without review news you have not seen. It shows how long nothing has happened on the PR. It comes back to Your Turn on its own when there is news: new review comments, an approval, a vote for changes, back to draft, or completed or abandoned. A new turn of the agent brings it back too. A PR needing two approvals therefore comes back after the first one.
+- Drag a session between Your Turn and Waiting on Others to say yourself whose move it is, for example after you commented on someone else's PR. Drop it on the group's header or on a session in the group. Your choice lasts until the agent gets work or ends a turn, or until the session's PR has review activity after your drag or closes. Without a PR it lasts until you drag it back or the agent moves. The time shown then starts at your drag.
 - Next above the list, or `Ctrl+Shift+Space`, goes to the session that has waited on you longest. On one of those, it goes on to the next one. The [pinned session](#pinned-session) only counts while its turn is new or it asks something.
 - Turn on Go On After Sending in Preferences, under Appearance, to go to the session that waited longest each time you send an agent a message.
 - To park a session you want to pick up later, click the pause button on its row, which shows when you point at the row, or choose Park Session in its row menu. Its agent stops, and the row stays with "(parked)" after the name.
@@ -198,7 +199,7 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 - A parked session stays parked when agtk restarts or crashes, and agtk does not offer to resume it after a reboot. agtk saves the mark before it stops the agent. The session keeps its worktree in use, so closing another session there or a worktree cleanup leaves the worktree alone.
 - To pick it up again, click the play button on its row, choose Resume Parked Session in its row menu, or press Enter in its terminal. The agent resumes its conversation in the same row.
 - From the command line, run `agtkctl session park SESSION_ID` or `agtkctl session unpark SESSION_ID`. An agent can use the MCP tools `park_session` and `unpark_session`. `list_sessions` gives `parkedAt` and `waitingSince`.
-- The queue keeps its own order, so dragging sessions works only in the project list.
+- The queue keeps its own order. Dragging there only moves a session between Your Turn and Waiting on Others; to reorder sessions, use the project list.
 
 ### Reader view
 
