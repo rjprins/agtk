@@ -4,6 +4,14 @@ use agtk::ui;
 use std::os::unix::process::CommandExt;
 
 fn main() -> glib::ExitCode {
+    // GTK 4.24 aborts when an AT-SPI client walks the widget tree and finds an
+    // accessible without a context or root (g_error in its D-Bus reply). Handy
+    // triggers that walk on each dictation hotkey. agtk does not use AT-SPI,
+    // so leave accessibility off unless GTK_A11Y asks for it.
+    if std::env::var_os("GTK_A11Y").is_none() {
+        // SAFETY: no other thread runs yet, and GTK has not read the environment.
+        unsafe { std::env::set_var("GTK_A11Y", "none") };
+    }
     let instance = match InstanceName::from_environment() {
         Ok(instance) => instance,
         Err(error) => {
