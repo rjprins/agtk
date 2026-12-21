@@ -262,7 +262,7 @@ impl Reader {
             button
         };
         let previous_prompt = nav_button("go-up-symbolic", "Go to your previous prompt");
-        let next_prompt = nav_button("go-down-symbolic", "Go to your next prompt");
+        let next_prompt = nav_button("go-down-symbolic", "Go to your next prompt, or the end");
         let to_bottom = nav_button("go-bottom-symbolic", "Scroll to the end");
         // It keeps its place while hidden, so the buttons above never move
         // under the pointer.
@@ -1083,7 +1083,7 @@ impl Reader {
     }
 
     /// Scrolls your previous prompt, or with `earlier` false your next one,
-    /// to the top of the view.
+    /// to the top of the view. After the last prompt, the next stop is the end.
     fn go_to_prompt(&self, earlier: bool) {
         if let Some(stop) = self.prompt_stop(earlier) {
             self.0.scrolled.vadjustment().set_value(stop);
@@ -1104,13 +1104,14 @@ impl Reader {
     }
 
     /// The scroll positions that bring each of your prompts to the top of the
-    /// view, with a little of what came before it. While earlier messages
-    /// wait behind their button, the top of the conversation is one too.
+    /// view, with a little of what came before it. The end is one, so going
+    /// on past the last prompt leads back to it. While earlier messages wait
+    /// behind their button, the top of the conversation is one too.
     fn prompt_stops(&self) -> Vec<f64> {
         let inner = &self.0;
         let adjustment = inner.scrolled.vadjustment();
         let last = (adjustment.upper() - adjustment.page_size()).max(0.0);
-        let mut stops = Vec::new();
+        let mut stops = vec![last];
         if inner.first_shown.get() > 0 {
             stops.push(0.0);
         }
