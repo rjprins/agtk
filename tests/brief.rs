@@ -350,6 +350,14 @@ fn done_toggles_with_its_time_and_also_reads_and_hides() {
     );
     assert_eq!(undone.done_at, None);
     assert_eq!(brief.summary()["items"][0]["done"], false);
+
+    // Marking done never undoes it, and keeps the first time.
+    assert!(!brief.mark_done("missing", 4_000));
+    assert!(brief.mark_done("todoist:7", 4_000));
+    assert!(!brief.mark_done("todoist:7", 5_000));
+    let done = get(&brief, "todoist:7");
+    assert!(done.done && done.hidden);
+    assert_eq!(done.done_at, Some(4_000));
 }
 
 #[test]

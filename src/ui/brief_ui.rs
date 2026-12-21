@@ -26,6 +26,8 @@ pub(super) struct CommentDraft {
     /// What the box opened with, to tell whether the user typed anything.
     pub original: String,
     pub cursor: i32,
+    /// Opened with the comment-and-done button: saving also marks the item done.
+    pub marks_done: bool,
 }
 
 #[derive(Clone)]
@@ -94,7 +96,10 @@ impl Workspace {
             glib::ControlFlow::Continue
         });
         self.add_target_action("brief-comment", |workspace, id| {
-            workspace.open_brief_comment(id);
+            workspace.open_brief_comment(id, false);
+        });
+        self.add_target_action("brief-comment-done", |workspace, id| {
+            workspace.open_brief_comment(id, true);
         });
         self.add_target_action("brief-done", |workspace, id| {
             workspace.change_brief(|brief| brief.toggle_done(id, now_millis()));
@@ -224,8 +229,9 @@ impl Workspace {
         self.save_preference(PREFERENCE_KEY, value);
     }
 
-    /// Opens the item's comment box, or moves to the one already open.
-    fn open_brief_comment(&self, id: &str) {
+    /// Opens the item's comment box, or moves to the one already open. With
+    /// `marks_done`, saving the box also marks the item done.
+    fn open_brief_comment(&self, id: &str, marks_done: bool) {
         let original = {
             let brief = self.brief.borrow();
             let Some(item) = brief.items.iter().find(|item| item.id == id) else {
@@ -240,7 +246,9 @@ impl Workspace {
                 cursor: original.chars().count() as i32,
                 text: original.clone(),
                 original,
-            });
+                marks_done,
+            })
+            .marks_done |= marks_done;
         if let Some(focus) = GtkWindowExt::focus(&self.window)
             && !self.is_brief_comment(&focus)
         {
@@ -251,13 +259,14 @@ impl Workspace {
         self.focus_brief_comment();
     }
 
-    /// Saves the open box. Too long a comment keeps the box open, with its words.
+    /// Saves the open box, and marks the item done when the box was opened for
+    /// that. Too long a comment keeps the box open, with its words.
     fn save_brief_comment(&self, id: &str) {
-        let Some(text) = self
+        let Some((text, marks_done)) = self
             .brief_comment_drafts
             .borrow()
             .get(id)
-            .map(|draft| draft.text.clone())
+            .map(|draft| (draft.text.clone(), draft.marks_done))
         else {
             return;
         };
@@ -269,8 +278,9 @@ impl Workspace {
                 return;
             }
         };
+        let done = marks_done && self.brief.borrow_mut().mark_done(id, now_millis());
         self.close_brief_comment(id);
-        if changed {
+        if changed || done {
             self.save_brief();
         }
     }
@@ -334,14 +344,15 @@ impl Workspace {
     }
 
     /// The comment under an item: the open box, or else the pending comment.
+    /// A click on the row marks the item done, or undoes done.
     fn with_comment(&self, row: gtk::Box, item: &BriefItem) -> gtk::Box {
         let target = item.id.to_variant();
-        on_click(&row, &target);
+        on_click(&row, "win.brief-done", &target);
         row.set_cursor_from_name(Some("pointer"));
-        row.set_tooltip_text(Some(if item.comment.is_some() {
-            "Click to edit your comment"
+        row.set_tooltip_text(Some(if item.done {
+            "Done. Click to undo."
         } else {
-            "Click to comment. Your assistant reads it."
+            "Click to mark done and hide it. Your assistant completes the task."
         }));
         let entry = gtk::Box::new(gtk::Orientation::Vertical, 2);
         entry.set_widget_name(&item.id);
@@ -362,7 +373,7 @@ impl Workspace {
                 "Waiting for your assistant. Click to edit it; save it empty to remove it.",
             ));
             label.set_cursor_from_name(Some("pointer"));
-            on_click(&label, &target);
+            on_click(&label, "win.brief-comment", &target);
             entry.append(&label);
         }
         entry
@@ -443,7 +454,11 @@ impl Workspace {
             .child(&view)
             .build();
         field.add_css_class("brief-comment-box");
-        let hint = gtk::Label::new(Some("Enter saves, Shift+Enter adds a line, Esc closes"));
+        let hint = gtk::Label::new(Some(if draft.marks_done {
+            "Enter saves and marks done, Shift+Enter adds a line, Esc closes"
+        } else {
+            "Enter saves, Shift+Enter adds a line, Esc closes"
+        }));
         hint.set_xalign(0.0);
         hint.set_wrap(true);
         hint.add_css_class("caption");
@@ -687,9 +702,8 @@ fn hidden_row(item: &BriefItem) -> gtk::Box {
     text.set_tooltip_text(Some(&item.section));
     row.append(&text);
     // Undoing done brings a done item back, so it needs no unhide button.
-    if item.done {
-        row.append(&done_button(item));
-    } else {
+    row.append(&done_button(item));
+    if !item.done {
         let unhide = brief_button("view-reveal-symbolic", "Unhide");
         unhide.set_action_name(Some("win.brief-unhide"));
         unhide.set_action_target_value(Some(&item.id.to_variant()));
@@ -729,20 +743,24 @@ fn item_label(item: &BriefItem) -> gtk::Label {
     label
 }
 
+/// A done item's check mark, which undoes done. An open item gets the button
+/// that marks it done with a comment; a click on its row marks it done without.
 fn done_button(item: &BriefItem) -> gtk::Button {
-    let done = if item.done {
+    let button = if item.done {
         let button = brief_button("object-select-symbolic", "Done. Click to undo.");
         button.add_css_class("success");
+        button.set_action_name(Some("win.brief-done"));
         button
     } else {
-        brief_button(
-            "object-select-symbolic",
-            "Mark done and hide it. Your assistant completes the task.",
-        )
+        let button = brief_button(
+            "chat-message-new-symbolic",
+            "Mark done with a comment for your assistant",
+        );
+        button.set_action_name(Some("win.brief-comment-done"));
+        button
     };
-    done.set_action_name(Some("win.brief-done"));
-    done.set_action_target_value(Some(&item.id.to_variant()));
-    done
+    button.set_action_target_value(Some(&item.id.to_variant()));
+    button
 }
 
 fn brief_row(item: &BriefItem) -> gtk::Box {
@@ -781,13 +799,13 @@ fn brief_row(item: &BriefItem) -> gtk::Box {
     row
 }
 
-/// Buttons claim their own clicks, so only the rest of the widget opens the box.
-fn on_click(widget: &impl IsA<gtk::Widget>, target: &glib::Variant) {
+/// Buttons claim their own clicks, so only the rest of the widget runs the action.
+fn on_click(widget: &impl IsA<gtk::Widget>, action: &'static str, target: &glib::Variant) {
     let click = gtk::GestureClick::new();
     let target = target.clone();
     click.connect_released(move |gesture, _, _, _| {
         if let Some(widget) = gesture.widget() {
-            let _ = widget.activate_action("win.brief-comment", Some(&target));
+            let _ = widget.activate_action(action, Some(&target));
         }
     });
     widget.add_controller(click);

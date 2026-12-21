@@ -3753,7 +3753,7 @@ fn a_comment_box_keeps_its_height_in_a_brief_that_scrolls() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
-fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_restore() {
+fn clicking_a_brief_row_marks_it_done_its_button_adds_a_comment_and_sessions_restore() {
     use glib::variant::ToVariant;
 
     fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
@@ -3858,6 +3858,16 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
             bounds["y"].as_f64().unwrap() + 10.0,
         );
     };
+    // The button left of the hide button, counted from the row's right edge.
+    let click_button = |id: &str, from_right: f64| {
+        let bounds = row_bounds(id);
+        click(
+            bounds["x"].as_f64().unwrap() + bounds["width"].as_f64().unwrap() - from_right,
+            bounds["y"].as_f64().unwrap() + 16.0,
+        );
+    };
+    // A comment without done, as the comment under an item opens it.
+    let open_comment = |id: &str| app.activate_target_action("brief-comment", id);
     let tap = |code: u32| {
         key(code, true);
         key(code, false);
@@ -3905,8 +3915,8 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
         }
     };
 
-    // Clicking the text opens the box with the focus in it, and marks nothing read.
-    click_text("gmail:abc");
+    // The comment box opens with the focus in it, and marks nothing read.
+    open_comment("gmail:abc");
     wait_comment("gmail:abc", "textbox", "");
     let brief = app.request("brief.get", json!({}));
     assert_eq!(item(&brief, "gmail:abc")["read"], false);
@@ -3957,7 +3967,7 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
     assert_eq!(item(&brief, "gmail:abc")["commentedAt"], commented_at);
 
     // An assistant handles the comment while its box is open and untouched.
-    click_text("gmail:abc");
+    open_comment("gmail:abc");
     wait_comment("gmail:abc", "textbox", "ok\nko");
     let cleared = app.request(
         "brief.post",
@@ -3967,12 +3977,12 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
     wait_no_comment("gmail:abc");
 
     // Saving it empty removes a comment.
-    click_text("gmail:abc");
+    open_comment("gmail:abc");
     wait_comment("gmail:abc", "textbox", "");
     tap(O);
     tap(ENTER);
     wait_comment("gmail:abc", "note", "o");
-    click_text("gmail:abc");
+    open_comment("gmail:abc");
     wait_comment("gmail:abc", "textbox", "o");
     tap(BACKSPACE);
     wait_comment("gmail:abc", "textbox", "");
@@ -3983,20 +3993,52 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
         Value::Null
     );
 
-    // The row's buttons keep their own clicks: the last one hides, with no box.
-    let bounds = row_bounds("todoist:9");
-    click(
-        bounds["x"].as_f64().unwrap() + bounds["width"].as_f64().unwrap() - 16.0,
-        bounds["y"].as_f64().unwrap() + 16.0,
-    );
+    // The row's buttons keep their own clicks: the last one hides, not done.
+    click_button("todoist:9", 16.0);
     let deadline = Instant::now() + Duration::from_secs(3);
     while item(&app.request("brief.get", json!({})), "todoist:9")["hidden"] != true {
         assert!(Instant::now() < deadline, "the hide button did not hide");
         thread::sleep(Duration::from_millis(30));
     }
+    assert_eq!(
+        item(&app.request("brief.get", json!({})), "todoist:9")["done"],
+        false
+    );
+    // The button left of hide marks done with a comment; Escape does neither.
+    click_button("gmail:abc", 44.0);
+    wait_comment("gmail:abc", "textbox", "");
+    tap(O);
+    tap(ESCAPE);
+    wait_no_comment("gmail:abc");
+    assert_eq!(
+        item(&app.request("brief.get", json!({})), "gmail:abc")["done"],
+        false
+    );
+    click_button("gmail:abc", 44.0);
+    wait_comment("gmail:abc", "textbox", "");
+    tap(O);
+    tap(ENTER);
+    wait_comment("gmail:abc", "note", "o");
+    let commented = item(&app.request("brief.get", json!({})), "gmail:abc");
+    assert_eq!(
+        (
+            &commented["comment"],
+            &commented["done"],
+            &commented["hidden"]
+        ),
+        (&json!("o"), &json!(true), &json!(true))
+    );
+
+    // A click on the row's text marks it done, with no box.
+    click_text("todoist:7");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while item(&app.request("brief.get", json!({})), "todoist:7")["done"] != true {
+        assert!(Instant::now() < deadline, "the row click did not mark done");
+        thread::sleep(Duration::from_millis(30));
+    }
     // A hidden item takes a comment too, and shows it in Hidden.
     app.activate_action("brief-toggle-hidden");
-    click_text("todoist:9");
+    open_comment("todoist:9");
     wait_comment("todoist:9", "textbox", "");
     tap(O);
     tap(ENTER);
@@ -4024,9 +4066,9 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
     assert_eq!(item(&reposted, "todoist:9")["commentedAt"], commented_at);
     app.request("brief.post", json!({"retireIds":["todoist:9"]}));
 
-    app.activate_target_action("brief-done", "todoist:7");
     let brief = app.request("brief.get", json!({}));
     let done = item(&brief, "todoist:7");
+    assert!(done["comment"].is_null());
     assert_eq!(
         (&done["done"], &done["read"], &done["hidden"]),
         (&json!(true), &json!(true), &json!(true))
@@ -4102,7 +4144,8 @@ fn clicking_a_brief_row_opens_its_comment_done_survives_restarts_and_sessions_re
     );
     // Undoing done brings it back out of Hidden.
     let inspection = app.request("ui.inspect", json!({}));
-    assert!(find(&inspection["root"], "brief-hidden").is_none());
+    let hidden = find(&inspection["root"], "brief-hidden").unwrap();
+    assert!(find(hidden, "brief-item:todoist:7").is_none());
     assert!(find(&inspection["root"], "brief-item:todoist:7").is_some());
 }
 

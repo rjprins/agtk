@@ -452,6 +452,12 @@ impl Brief {
         true
     }
 
+    /// Marks one item done, if it is not done yet.
+    pub fn mark_done(&mut self, id: &str, now: u64) -> bool {
+        let open = self.items.iter().any(|item| item.id == id && !item.done);
+        open && self.toggle_done(id, now)
+    }
+
     /// Writes the user's comment on an item; an empty one removes it. Returns
     /// whether anything changed, so saving the same words keeps `commented_at`.
     pub fn set_comment(&mut self, id: &str, text: &str, now: u64) -> BriefResult<bool> {
