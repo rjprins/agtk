@@ -320,6 +320,18 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
     );
     assert_fixture_command(&["session", "unpin"], ControlCommand::SessionUnpin);
     assert_fixture_command(
+        &["session", "park", "claude-7"],
+        ControlCommand::SessionPark(SessionIdParams {
+            session_id: "claude-7".to_owned(),
+        }),
+    );
+    assert_fixture_command(
+        &["session", "unpark", "claude-7"],
+        ControlCommand::SessionUnpark(SessionIdParams {
+            session_id: "claude-7".to_owned(),
+        }),
+    );
+    assert_fixture_command(
         &["nudge", "Back to the review"],
         ControlCommand::NudgePost(NudgePostParams {
             text: "Back to the review".to_owned(),

@@ -35,7 +35,7 @@ impl Workspace {
         if name.trim() != name || !(1..=80).contains(&name.chars().count()) {
             if let Some(session) = self.sessions.borrow().get(id) {
                 for row in session.all_rows() {
-                    row.label.set_text(&session.record.name);
+                    row.label.set_text(&queue_ui::row_title(&session.record));
                 }
             }
             self.report_failure(
@@ -65,7 +65,7 @@ impl Workspace {
                         session.record.name = updated.name.clone();
                         session.record.renamed = true;
                         for row in session.all_rows() {
-                            row.label.set_text(&updated.name);
+                            row.label.set_text(&queue_ui::row_title(&session.record));
                         }
                         if matches!(
                             session.record.kind,
@@ -119,7 +119,13 @@ impl Workspace {
             .editable(true)
             .focus_on_click(true)
             .build();
-        editor.set_text(&label.text());
+        // The name alone: the title can carry an exited or parked mark.
+        let name = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map_or_else(|| label.text().to_string(), |s| s.record.name.clone());
+        editor.set_text(&name);
         details.remove(&label);
         details.prepend(&editor);
         let workspace = self.clone();
@@ -240,6 +246,17 @@ impl Workspace {
                     .preference(suggestions_ui::SUGGEST_REPLIES_PREFERENCE)?
                     .and_then(|value| value.as_bool())
                     .unwrap_or(true);
+                let saved_flag = |key: &str| -> PersistResult<bool> {
+                    Ok(store
+                        .preference(key)?
+                        .and_then(|value| value.as_bool())
+                        .unwrap_or(false))
+                };
+                let queue_view = (
+                    saved_flag(queue_ui::QUEUE_VIEW_PREFERENCE)?,
+                    saved_flag(queue_ui::PARKED_EXPANDED_PREFERENCE)?,
+                    saved_flag(queue_ui::AUTO_ADVANCE_PREFERENCE)?,
+                );
                 let brief_collapsed_sections = store.preference_or_default::<BTreeSet<String>>(
                     brief_ui::COLLAPSED_SECTIONS_PREFERENCE,
                 )?;
@@ -321,7 +338,10 @@ impl Workspace {
                 for mut record in records {
                     backfill_restored_session_context(&mut record, &known_project_roots, &manager);
                     let connected = connect_session(&record.socket_path).ok();
-                    if resume_ui::lost_its_host(record.state, connected.is_some()) {
+                    // A parked session stays stopped until the user resumes it.
+                    if resume_ui::lost_its_host(record.state, connected.is_some())
+                        && !record.is_parked()
+                    {
                         lost.push(record.id.clone());
                     }
                     record.state = if connected.is_some() {
@@ -361,6 +381,7 @@ impl Workspace {
                     brief_hidden_expanded,
                     reader_view,
                     suggest_replies,
+                    queue_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -398,6 +419,7 @@ impl Workspace {
                     brief_hidden_expanded,
                     reader_view,
                     suggest_replies,
+                    queue_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
                     focus_mode,
@@ -437,6 +459,9 @@ impl Workspace {
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
                     workspace.reader_view.set(reader_view);
                     workspace.load_suggest_replies(suggest_replies);
+                    let (queue_view, parked_expanded, auto_advance) = queue_view;
+                    workspace.load_queue_view(queue_view, parked_expanded);
+                    workspace.load_auto_advance(auto_advance);
                     *workspace.brief_collapsed_sections.borrow_mut() = brief_collapsed_sections;
                     workspace.load_brief(brief);
                     {
@@ -478,10 +503,15 @@ impl Workspace {
                     workspace.load_focus_mode(focus_mode);
                     workspace.load_window_name(window_name);
                     let mut last = None;
+                    let mut parked_but_running = Vec::new();
                     for (record, connected) in recovered {
                         let (control, attachment) =
                             connected.map_or((None, None), |(c, a)| (Some(c), Some(a)));
                         let id = record.id.clone();
+                        // agtk stopped between parking it and stopping its agent.
+                        if record.is_parked() && control.is_some() {
+                            parked_but_running.push(id.clone());
+                        }
                         // Its redraw waits in the PTY until the terminal reads past the replay.
                         resume_claude(&record, attachment.as_ref());
                         // Selecting marks a finished turn as seen, so select only once below.
@@ -531,6 +561,10 @@ impl Workspace {
                     }
                     workspace.offer_to_resume_lost_sessions(&lost);
                     workspace.restore_restart_windows();
+                    for id in parked_but_running {
+                        workspace.stop_parked_host(&id);
+                    }
+                    workspace.backfill_waiting_since();
                 }
                 Err(error) => workspace.show_error(&format!("Could not load workspace: {error}")),
             },
@@ -791,6 +825,8 @@ impl Workspace {
                     SessionState::Running
                 };
                 record.state_changed_at = now_millis();
+                // A new agent waits on the user for its first prompt.
+                record.waiting_since = status_ui::is_agent(record.kind).then_some(record.state_changed_at);
                 store.save_session(&record)?;
                 Ok((record, control, attachment, plan.initial_input))
             },
@@ -1140,11 +1176,7 @@ impl Workspace {
         terminal: &vte::Terminal,
     ) -> SessionRow {
         let id = record.id.clone();
-        let name = if record.state == SessionState::Exited {
-            format!("{} (exited)", record.name)
-        } else {
-            record.name.clone()
-        };
+        let name = queue_ui::row_title(record);
         let row = gtk::ListBoxRow::new();
         row.set_widget_name(&id);
         row.set_focus_on_click(false);
@@ -1198,13 +1230,31 @@ impl Workspace {
         pin_mark.set_tooltip_text(Some("Pinned to the side panel"));
         pin_mark.set_visible(false);
         primary.append(&pin_mark);
+        // Keeps its width while the title gives way.
+        let age_label = gtk::Label::new(None);
+        age_label.set_hexpand(true);
+        age_label.set_xalign(1.0);
+        age_label.set_margin_start(6);
+        age_label.add_css_class("caption");
+        age_label.add_css_class("dim-label");
+        age_label.add_css_class("numeric");
+        age_label.set_tooltip_text(Some("How long it has waited"));
+        age_label.set_visible(false);
+        primary.append(&age_label);
         mainline.append(&primary);
+        let caption_line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let project_label = gtk::Label::new(None);
+        project_label.add_css_class("caption");
+        project_label.add_css_class("dim-label");
+        project_label.set_visible(false);
+        caption_line.append(&project_label);
         let worktree_label = gtk::Label::new(None);
         worktree_label.set_xalign(0.0);
         worktree_label.add_css_class("caption");
         worktree_label.add_css_class("dim-label");
         show_worktree_caption(&worktree_label, record);
-        mainline.append(&worktree_label);
+        caption_line.append(&worktree_label);
+        mainline.append(&caption_line);
         content.append(&mainline);
         // The caption carries the PR's author and subject; the number is in the tooltip.
         let pr_label = gtk::Label::new(Some("PR"));
@@ -1235,6 +1285,14 @@ impl Workspace {
         let pr_id = id.clone();
         pr_button.connect_clicked(move |_| pr_workspace.open_session_pr(&pr_id));
         content.append(&pr_button);
+        // Shows on the hovered or selected row, like the close button next to it.
+        let park_button = gtk::Button::builder().valign(gtk::Align::Center).build();
+        park_button.add_css_class("flat");
+        park_button.add_css_class("session-park");
+        let park_workspace = self.clone();
+        let park_id = id.clone();
+        park_button.connect_clicked(move |_| park_workspace.toggle_park(&park_id));
+        content.append(&park_button);
         // Closes like the menu item; the style shows it on the hovered or selected row.
         // Before the state, so no gap opens next to the state while it is hidden.
         let close = gtk::Button::builder()
@@ -1304,6 +1362,8 @@ impl Workspace {
         let pin_menu = gio::Menu::new();
         pin_menu.append_item(&pinned_ui::pin_menu_item(&id, false));
         menu.append_section(None, &pin_menu);
+        let park_menu = gio::Menu::new();
+        menu.append_section(None, &park_menu);
         let focus_section = gio::Menu::new();
         focus_section.append_item(&focus_ui::unfocus_menu_item(&id));
         menu.append_section(None, &focus_section);
@@ -1326,17 +1386,23 @@ impl Workspace {
         row.set_child(Some(&content));
         menus::open_menu_on_right_click(&row, &actions);
         self.enable_session_drag(&row, &id);
-        SessionRow {
+        let session_row = SessionRow {
             row,
             label,
             pin_mark,
             pin_menu,
             worktree_label,
+            project_label,
+            age_label,
             state_label,
+            park_button,
+            park_menu,
             pr_button,
             pr_attention_dot,
             pr_approved_mark,
-        }
+        };
+        queue_ui::show_park_controls(&session_row, record);
+        session_row
     }
 
     /// Rows drag their session id; dropping on another row moves the session
@@ -1457,8 +1523,7 @@ impl Workspace {
                     session.record.state = SessionState::Exited;
                     session.record.state_changed_at = now_millis();
                     for row in session.all_rows() {
-                        row.label
-                            .set_text(&format!("{} (exited)", session.record.name));
+                        row.label.set_text(&queue_ui::row_title(&session.record));
                     }
                     session.control.take();
                     session.record.clone()
@@ -1466,6 +1531,7 @@ impl Workspace {
             };
             eof_workspace.apply_session_state(&eof_id);
             eof_workspace.refresh_comment_sessions();
+            eof_workspace.refresh_queue();
             if let Some(record) = record
                 && !eof_workspace.closing_sessions.borrow().contains(&eof_id)
             {
@@ -1487,6 +1553,7 @@ impl Workspace {
             let submitted = tracker.borrow_mut().push(text);
             if let Some(input) = submitted {
                 history_workspace.record_typed_input(&history_id, input);
+                history_workspace.advance_after_input(&history_id);
             }
         });
 
@@ -1853,7 +1920,9 @@ fn exited_message(record: &SessionRecord) -> String {
         state: SessionState::Exited,
         ..record.clone()
     };
-    if is_resumable(&resumable) {
+    if record.is_parked() {
+        "This session is parked. Press Enter to resume the conversation, or close the row to dismiss it.\r\n".to_owned()
+    } else if is_resumable(&resumable) {
         "This session has exited. Press Enter to resume the conversation, or close the row to dismiss it.\r\n".to_owned()
     } else {
         "This session has exited. Close its row to dismiss it.\r\n".to_owned()

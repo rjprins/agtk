@@ -290,7 +290,7 @@ impl Workspace {
         self.sessions
             .borrow()
             .values()
-            .filter(|session| session.record.state != SessionState::Exited)
+            .filter(|session| session.record.holds_worktree())
             .filter_map(|session| session.record.worktree_path.clone())
             .collect()
     }

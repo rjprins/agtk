@@ -1374,7 +1374,7 @@ impl Workspace {
 
     /// Stops an agent and starts it again in its row with the same name, place
     /// and launch flags, resuming `conversation_id` when there is one.
-    fn relaunch_agent(
+    pub(super) fn relaunch_agent(
         &self,
         id: &str,
         conversation_id: Option<String>,

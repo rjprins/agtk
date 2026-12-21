@@ -106,6 +106,10 @@ pub struct SessionSummary {
     pub created_at: u64,
     pub state_changed_at: u64,
     pub position: i64,
+    /// When the user parked the session; it then has no process until resumed.
+    pub parked_at: Option<u64>,
+    /// When the agent's last turn ended; looking at the session leaves it alone.
+    pub waiting_since: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

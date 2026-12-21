@@ -67,7 +67,7 @@ impl ShortcutAction {
             Self::ToggleSidebar => "Toggle sidebar",
             Self::NextSession => "Next session",
             Self::PreviousSession => "Previous session",
-            Self::NextReadySession => "Next ready session",
+            Self::NextReadySession => "Next session waiting on you",
             Self::LastSession => "Back to last visited session",
             Self::ResumeSession => "Resume a closed agent session",
             Self::ReopenPrList => "Reopen PR list",

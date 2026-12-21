@@ -24,6 +24,8 @@ impl Workspace {
                 created_at: session.record.created_at,
                 state_changed_at: session.record.state_changed_at,
                 position: session.record.position,
+                parked_at: session.record.parked_at,
+                waiting_since: session.record.waiting_since,
             })
             .collect::<Vec<_>>();
         sessions.sort_by(|left, right| (left.position, &left.id).cmp(&(right.position, &right.id)));
@@ -82,6 +84,8 @@ impl Workspace {
             created_at: session.record.created_at,
             state_changed_at: session.record.state_changed_at,
             position: session.record.position,
+            parked_at: session.record.parked_at,
+            waiting_since: session.record.waiting_since,
         })
     }
 

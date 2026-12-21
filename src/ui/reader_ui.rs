@@ -1941,6 +1941,8 @@ impl Workspace {
                     submit_workspace
                         .session_window(&submit_id)
                         .show_error("The session is not running");
+                } else {
+                    submit_workspace.advance_after_input(&submit_id);
                 }
             })),
             resend: Some(Box::new(move |edited| {

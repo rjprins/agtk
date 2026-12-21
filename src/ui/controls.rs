@@ -213,6 +213,13 @@ impl Workspace {
             self.fork_agent(&params.session_id.clone(), Some(pending));
             return;
         }
+        if matches!(
+            &pending.request.command,
+            ControlCommand::SessionPark(_) | ControlCommand::SessionUnpark(_)
+        ) {
+            self.handle_park_control(pending);
+            return;
+        }
         let rename = match &pending.request.command {
             ControlCommand::SessionRename(params) => {
                 Some((params.session_id.clone(), params.name.clone()))
@@ -476,6 +483,8 @@ impl Workspace {
             ControlCommand::SessionCreate(_)
             | ControlCommand::SessionPin(_)
             | ControlCommand::SessionUnpin
+            | ControlCommand::SessionPark(_)
+            | ControlCommand::SessionUnpark(_)
             | ControlCommand::FocusEnter(_)
             | ControlCommand::FocusExit
             | ControlCommand::SessionVisits(_)

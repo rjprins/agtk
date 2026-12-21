@@ -145,6 +145,7 @@ impl Workspace {
         let window = build_window(SharedState::of(self));
         window.copy_layout_from(self);
         window.copy_project_collapse_from(self);
+        window.copy_queue_view_from(self);
         if let Some(snapshot) = snapshot {
             *window.collapsed_projects.borrow_mut() = Some(snapshot.collapsed_projects.clone());
             window

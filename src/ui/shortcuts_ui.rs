@@ -57,7 +57,7 @@ impl Workspace {
             workspace.select_relative_session(-1);
         });
         self.add_action("next-ready-session", true, |workspace| {
-            workspace.select_next_ready_session();
+            workspace.select_next_waiting_session();
         });
         self.add_action("last-session", true, |workspace| {
             workspace.select_last_session();
@@ -470,36 +470,6 @@ impl Workspace {
             return;
         };
         self.list.select_row(Some(&row));
-    }
-
-    fn select_next_ready_session(&self) {
-        let sessions = self.sessions.borrow();
-        let mut ready = sessions
-            .values()
-            .filter(|session| {
-                session
-                    .row(self.window_id)
-                    .is_some_and(|row| row.row.is_visible())
-                    && matches!(
-                        session.record.state,
-                        SessionState::Ready | SessionState::Waiting
-                    )
-            })
-            .collect::<Vec<_>>();
-        ready.sort_by_key(|session| session.record.position);
-        if ready.is_empty() {
-            self.show_error("No visible agent session is ready");
-            return;
-        }
-        // From the pinned session's panel, go on to the one after it.
-        let current = self.focused_session_id();
-        let index = ready
-            .iter()
-            .position(|session| current.as_deref() == Some(session.record.id.as_str()))
-            .map_or(0, |index| (index + 1) % ready.len());
-        let id = ready[index].record.id.clone();
-        drop(sessions);
-        self.show_session(&id);
     }
 }
 

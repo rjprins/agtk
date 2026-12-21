@@ -17,7 +17,8 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 
 ### See which agent needs you
 
-- Every session shows a live state: busy, waiting for you, ready, or idle. `Ctrl+Shift+Space` jumps to the next session that is ready. See [Agent states](#agent-states).
+- Every session shows a live state: busy, waiting for you, ready, or idle. See [Agent states](#agent-states).
+- Switch the sidebar to Queue to see the sessions that wait on you, the one that waited longest first. Next, or `Ctrl+Shift+Space`, goes to it. Park a session to pick it up later: its agent stops, and its row stays. See [Queue and parking](#queue-and-parking).
 - Claude Code reports its state through hooks that agtk adds when it starts Claude. Codex, Gemini and Antigravity are read from the screen. You don't change any agent configuration.
 - The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model or the effort to pick another one for Claude from a menu.
 - Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
@@ -184,6 +185,20 @@ Optional tools:
 
 Sessions do not survive a reboot, and terminal scrollback is not saved. After a reboot, agtk lists the sessions that were open and offers to start them again: agents resume their conversation, shells open in the same directory. Later, press Enter in the terminal of an exited agent to resume it.
 
+### Queue and parking
+
+The sidebar lists the sessions by project, or as a queue. Switch with Projects and Queue above the list.
+
+- Queue groups the sessions by what they wait for. Your Turn lists the agents that finished a turn, ask something, or have no work yet, the one that waited longest at the top, with how long it has waited. Looking at a session does not reset that time: only work you give the agent does. Below it, Working lists the agents at work, Terminals the shells and other programs, and Parked the parked sessions, folded.
+- Next above the list, or `Ctrl+Shift+Space`, goes to the session that has waited on you longest. On one of those, it goes on to the next one. The [pinned session](#pinned-session) only counts while its turn is new or it asks something.
+- Turn on Go On After Sending in Preferences, under Appearance, to go to the session that waited longest each time you send an agent a message.
+- To park a session you want to pick up later, click the pause button on its row, which shows when you point at the row, or choose Park Session in its row menu. Its agent stops, and the row stays with "(parked)" after the name.
+- Only a Claude or Codex agent whose conversation agtk knows can be parked, because it resumes from that conversation.
+- A parked session stays parked when agtk restarts or crashes, and agtk does not offer to resume it after a reboot. agtk saves the mark before it stops the agent. The session keeps its worktree in use, so closing another session there or a worktree cleanup leaves the worktree alone.
+- To pick it up again, click the play button on its row, choose Resume Parked Session in its row menu, or press Enter in its terminal. The agent resumes its conversation in the same row.
+- From the command line, run `agtkctl session park SESSION_ID` or `agtkctl session unpark SESSION_ID`. An agent can use the MCP tools `park_session` and `unpark_session`. `list_sessions` gives `parkedAt` and `waitingSince`.
+- The queue keeps its own order, so dragging sessions works only in the project list.
+
 ### Reader view
 
 A Claude session can show its conversation instead of its terminal: Claude's answers as prose in the UI font, your prompts as tinted bubbles, and tool calls folded into one quiet line per run.
@@ -221,7 +236,7 @@ Pin one session, such as your assistant, to the right sidebar. It then stays in 
 - Choose Pin to Side Panel in the session's row menu, or run `agtkctl session pin SESSION_ID`. An agent can use the MCP tool `pin_session`. This opens the right sidebar.
 - The session's terminal moves to a panel under the Changes, Files, Brief and Updates pages. Drag the line above the panel to resize it.
 - One session is pinned at a time. Pinning another one moves the first back to the main area.
-- The row stays in the sidebar with a pin mark. Click it to go to the panel. Next and previous session skip it. Next ready session goes to the panel when the pinned agent is ready or waiting.
+- The row stays in the sidebar with a pin mark. Click it to go to the panel. Next and previous session skip it. Next session waiting on you goes to the panel when the pinned agent is ready or waiting.
 - A finished turn of the pinned agent stays ready until you click or type in the panel.
 - Copy, paste and Close selected session act on the pinned session while you type in its panel. Search, prompt history and the Claude preset stay with the selected session.
 - A file path clicked in the panel opens in the main area, with the tabs of the selected session.
@@ -237,7 +252,7 @@ Focus mode shows only the sessions you choose in the session list. The other ses
 
 - Choose Focus Mode in the main menu. Check the sessions you want, then click Start Focus. If no set was chosen before, the selected session is checked.
 - A bar over the session list says that focus mode is on and how many sessions it hides. Click Exit in the bar, or choose Exit Focus Mode in the main menu, to see every session again.
-- Only an exit brings the hidden sessions back. Next and previous session, Next ready session and Last session skip them. The main area's tabs leave them out, and so do projects that have no session in focus.
+- Only an exit brings the hidden sessions back. Next and previous session, Next session waiting on you and Last session skip them. The main area's tabs leave them out, and so do projects that have no session in focus.
 - The focus block starts in a new agtk window by default. Turn off New Window to start it in this window instead; while this window is in focus mode, the dialog starts with it off. The new window takes the name in the dialog and opens the first checked session; the sessions leave any focus set they were in.
 - Click Select All next to a project to check all its sessions. This also turns on New Window and names the window after the project. Click Select None to clear them again.
 - To change the set while focus mode is on, open Focus Mode in the main menu again and click Update Focus. To take one session out, choose Remove from Focus in its row menu. When you remove the last session, focus mode turns off.
@@ -319,7 +334,7 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 | Close selected session | `Ctrl+Shift+Q` |
 | Toggle sidebar | `Ctrl+Shift+Backslash` |
 | Next or previous session | `Ctrl+Shift+]` or `Ctrl+Shift+[` |
-| Next ready session | `Ctrl+Shift+Space` |
+| Next session waiting on you | `Ctrl+Shift+Space` |
 | Back to last visited session | `Ctrl+Shift+L` |
 | Resume a closed agent session | `Ctrl+Shift+R` |
 | Reopen PR list | `Alt+Shift+P` |
@@ -345,6 +360,7 @@ The reader's composer and every comment box have the usual Emacs keys: `Ctrl+A/E
 | ◆ | waiting | Stopped in the middle of a turn until you act: a permission prompt, dialog, or usage limit |
 | ● | ready | The turn finished and you have not viewed it yet |
 | ○ | idle | Nothing is running, or you viewed the finished turn |
+| ‖ | parked | You stopped the agent to pick it up later; see [Queue and parking](#queue-and-parking) |
 
 Staying on a ready session for 7 seconds marks it as viewed, so a quick pass through the list leaves the mark alone. The timer shows how long the session has been in its state. A [pinned session](#pinned-session) is always in view, so its ready turn counts as viewed when you click or type in its panel.
 
@@ -451,7 +467,7 @@ An agent can open a shell with `spawn_shell` and give it an `initialCommand`, su
 
 Sessions that agtk starts run outside any sandbox the agent has. An agent with the `agtk` tools can therefore run commands beyond its own sandbox, through `spawn_shell`, `send_input`, or `launch_agent`. Give the tools only to agents you would let run commands. PR reviews start Claude and Codex without the `agtk` tools, because they read code from someone else.
 
-The tools cover sessions, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
+The tools cover sessions, parking, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
 
 `list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId`, `pinnedSessionId`, the session in the side panel, or null, and `focusMode`. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. Together with the [state hook](#state-hook), a supervising agent hears about a finished turn right away and reads what it said.
 

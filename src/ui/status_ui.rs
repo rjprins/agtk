@@ -10,6 +10,7 @@ use crate::state_hook::StateChange;
 pub(super) const VIEWED_AFTER: Duration = Duration::from_secs(7);
 
 const SPINNER_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+const PARKED_INDICATOR: &str = "‖";
 pub(super) const STATE_CLASSES: [&str; 7] = [
     "state-running",
     "state-busy",
@@ -264,11 +265,15 @@ impl Workspace {
             if previous == next || previous == SessionState::Exited {
                 return;
             }
+            let now = now_millis();
+            session.record.waiting_since =
+                queue_ui::waiting_since_after(previous, next, session.record.waiting_since, now);
             session.record.state = next;
-            session.record.state_changed_at = now_millis();
+            session.record.state_changed_at = now;
             (session.record.clone(), previous)
         };
         self.apply_session_state(id);
+        self.refresh_queue();
         self.run_state_hook(StateChange {
             session_id: record.id.clone(),
             name: record.name.clone(),
@@ -289,12 +294,22 @@ impl Workspace {
         };
         let state = session.record.state;
         for row in session.all_rows() {
-            row.state_label.set_text(session_state_indicator(state));
+            queue_ui::show_park_controls(row, &session.record);
+            row.state_label.set_text(if session.record.is_parked() {
+                PARKED_INDICATOR
+            } else {
+                session_state_indicator(state)
+            });
             for class in STATE_CLASSES {
                 row.state_label.remove_css_class(class);
             }
+            // Parked is a choice, not a failure: it does not take the exited color.
             row.state_label
-                .add_css_class(session_state_css_class(state));
+                .add_css_class(if session.record.is_parked() {
+                    session_state_css_class(SessionState::Idle)
+                } else {
+                    session_state_css_class(state)
+                });
             for (class, active) in [
                 ("session-ready", state == SessionState::Ready),
                 ("session-waiting", state == SessionState::Waiting),
@@ -322,15 +337,17 @@ impl Workspace {
         for session in self.sessions.borrow().values() {
             refresh_state_label(session);
         }
+        self.refresh_age_labels();
     }
 }
 
 /// How long the session has been in its state shows on hovering its row.
 fn refresh_state_label(session: &SessionView) {
     let since = state_since(&session.record);
-    let tooltip = match session.record.state {
-        SessionState::Reconnecting => session_state_name(session.record.state).to_owned(),
-        state => format!("{} for {}", session_state_name(state), elapsed_long(since)),
+    let tooltip = match (session.record.state, session.record.parked_at) {
+        (_, Some(parked_at)) => format!("Parked for {}", elapsed_long(parked_at)),
+        (SessionState::Reconnecting, None) => session_state_name(session.record.state).to_owned(),
+        (state, None) => format!("{} for {}", session_state_name(state), elapsed_long(since)),
     };
     for row in session.all_rows() {
         if row.row.tooltip_text().as_deref() != Some(tooltip.as_str()) {
@@ -339,7 +356,7 @@ fn refresh_state_label(session: &SessionView) {
     }
 }
 
-fn state_since(record: &SessionRecord) -> u64 {
+pub(super) fn state_since(record: &SessionRecord) -> u64 {
     if record.state_changed_at == 0 {
         record.created_at
     } else {

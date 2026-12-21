@@ -218,6 +218,12 @@ fn every_core_method_decodes_to_a_typed_command() {
         ),
         ("session.pin", r#"{"sessionId":"claude-1"}"#, "SessionPin"),
         ("session.unpin", "{}", "SessionUnpin"),
+        ("session.park", r#"{"sessionId":"claude-1"}"#, "SessionPark"),
+        (
+            "session.unpark",
+            r#"{"sessionId":"claude-1"}"#,
+            "SessionUnpark",
+        ),
         (
             "nudge.post",
             r#"{"text":"Back to the review"}"#,

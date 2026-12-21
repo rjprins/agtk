@@ -74,6 +74,7 @@ mod preferences_ui;
 mod projects_ui;
 mod prompt_log_ui;
 mod provider_icons;
+mod queue_ui;
 mod quota_chart;
 mod reader_ui;
 mod rebuild_ui;
@@ -241,6 +242,10 @@ struct Workspace {
     projects: Rc<RefCell<ProjectPreferences>>,
     /// Whether the sidebar lists the projects under Inactive Projects, per window.
     inactive_projects_expanded: Rc<Cell<bool>>,
+    /// The sidebar's choice between projects and the queue, per window.
+    queue: queue_ui::QueueSidebar,
+    /// Sending an agent work goes on to the session that has waited longest.
+    auto_advance: Rc<Cell<bool>>,
     /// A further window's own collapsed projects; the main window keeps them
     /// in the saved project settings.
     collapsed_projects: Rc<RefCell<Option<BTreeSet<String>>>>,
@@ -322,6 +327,7 @@ struct SharedState {
     brief: Rc<RefCell<crate::brief::Brief>>,
     brief_hidden_expanded: Rc<Cell<bool>>,
     reader_view: Rc<Cell<bool>>,
+    auto_advance: Rc<Cell<bool>>,
     suggestions: Rc<suggestions_ui::SuggestionState>,
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
     windows: Rc<RefCell<Vec<Workspace>>>,
@@ -370,6 +376,7 @@ impl SharedState {
             brief: Rc::default(),
             brief_hidden_expanded: Rc::default(),
             reader_view: Rc::default(),
+            auto_advance: Rc::default(),
             suggestions: Rc::default(),
             brief_collapsed_sections: Rc::default(),
             windows: Rc::default(),
@@ -414,6 +421,7 @@ impl SharedState {
             brief: workspace.brief.clone(),
             brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
             reader_view: workspace.reader_view.clone(),
+            auto_advance: workspace.auto_advance.clone(),
             suggestions: workspace.suggestions.clone(),
             brief_collapsed_sections: workspace.brief_collapsed_sections.clone(),
             windows: workspace.windows.clone(),
@@ -447,7 +455,15 @@ struct SessionRow {
     pin_menu: gio::Menu,
     /// The worktree caption under the title; hidden when the session has no directory.
     worktree_label: gtk::Label,
+    /// The project before the caption, in the Queue view only.
+    project_label: gtk::Label,
+    /// How long the session has waited, in the Queue view only.
+    age_label: gtk::Label,
     state_label: gtk::Label,
+    /// Parks the session, or resumes it once parked; hidden for sessions that cannot be.
+    park_button: gtk::Button,
+    /// The row menu's section that parks the session or resumes it.
+    park_menu: gio::Menu,
     /// Opens the session's pull request; hidden until one is linked.
     pr_button: gtk::Button,
     pr_attention_dot: gtk::Box,
@@ -552,6 +568,8 @@ fn build_window(shared: SharedState) -> Workspace {
     sidebar_bar.set_title_widget(Some(&sidebar_header));
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_top_bar(&sidebar_bar);
+    let queue = queue_ui::QueueSidebar::new();
+    sidebar_view.add_top_bar(&queue.bar);
     let focus_banner = adw::Banner::builder()
         .button_label("Exit")
         .use_markup(false)
@@ -955,6 +973,8 @@ fn build_window(shared: SharedState) -> Workspace {
         state_hook: shared.state_hook,
         projects: shared.projects,
         inactive_projects_expanded: Rc::default(),
+        queue: queue.clone(),
+        auto_advance: shared.auto_advance,
         collapsed_projects: Rc::default(),
         quick_launch: shared.quick_launch,
         pr_preferences: shared.pr_preferences,
@@ -1066,6 +1086,7 @@ fn build_window(shared: SharedState) -> Workspace {
     };
 
     workspace.install_claude_menus();
+    workspace.install_queue_sidebar();
     let dialog_workspace = workspace.clone();
     workspace
         .status_bar

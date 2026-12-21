@@ -255,6 +255,8 @@ impl<B: ControlBackend> McpServer<B> {
                 })
             }
             "fork_session" => ControlCommand::SessionFork(parse_args(arguments)?),
+            "park_session" => ControlCommand::SessionPark(parse_args(arguments)?),
+            "unpark_session" => ControlCommand::SessionUnpark(parse_args(arguments)?),
             "select_session" => ControlCommand::SessionSelect(parse_args(arguments)?),
             "pin_session" => ControlCommand::SessionPin(parse_args(arguments)?),
             "unpin_session" => {
@@ -769,6 +771,18 @@ fn tool_definitions() -> Vec<Value> {
             "pin_session",
             "Pin session to the side panel",
             "Show one exact session in a panel of the right sidebar, under the Changes, Files, Brief and Updates pages, so it stays in view next to whichever session is selected. One session is pinned at a time: pinning another replaces it. The pinned session leaves the main area and its row focuses the panel; the pin is saved and follows a restart of agtk or of the agent. Pinning opens the right sidebar. list_sessions reports the pinned session as pinnedSessionId.",
+            schema(&[("sessionId", string())], &["sessionId"]),
+        ),
+        tool(
+            "park_session",
+            "Park session",
+            "Park one exact Claude or Codex session to pick up later: its agent stops, and its row stays in the sidebar, marked parked, until the user or unpark_session resumes its conversation. A parked session is saved and stays parked across a restart or crash of agtk, and it keeps its worktree in use. Only an agent whose conversation agtk knows can be parked, since it resumes from that conversation. Parking a parked session changes nothing. list_sessions reports when a session was parked as parkedAt.",
+            schema(&[("sessionId", string())], &["sessionId"]),
+        ),
+        tool(
+            "unpark_session",
+            "Resume a parked session",
+            "Resume a parked session's conversation in a new agent in its row. The session then has a new ID, which the result gives.",
             schema(&[("sessionId", string())], &["sessionId"]),
         ),
         tool(

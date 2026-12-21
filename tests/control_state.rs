@@ -61,6 +61,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
             created_at: 0,
             state_changed_at: 0,
             position: 0,
+            parked_at: None,
+            waiting_since: None,
             id: "shell-1".to_owned(),
             name: "Shell 1".to_owned(),
             kind: SessionKind::Shell,
@@ -129,7 +131,9 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "conversationId": null,
                 "createdAt": 0,
                 "stateChangedAt": 0,
-                "position": 0
+                "position": 0,
+                "parkedAt": null,
+                "waitingSince": null
             }],
             "attention": { "count": 0 }
         })

@@ -19,6 +19,7 @@ pub(super) struct PreferencesDialog {
     text_size: adw::SpinRow,
     viewer_text_size: adw::SpinRow,
     suggest_replies: adw::SwitchRow,
+    auto_advance: adw::SwitchRow,
     pub(super) shortcut_entries: Rc<Vec<(ShortcutAction, gtk::Entry)>>,
     shortcut_resets: Rc<Vec<(ShortcutAction, gtk::Button)>>,
     pub(super) claude_presets: adw::EntryRow,
@@ -87,6 +88,13 @@ impl PreferencesDialog {
             ))
             .build();
         interface.add(&suggest_replies);
+        let auto_advance = adw::SwitchRow::builder()
+            .title("Go On After Sending")
+            .subtitle(
+                "After you send an agent a message, go to the session that has waited on you longest",
+            )
+            .build();
+        interface.add(&auto_advance);
         let appearance = adw::PreferencesPage::builder()
             .name(APPEARANCE_PAGE)
             .title("Appearance")
@@ -190,6 +198,7 @@ impl PreferencesDialog {
             text_size,
             viewer_text_size,
             suggest_replies,
+            auto_advance,
             shortcut_entries: Rc::new(shortcut_entries),
             shortcut_resets: Rc::new(shortcut_resets),
             claude_presets,
@@ -210,6 +219,13 @@ impl PreferencesDialog {
     pub(super) fn show_suggest_replies(&self, enabled: bool) {
         self.updating.set(true);
         self.suggest_replies.set_active(enabled);
+        self.updating.set(false);
+    }
+
+    /// Mirrors the saved choice without treating it as a user edit.
+    pub(super) fn show_auto_advance(&self, enabled: bool) {
+        self.updating.set(true);
+        self.auto_advance.set_active(enabled);
         self.updating.set(false);
     }
 
@@ -324,6 +340,15 @@ impl Workspace {
                     workspace.set_suggest_replies(row.is_active());
                 }
             });
+
+        preferences.show_auto_advance(self.auto_advance.get());
+        let workspace = self.clone();
+        let updating = preferences.updating.clone();
+        preferences.auto_advance.connect_active_notify(move |row| {
+            if !updating.get() {
+                workspace.set_auto_advance(row.is_active());
+            }
+        });
 
         for (action, entry) in preferences.shortcut_entries.iter() {
             self.install_shortcut_capture(*action, entry);

@@ -198,7 +198,7 @@ impl Workspace {
             .borrow()
             .values()
             .filter(|session| session.record.id != record.id)
-            .filter(|session| session.record.state != SessionState::Exited)
+            .filter(|session| session.record.holds_worktree())
             .filter_map(|session| session.record.worktree_path.clone())
             .collect::<Vec<_>>();
         let repo = record.project_root.clone();
@@ -371,8 +371,7 @@ pub(super) fn abandoned_worktree<'a>(
         return None;
     }
     let shared = others.into_iter().any(|other| {
-        other.state != SessionState::Exited
-            && other.worktree_path.as_deref() == Some(worktree.as_path())
+        other.holds_worktree() && other.worktree_path.as_deref() == Some(worktree.as_path())
     });
     (!shared).then_some(worktree)
 }
@@ -501,6 +500,14 @@ mod tests {
         );
         let open = record("d", Some("/repo-fix"), SessionState::Idle);
         assert_eq!(abandoned_worktree(&closing, [&open]), None);
+    }
+
+    #[test]
+    fn a_parked_session_keeps_its_worktree_although_its_agent_stopped() {
+        let closing = record("a", Some("/repo-fix"), SessionState::Running);
+        let mut parked = record("b", Some("/repo-fix"), SessionState::Exited);
+        parked.parked_at = Some(1);
+        assert_eq!(abandoned_worktree(&closing, [&parked]), None);
     }
 
     #[test]

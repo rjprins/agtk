@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::*;
 use crate::projects::ProjectSettings;
+use queue_ui::QueueGroup;
 
 pub(super) const INACTIVE_PROJECTS_PREFERENCE: &str = "inactiveProjectsExpanded";
 
@@ -297,6 +298,11 @@ impl Workspace {
                 self.inactive_projects_header(count, is_expanded)
             }
             Some(SidebarKey::InactiveProject(root)) => self.inactive_project_row(root),
+            Some(SidebarKey::QueueGroup {
+                group,
+                count,
+                is_expanded,
+            }) => self.queue_group_header(group, count, is_expanded),
             Some(SidebarKey::Other) | None => group_label("Other"),
         }
     }
@@ -319,7 +325,10 @@ impl Workspace {
             .collect::<Vec<_>>();
         let mut keys = Vec::new();
         let focus_active = self.focus_is_active();
-        {
+        let is_queue = self.queue.is_queue.get();
+        if is_queue {
+            keys = self.queue_sidebar_keys();
+        } else {
             let sessions = self.sessions.borrow();
             // Focus mode leaves hidden rows out, and with them their is_visible.
             for session in sessions.values() {
@@ -382,8 +391,9 @@ impl Workspace {
                 }
             }
         }
+        self.show_queue_captions();
         let mut inactive_keys = Vec::new();
-        if !inactive.is_empty() && !focus_active {
+        if !inactive.is_empty() && !focus_active && !is_queue {
             let is_expanded = self.inactive_projects_expanded.get();
             inactive_keys.push(SidebarKey::inactive_key(inactive.len(), is_expanded));
             if is_expanded {
@@ -405,7 +415,10 @@ impl Workspace {
         if let Some(row) = selected
             && self.list.selected_row().as_ref() != Some(&row)
         {
+            // Only the highlight comes back: the session is already the selected one.
+            self.suppress_session_activation.set(true);
             self.list.select_row(Some(&row));
+            self.suppress_session_activation.set(false);
         }
         self.refresh_launch_project_choices();
         if self.has_unchecked_projects(&roots) {
@@ -416,6 +429,10 @@ impl Workspace {
     /// Whether a dragged session may land on `target`: anywhere in its own
     /// group, or in another project it can join.
     pub(super) fn can_move_session(&self, dragged: &str, target: &str) -> bool {
+        // The queue keeps its own order.
+        if self.queue.is_queue.get() {
+            return false;
+        }
         let sessions = self.sessions.borrow();
         let (Some(dragged), Some(target)) = (sessions.get(dragged), sessions.get(target)) else {
             return false;
@@ -542,6 +559,29 @@ impl Workspace {
             self.persist_record(record);
         }
         Some(position + 1)
+    }
+
+    /// The Queue view's rows: each group's header, then its sessions in queue order.
+    fn queue_sidebar_keys(&self) -> Vec<String> {
+        let mut keys = Vec::new();
+        for (group, ids) in self.queue_groups() {
+            let is_expanded = group != QueueGroup::Parked || self.queue.parked_expanded.get();
+            keys.push(SidebarKey::queue_group_key(group, ids.len(), is_expanded));
+            if !is_expanded {
+                continue;
+            }
+            let sessions = self.sessions.borrow();
+            for id in ids {
+                if let Some(row) = sessions
+                    .get(&id)
+                    .and_then(|session| session.row(self.window_id))
+                {
+                    row.row.set_visible(true);
+                }
+                keys.push(SidebarKey::session_key(&id));
+            }
+        }
+        keys
     }
 
     /// Replaces only the changed middle of the key list, so untouched rows keep focus.
@@ -999,6 +1039,12 @@ enum SidebarKey<'a> {
         is_expanded: bool,
     },
     InactiveProject(&'a str),
+    /// The header of one group of the Queue view.
+    QueueGroup {
+        group: QueueGroup,
+        count: usize,
+        is_expanded: bool,
+    },
 }
 
 const KEY_SEPARATOR: char = '\u{1f}';
@@ -1038,6 +1084,15 @@ impl<'a> SidebarKey<'a> {
         format!("inactive-project{KEY_SEPARATOR}{root}")
     }
 
+    /// The count and expansion are part of the key, so changing them rebuilds the header.
+    fn queue_group_key(group: QueueGroup, count: usize, is_expanded: bool) -> String {
+        format!(
+            "queue-group{KEY_SEPARATOR}{}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{count}",
+            group.name(),
+            u8::from(is_expanded)
+        )
+    }
+
     fn parse(key: &'a str) -> Option<Self> {
         if key == Self::OTHER {
             return Some(Self::Other);
@@ -1053,6 +1108,15 @@ impl<'a> SidebarKey<'a> {
                 })
             }
             "inactive-project" => Some(Self::InactiveProject(parts.next()?)),
+            "queue-group" => {
+                let group = QueueGroup::parse(parts.next()?)?;
+                let is_expanded = parts.next()? == "1";
+                Some(Self::QueueGroup {
+                    group,
+                    is_expanded,
+                    count: parts.next()?.parse().ok()?,
+                })
+            }
             "project" => {
                 let is_pinned = parts.next()? == "1";
                 let is_collapsed = parts.next()? == "1";
@@ -1096,7 +1160,9 @@ fn changed_range<'a>(current: &[String], wanted: &'a [String]) -> (usize, usize,
 
 #[cfg(test)]
 mod sidebar_tests {
-    use super::{ProjectSettings, SessionRecord, SidebarKey, can_join_project, changed_range};
+    use super::{
+        ProjectSettings, QueueGroup, SessionRecord, SidebarKey, can_join_project, changed_range,
+    };
     use std::path::{Path, PathBuf};
 
     fn keys(values: &[&str]) -> Vec<String> {
@@ -1164,6 +1230,24 @@ mod sidebar_tests {
             panic!("inactive project key did not parse");
         };
         assert_eq!(root, "/work/old project");
+    }
+
+    #[test]
+    fn queue_group_keys_round_trip() {
+        let header = SidebarKey::queue_group_key(QueueGroup::Parked, 4, false);
+        let Some(SidebarKey::QueueGroup {
+            group,
+            count,
+            is_expanded,
+        }) = SidebarKey::parse(&header)
+        else {
+            panic!("queue group key did not parse");
+        };
+        assert_eq!((group, count, is_expanded), (QueueGroup::Parked, 4, false));
+        assert_ne!(
+            header,
+            SidebarKey::queue_group_key(QueueGroup::Parked, 4, true)
+        );
     }
 
     #[test]

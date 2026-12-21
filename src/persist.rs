@@ -47,6 +47,13 @@ pub struct SessionRecord {
     /// True once the user named the session, as opposed to a generated name.
     #[serde(default)]
     pub renamed: bool,
+    /// When the user parked the session: its agent stopped, its row kept for later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_at: Option<u64>,
+    /// When the agent's last turn ended, in Unix milliseconds. Looking at the
+    /// session leaves it alone; only new work for the agent moves it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<u64>,
 }
 
 impl SessionRecord {
@@ -67,7 +74,19 @@ impl SessionRecord {
             state_changed_at: 0,
             position: 0,
             renamed: false,
+            parked_at: None,
+            waiting_since: None,
         }
+    }
+
+    pub const fn is_parked(&self) -> bool {
+        self.parked_at.is_some()
+    }
+
+    /// Whether the session keeps its worktree in use: a running one, or one
+    /// parked to pick up again.
+    pub fn holds_worktree(&self) -> bool {
+        self.state != SessionState::Exited || self.is_parked()
     }
 }
 

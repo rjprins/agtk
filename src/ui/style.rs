@@ -156,6 +156,20 @@ quota-chart.warning { color: var(--warning-color); }
 .session-list row:selected .session-row > button.session-close,
 .session-list row .session-row > button.session-close:focus-visible { opacity: 0.6; }
 .session-list row .session-row > button.session-close:hover { opacity: 1; }
+/* Parking sits next to closing and shows the same way. */
+.session-row > button.session-park {
+  min-width: 0;
+  padding: 4px 2px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.session-list row:hover .session-row > button.session-park,
+.session-list row:selected .session-row > button.session-park,
+.session-list row .session-row > button.session-park:focus-visible { opacity: 0.6; }
+.session-list row .session-row > button.session-park:hover { opacity: 1; }
+.session-list row.session-parked .session-title { opacity: 0.7; }
+/* The view switch and Next above the session list. */
+.queue-bar { padding: 0 8px 6px 8px; }
 /* Where a dragged session will land. */
 .session-list row.drop-above { box-shadow: inset 0 3px var(--accent-bg-color); }
 .session-list row.drop-below { box-shadow: inset 0 -3px var(--accent-bg-color); }

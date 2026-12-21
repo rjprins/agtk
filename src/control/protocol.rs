@@ -104,6 +104,10 @@ pub enum ControlCommand {
     SessionClose(CloseSessionParams),
     SessionRestart(SessionIdParams),
     SessionFork(SessionIdParams),
+    /// Stops an agent but keeps its row, saved, until `SessionUnpark` resumes it.
+    SessionPark(SessionIdParams),
+    /// Resumes a parked agent's conversation in its row.
+    SessionUnpark(SessionIdParams),
     SessionSetState(SessionSetStateParams),
     SessionOpenMagit(SessionIdParams),
     SessionOpenBranchReview(SessionIdParams),
@@ -780,6 +784,8 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
         }
         "session.restart" => ControlCommand::SessionRestart(decode_session_params(wire.params)?),
         "session.fork" => ControlCommand::SessionFork(decode_session_params(wire.params)?),
+        "session.park" => ControlCommand::SessionPark(decode_session_params(wire.params)?),
+        "session.unpark" => ControlCommand::SessionUnpark(decode_session_params(wire.params)?),
         "session.open_magit" => {
             ControlCommand::SessionOpenMagit(decode_session_params(wire.params)?)
         }
@@ -920,6 +926,8 @@ impl ControlCommand {
             Self::SessionClose(_) => "session.close",
             Self::SessionRestart(_) => "session.restart",
             Self::SessionFork(_) => "session.fork",
+            Self::SessionPark(_) => "session.park",
+            Self::SessionUnpark(_) => "session.unpark",
             Self::SessionSetState(_) => "session.set_state",
             Self::SessionOpenMagit(_) => "session.open_magit",
             Self::SessionOpenBranchReview(_) => "session.open_branch_review",
@@ -982,6 +990,8 @@ impl ControlCommand {
             Self::SessionClose(params) => Ok(("session.close", serde_json::to_value(params)?)),
             Self::SessionRestart(params) => Ok(("session.restart", serde_json::to_value(params)?)),
             Self::SessionFork(params) => Ok(("session.fork", serde_json::to_value(params)?)),
+            Self::SessionPark(params) => Ok(("session.park", serde_json::to_value(params)?)),
+            Self::SessionUnpark(params) => Ok(("session.unpark", serde_json::to_value(params)?)),
             Self::SessionSetState(params) => {
                 Ok(("session.set_state", serde_json::to_value(params)?))
             }

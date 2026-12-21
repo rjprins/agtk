@@ -137,8 +137,9 @@ impl Workspace {
             session.record.project_root = record.project_root;
             session.record.name = record.name.clone();
             if name_changed {
+                let title = queue_ui::row_title(&session.record);
                 for row in session.all_rows() {
-                    row.label.set_text(&record.name);
+                    row.label.set_text(&title);
                 }
                 if matches!(
                     session.record.kind,

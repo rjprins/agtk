@@ -67,6 +67,8 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "fork_session",
             "select_session",
             "pin_session",
+            "park_session",
+            "unpark_session",
             "unpin_session",
             "enter_focus_mode",
             "exit_focus_mode",
@@ -279,6 +281,31 @@ fn pinning_and_unpinning_map_to_the_typed_local_control_protocol() {
                 session_id: "claude-1".to_owned(),
             }),
             ControlCommand::SessionUnpin,
+        ]
+    );
+}
+
+#[test]
+fn parking_and_unparking_map_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, name) in [(8, "park_session"), (9, "unpark_session")] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":name,"arguments":{"sessionId":"claude-1"}}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let session = || SessionIdParams {
+        session_id: "claude-1".to_owned(),
+    };
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            ControlCommand::SessionPark(session()),
+            ControlCommand::SessionUnpark(session()),
         ]
     );
 }
