@@ -163,8 +163,7 @@ quota-chart.warning { color: var(--warning-color); }
   background: color-mix(in srgb, var(--accent-bg-color) 24%, transparent);
 }
 /* Project rows carry several icon buttons; keep them close so the name keeps its room.
-   They are as narrow as the session row's, so the launch and menu buttons sit right above
-   a session's close and menu buttons. */
+   They are as narrow as the session row's, so the menu buttons line up. */
 .project-actions > button:not(.project-name),
 .project-actions > menubutton > button {
   min-width: 0;

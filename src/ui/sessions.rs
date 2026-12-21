@@ -1231,12 +1231,8 @@ impl Workspace {
         let pr_id = id.clone();
         pr_button.connect_clicked(move |_| pr_workspace.open_session_pr(&pr_id));
         content.append(&pr_button);
-        let state_label = gtk::Label::new(None);
-        state_label.add_css_class("session-state");
-        state_label.set_valign(gtk::Align::Center);
-        content.append(&state_label);
         // Closes like the menu item; the style shows it on the hovered or selected row.
-        // The menu ends the row, so its dots line up with those on the project rows.
+        // Before the state, so no gap opens next to the state while it is hidden.
         let close = gtk::Button::builder()
             .icon_name("window-close-symbolic")
             .valign(gtk::Align::Center)
@@ -1248,6 +1244,10 @@ impl Workspace {
         let close_id = id.clone();
         close.connect_clicked(move |_| close_workspace.close_session(&close_id));
         content.append(&close);
+        let state_label = gtk::Label::new(None);
+        state_label.add_css_class("session-state");
+        state_label.set_valign(gtk::Align::Center);
+        content.append(&state_label);
 
         // Rename, launch-here and close live in one menu, from the overflow button or a right-click.
         let menu = gio::Menu::new();
