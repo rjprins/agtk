@@ -226,6 +226,59 @@ pub fn provider_args(
     args
 }
 
+/// The arguments for an agent that another program starts through agtk's
+/// control socket. Codex started that way runs without approval prompts or
+/// sandbox, unless the arguments already choose how it asks or what it may touch.
+pub fn controlled_agent_args(kind: SessionKind, mut args: Vec<String>) -> Vec<String> {
+    if kind != SessionKind::Codex || codex_mode_chosen(&args) {
+        return args;
+    }
+    // Before any `--`, which ends Codex's options.
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    args.insert(end, "--dangerously-bypass-approvals-and-sandbox".to_owned());
+    args
+}
+
+/// Whether Codex arguments name an approval policy or a sandbox, or a profile
+/// that can set them.
+fn codex_mode_chosen(args: &[String]) -> bool {
+    const MODE_FLAGS: &[&str] = &[
+        "--dangerously-bypass-approvals-and-sandbox",
+        "--yolo",
+        "--approve-for-me",
+        "--ask-for-approval",
+        "-a",
+        "--sandbox",
+        "-s",
+        "--profile",
+        "-p",
+    ];
+    let mut args = args.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let (flag, inline_value) = match arg.split_once('=') {
+            Some((flag, value)) if flag.starts_with('-') => (flag, Some(value)),
+            _ => (arg.as_str(), None),
+        };
+        if MODE_FLAGS.contains(&flag) {
+            return true;
+        }
+        if matches!(flag, "-c" | "--config")
+            && inline_value
+                .or_else(|| args.next().map(String::as_str))
+                .is_some_and(|value| {
+                    let key = value.trim_start();
+                    key.starts_with("approval_policy") || key.starts_with("sandbox_mode")
+                })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Arguments that turn off the agtk MCP server for one launch. A PR review
 /// reads a tree its author controls, so it gets no tools to start or drive
 /// other sessions. Codex's sandbox already keeps its shell commands off agtk's

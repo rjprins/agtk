@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use agtk::control::SessionKind;
 use agtk::launch_model::{
     DEFAULT_BASE_BRANCH, args_without_agtk_mcp, carried_agent_args, choice_matches,
-    directory_choices, path_completions, provider_args, worktree_choices,
+    controlled_agent_args, directory_choices, path_completions, provider_args, worktree_choices,
 };
 use serde_json::json;
 
@@ -271,6 +271,46 @@ fn a_restarted_fork_resumes_its_own_conversation_instead_of_forking_again() {
         ),
         args(&["-m", "o3"])
     );
+}
+
+#[test]
+fn codex_started_by_another_session_skips_approvals_and_sandbox() {
+    let args = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+    let bypass = "--dangerously-bypass-approvals-and-sandbox";
+    assert_eq!(
+        controlled_agent_args(SessionKind::Codex, args(&["--model", "o3"])),
+        args(&["--model", "o3", bypass])
+    );
+    assert_eq!(
+        controlled_agent_args(
+            SessionKind::Codex,
+            args(&["-m", "o3", "--", "fix --sandbox"])
+        ),
+        args(&["-m", "o3", bypass, "--", "fix --sandbox"])
+    );
+    // A mode the caller chose stays.
+    for chosen in [
+        &["--approve-for-me"][..],
+        &["--sandbox", "read-only"],
+        &["-a", "on-request"],
+        &["--ask-for-approval=never"],
+        &["--profile", "careful"],
+        &["-c", "approval_policy=\"on-request\""],
+        &["--config=sandbox_mode=\"read-only\""],
+        &[bypass],
+    ] {
+        assert_eq!(
+            controlled_agent_args(SessionKind::Codex, args(chosen)),
+            args(chosen)
+        );
+    }
+    assert_eq!(
+        controlled_agent_args(SessionKind::Codex, args(&["-c", "model=\"o3\""])),
+        args(&["-c", "model=\"o3\"", bypass])
+    );
+    for kind in [SessionKind::Claude, SessionKind::Shell] {
+        assert!(controlled_agent_args(kind, Vec::new()).is_empty());
+    }
 }
 
 #[test]

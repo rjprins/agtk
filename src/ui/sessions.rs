@@ -578,9 +578,13 @@ impl Workspace {
     /// while the user may be typing elsewhere, so it never takes the selection.
     pub(super) fn launch_controlled_session(
         &self,
-        params: CreateSessionParams,
+        mut params: CreateSessionParams,
         pending: PendingRequest,
     ) {
+        // A program of its own may not take the agent's flags.
+        if params.command.is_none() {
+            params.args = crate::launch_model::controlled_agent_args(params.kind, params.args);
+        }
         self.launch_session(
             params,
             None,
