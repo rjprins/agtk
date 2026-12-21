@@ -3,13 +3,15 @@
 //! A parked session's agent stops, but its row stays, saved, until the user
 //! resumes its conversation. The Queue view lists the sessions by what they
 //! wait for: the ones waiting on the user come first, the longest waiting at
-//! the top, and the parked ones are kept below.
+//! the top. Sessions whose pull request waits on reviewers have a group of
+//! their own, and the parked ones are kept below.
 
 use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Instant;
 
 use super::*;
+use crate::azure::PrAttention;
 use crate::persist::now_millis;
 use crate::providers::AgentProvider;
 
@@ -24,16 +26,24 @@ pub(super) enum QueueGroup {
     YourTurn,
     /// Agents at work.
     Working,
+    /// Agents whose own pull request waits on its reviewers.
+    WaitingOnOthers,
     /// Shells and other programs, which take no turns.
     Terminals,
     Parked,
 }
 
 impl QueueGroup {
-    pub(super) const ALL: [Self; 4] =
-        [Self::YourTurn, Self::Working, Self::Terminals, Self::Parked];
+    pub(super) const ALL: [Self; 5] = [
+        Self::YourTurn,
+        Self::Working,
+        Self::WaitingOnOthers,
+        Self::Terminals,
+        Self::Parked,
+    ];
 
-    pub(super) fn of(record: &SessionRecord) -> Self {
+    /// `pr` is what the session's own pull request says, when it has one.
+    pub(super) fn of(record: &SessionRecord, pr: Option<PrTurn>) -> Self {
         if record.is_parked() {
             Self::Parked
         } else if !status_ui::is_agent(record.kind) {
@@ -43,6 +53,9 @@ impl QueueGroup {
             SessionState::Busy | SessionState::Running | SessionState::Reconnecting
         ) {
             Self::Working
+        } else if record.state == SessionState::Idle && pr.is_some_and(|pr| pr.waits_on_others) {
+            // Only once the agent's last turn was seen: a new one is the user's to read.
+            Self::WaitingOnOthers
         } else {
             Self::YourTurn
         }
@@ -52,6 +65,7 @@ impl QueueGroup {
         match self {
             Self::YourTurn => "your-turn",
             Self::Working => "working",
+            Self::WaitingOnOthers => "waiting-on-others",
             Self::Terminals => "terminals",
             Self::Parked => "parked",
         }
@@ -65,6 +79,7 @@ impl QueueGroup {
         match self {
             Self::YourTurn => "Your Turn",
             Self::Working => "Working",
+            Self::WaitingOnOthers => "Waiting on Others",
             Self::Terminals => "Terminals",
             Self::Parked => "Parked",
         }
@@ -72,7 +87,36 @@ impl QueueGroup {
 
     /// Whether its rows show how long they have waited.
     const fn shows_age(self) -> bool {
-        matches!(self, Self::YourTurn | Self::Parked)
+        matches!(self, Self::YourTurn | Self::WaitingOnOthers | Self::Parked)
+    }
+}
+
+/// What a session's own pull request says about whose move it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PrTurn {
+    /// Open and published, not approved, with no vote that asks for changes
+    /// and no review news the user has not seen: the reviewers have it.
+    pub(super) waits_on_others: bool,
+    /// When the PR opened or last saw review activity, in Unix milliseconds.
+    pub(super) activity_at: u64,
+}
+
+impl PrTurn {
+    /// `has_unseen_review` is review activity the user has not acknowledged.
+    /// Someone else's PR says nothing about the user's turn: it gives `None`.
+    pub(super) fn of(pull_request: &AzurePr, has_unseen_review: bool) -> Option<Self> {
+        if !pull_request.is_own_author {
+            return None;
+        }
+        let waits_on_others = pull_request.status == "active"
+            && !pull_request.is_draft
+            && !has_unseen_review
+            && pull_request.approvals() == 0
+            && !pull_request.reviewer_votes.iter().any(|vote| *vote < 0);
+        Some(Self {
+            waits_on_others,
+            activity_at: pull_request.created_at.max(pull_request.latest_review_at),
+        })
     }
 }
 
@@ -84,16 +128,26 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
         .unwrap_or_else(|| status_ui::state_since(record))
 }
 
-/// The Queue view's order: by group, then the longest waiting first.
-pub(super) fn queue_rank(record: &SessionRecord) -> (QueueGroup, u64, i64) {
-    let group = QueueGroup::of(record);
-    let since = match group {
-        QueueGroup::YourTurn => turn_waiting_since(record),
+/// Since when the session waits where the queue lists it. Review news on
+/// its PR starts the wait over, as a new turn does.
+pub(super) fn queue_since(record: &SessionRecord, pr: Option<PrTurn>) -> u64 {
+    match QueueGroup::of(record, pr) {
+        QueueGroup::YourTurn | QueueGroup::WaitingOnOthers => {
+            turn_waiting_since(record).max(pr.map_or(0, |pr| pr.activity_at))
+        }
         QueueGroup::Working => status_ui::state_since(record),
         QueueGroup::Terminals => 0,
         QueueGroup::Parked => record.parked_at.unwrap_or_default(),
-    };
-    (group, since, record.position)
+    }
+}
+
+/// The Queue view's order: by group, then the longest waiting first.
+pub(super) fn queue_rank(record: &SessionRecord, pr: Option<PrTurn>) -> (QueueGroup, u64, i64) {
+    (
+        QueueGroup::of(record, pr),
+        queue_since(record, pr),
+        record.position,
+    )
 }
 
 /// What `waiting_since` becomes as a session goes from `previous` to `next`.
@@ -258,7 +312,10 @@ impl Workspace {
         let mut ranked = sessions
             .values()
             .filter(|session| !self.focus_hides(&session.record.id))
-            .map(|session| (queue_rank(&session.record), session.record.id.clone()))
+            .map(|session| {
+                let pr = self.session_pr_turn(&session.record);
+                (queue_rank(&session.record, pr), session.record.id.clone())
+            })
             .collect::<Vec<_>>();
         ranked.sort();
         QueueGroup::ALL
@@ -288,10 +345,11 @@ impl Workspace {
                 .flatten();
             row.project_label.set_text(prefix.as_deref().unwrap_or(""));
             row.project_label.set_visible(prefix.is_some());
-            let shows_age = is_queue && QueueGroup::of(&session.record).shows_age();
+            let pr = self.session_pr_turn(&session.record);
+            let shows_age = is_queue && QueueGroup::of(&session.record, pr).shows_age();
             row.age_label.set_visible(shows_age);
             if shows_age {
-                refresh_age_label(&row.age_label, &session.record);
+                refresh_age_label(&row.age_label, &session.record, pr);
             }
         }
     }
@@ -299,12 +357,31 @@ impl Workspace {
     /// Keeps the shown waiting times current.
     pub(super) fn refresh_age_labels(&self) {
         for session in self.sessions.borrow().values() {
-            for row in session.all_rows() {
-                if row.age_label.is_visible() {
-                    refresh_age_label(&row.age_label, &session.record);
-                }
+            let rows = session
+                .all_rows()
+                .filter(|row| row.age_label.is_visible())
+                .collect::<Vec<_>>();
+            if rows.is_empty() {
+                continue;
+            }
+            let pr = self.session_pr_turn(&session.record);
+            for row in rows {
+                refresh_age_label(&row.age_label, &session.record, pr);
             }
         }
+    }
+
+    /// What the session's own pull request says about whose move it is, when
+    /// agtk linked the session to one.
+    pub(super) fn session_pr_turn(&self, record: &SessionRecord) -> Option<PrTurn> {
+        let cache = self.session_pr_cache.borrow();
+        let pull_request = cache.get(&record.id)?;
+        let has_unseen_review = record
+            .project_root
+            .as_deref()
+            .and_then(|root| self.pr_attention(root, pull_request.id))
+            == Some(PrAttention::Review);
+        PrTurn::of(pull_request, has_unseen_review)
     }
 
     /// Heads one group of the Queue view; the parked group folds.
@@ -619,7 +696,7 @@ impl Workspace {
             .values()
             .filter(|session| {
                 session.record.waiting_since.is_none()
-                    && QueueGroup::of(&session.record) == QueueGroup::YourTurn
+                    && QueueGroup::of(&session.record, None) == QueueGroup::YourTurn
             })
             .filter_map(|session| {
                 let provider = AgentProvider::from_kind(session.record.kind)?;
@@ -721,12 +798,8 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     }
 }
 
-fn refresh_age_label(label: &gtk::Label, record: &SessionRecord) {
-    let since = match QueueGroup::of(record) {
-        QueueGroup::Parked => record.parked_at.unwrap_or_default(),
-        _ => turn_waiting_since(record),
-    };
-    let text = status_ui::elapsed_since(since);
+fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, pr: Option<PrTurn>) {
+    let text = status_ui::elapsed_since(queue_since(record, pr));
     if label.text() != text {
         label.set_text(&text);
     }
@@ -734,7 +807,8 @@ fn refresh_age_label(label: &gtk::Label, record: &SessionRecord) {
 
 #[cfg(test)]
 mod tests {
-    use super::{QueueGroup, can_park, queue_rank, row_title, waiting_since_after};
+    use super::{PrTurn, QueueGroup, can_park, queue_rank, row_title, waiting_since_after};
+    use crate::azure::AzurePr;
     use crate::persist::SessionRecord;
     use crate::session::{SessionKind, SessionState};
     use std::path::PathBuf;
@@ -752,30 +826,30 @@ mod tests {
     #[test]
     fn sessions_fall_in_groups_by_what_they_wait_for() {
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Ready)),
+            QueueGroup::of(&agent("a", SessionState::Ready), None),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Idle)),
+            QueueGroup::of(&agent("a", SessionState::Idle), None),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Waiting)),
+            QueueGroup::of(&agent("a", SessionState::Waiting), None),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Exited)),
+            QueueGroup::of(&agent("a", SessionState::Exited), None),
             QueueGroup::YourTurn
         );
         assert_eq!(
-            QueueGroup::of(&agent("a", SessionState::Busy)),
+            QueueGroup::of(&agent("a", SessionState::Busy), None),
             QueueGroup::Working
         );
         let shell = SessionRecord::discovered("s", PathBuf::from("/unused"));
-        assert_eq!(QueueGroup::of(&shell), QueueGroup::Terminals);
+        assert_eq!(QueueGroup::of(&shell, None), QueueGroup::Terminals);
         let mut parked = agent("p", SessionState::Exited);
         parked.parked_at = Some(5);
-        assert_eq!(QueueGroup::of(&parked), QueueGroup::Parked);
+        assert_eq!(QueueGroup::of(&parked, None), QueueGroup::Parked);
         for group in QueueGroup::ALL {
             assert_eq!(QueueGroup::parse(group.name()), Some(group));
         }
@@ -791,11 +865,63 @@ mod tests {
         old.position = 1;
         let busy = agent("busy", SessionState::Busy);
         let mut ranks = [&recent, &busy, &old]
-            .map(|record| (queue_rank(record), record.id.clone()))
+            .map(|record| (queue_rank(record, None), record.id.clone()))
             .to_vec();
         ranks.sort();
         let order = ranks.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
         assert_eq!(order, ["old", "recent", "busy"]);
+    }
+
+    fn own_pr(votes: &[i64]) -> AzurePr {
+        serde_json::from_value(serde_json::json!({
+            "id": 7, "title": "Fix it", "author": "Me", "isOwnAuthor": true,
+            "isDraft": false, "sourceBranch": "fix", "targetBranch": "main",
+            "createdAt": 100, "updatedAt": 0, "latestReviewAt": 300,
+            "mergeStatus": "succeeded", "reviewerVotes": votes, "unresolvedThreads": 0,
+            "url": "https://dev.azure.com/org/project/_git/repo/pullrequest/7"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_own_pr_out_for_review_waits_on_others_once_the_turn_was_seen() {
+        let pr = PrTurn::of(&own_pr(&[]), false);
+        assert!(pr.is_some_and(|pr| pr.waits_on_others));
+        let seen = agent("a", SessionState::Idle);
+        assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::WaitingOnOthers);
+        // A new turn, or a question, is the user's to read first.
+        let new_turn = agent("a", SessionState::Ready);
+        assert_eq!(QueueGroup::of(&new_turn, pr), QueueGroup::YourTurn);
+        let asks = agent("a", SessionState::Waiting);
+        assert_eq!(QueueGroup::of(&asks, pr), QueueGroup::YourTurn);
+        // It waits since the PR's last review activity, when that came later.
+        let mut early = agent("a", SessionState::Idle);
+        early.waiting_since = Some(200);
+        assert_eq!(queue_rank(&early, pr).1, 300);
+    }
+
+    #[test]
+    fn review_news_a_vote_or_a_closed_pr_hands_the_turn_back() {
+        let unseen = PrTurn::of(&own_pr(&[]), true);
+        let approved = PrTurn::of(&own_pr(&[10]), false);
+        let wants_changes = PrTurn::of(&own_pr(&[-5]), false);
+        let mut draft = own_pr(&[]);
+        draft.is_draft = true;
+        let mut merged = own_pr(&[]);
+        merged.status = "completed".to_owned();
+        let seen = agent("a", SessionState::Idle);
+        for pr in [
+            unseen,
+            approved,
+            wants_changes,
+            PrTurn::of(&draft, false),
+            PrTurn::of(&merged, false),
+        ] {
+            assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::YourTurn);
+        }
+        let mut theirs = own_pr(&[]);
+        theirs.is_own_author = false;
+        assert_eq!(PrTurn::of(&theirs, false), None);
     }
 
     #[test]

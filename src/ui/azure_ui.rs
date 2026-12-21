@@ -619,6 +619,7 @@ impl Workspace {
                 }
                 workspace.save_session_pr_cache();
                 workspace.refresh_session_pr_button(&loaded.session_id);
+                workspace.refresh_queue();
             },
         );
     }
@@ -690,6 +691,8 @@ impl Workspace {
                 self.refresh_selected_pr_context(id);
             }
         }
+        // A PR going out for review, or coming back, moves its session in the queue.
+        self.refresh_queue();
     }
 
     /// Shows the row's PR button when the session has a PR, matching it from
@@ -2032,7 +2035,7 @@ impl Workspace {
         self.rebuild_sidebar();
     }
 
-    fn pr_attention(&self, root: &Path, id: u64) -> Option<PrAttention> {
+    pub(super) fn pr_attention(&self, root: &Path, id: u64) -> Option<PrAttention> {
         self.pr_preferences
             .borrow()
             .projects

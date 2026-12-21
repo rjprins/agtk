@@ -18,7 +18,7 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 ### See which agent needs you
 
 - Every session shows a live state: busy, waiting for you, ready, or idle. See [Agent states](#agent-states).
-- Switch the sidebar to Queue to see the sessions that wait on you, the one that waited longest first. Next, or `Ctrl+Shift+Space`, goes to it. Park a session to pick it up later: its agent stops, and its row stays. See [Queue and parking](#queue-and-parking).
+- Switch the sidebar to Queue to see the sessions that wait on you, the one that waited longest first. Next, or `Ctrl+Shift+Space`, goes to it. Sessions whose pull request waits on reviewers stand apart until the PR has news. Park a session to pick it up later: its agent stops, and its row stays. See [Queue and parking](#queue-and-parking).
 - Claude Code reports its state through hooks that agtk adds when it starts Claude. Codex, Gemini and Antigravity are read from the screen. You don't change any agent configuration.
 - The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model or the effort to pick another one for Claude from a menu.
 - Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
@@ -189,7 +189,8 @@ Sessions do not survive a reboot, and terminal scrollback is not saved. After a 
 
 The sidebar lists the sessions by project, or as a queue. Switch with Projects and Queue above the list.
 
-- Queue groups the sessions by what they wait for. Your Turn lists the agents that finished a turn, ask something, or have no work yet, the one that waited longest at the top, with how long it has waited. Looking at a session does not reset that time: only work you give the agent does. Below it, Working lists the agents at work, Terminals the shells and other programs, and Parked the parked sessions, folded.
+- Queue groups the sessions by what they wait for. Your Turn lists the agents that finished a turn, ask something, or have no work yet, the one that waited longest at the top, with how long it has waited. Looking at a session does not reset that time: only work you give the agent does. Below it, Working lists the agents at work, Waiting on Others the agents whose pull request waits on reviewers, Terminals the shells and other programs, and Parked the parked sessions, folded.
+- A session goes to Waiting on Others on its own once you have seen the agent's last turn and its own Azure DevOps pull request is published, not approved, without a vote for changes and without review news you have not seen. It shows how long nothing has happened on the PR. It comes back to Your Turn on its own when there is news: new review comments, an approval, a vote for changes, back to draft, or completed or abandoned. A new turn of the agent brings it back too. A PR needing two approvals therefore comes back after the first one.
 - Next above the list, or `Ctrl+Shift+Space`, goes to the session that has waited on you longest. On one of those, it goes on to the next one. The [pinned session](#pinned-session) only counts while its turn is new or it asks something.
 - Turn on Go On After Sending in Preferences, under Appearance, to go to the session that waited longest each time you send an agent a message.
 - To park a session you want to pick up later, click the pause button on its row, which shows when you point at the row, or choose Park Session in its row menu. Its agent stops, and the row stays with "(parked)" after the name.
