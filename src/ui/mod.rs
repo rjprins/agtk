@@ -87,6 +87,7 @@ mod session_worktree_ui;
 mod sessions;
 mod shortcuts_ui;
 mod sidebar;
+mod started_ui;
 mod state_hook_ui;
 mod status_bar;
 mod status_bar_layout;
@@ -255,6 +256,8 @@ struct Workspace {
     /// Review PRs, by project root, already looked up after they left the active list.
     settled_reviews: Rc<RefCell<HashSet<(String, u64)>>>,
     session_pr_cache: Rc<RefCell<HashMap<String, AzurePr>>>,
+    /// The new id of each session relaunched in this run of agtk, by its old one.
+    relaunched_sessions: Rc<RefCell<HashMap<String, String>>>,
     /// PR comments sent to an agent, as (PR, thread, comment) ids.
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
     /// Prompts waiting for their agent to rest, by session.
@@ -323,6 +326,8 @@ struct SharedState {
     pr_context_cache: Rc<RefCell<HashMap<String, PrContext>>>,
     settled_reviews: Rc<RefCell<HashSet<(String, u64)>>>,
     session_pr_cache: Rc<RefCell<HashMap<String, AzurePr>>>,
+    /// The new id of each session relaunched in this run of agtk, by its old one.
+    relaunched_sessions: Rc<RefCell<HashMap<String, String>>>,
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
     update_restarts: Rc<RefCell<HashMap<String, u64>>>,
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
@@ -373,6 +378,7 @@ impl SharedState {
             pr_context_cache: Rc::default(),
             settled_reviews: Rc::default(),
             session_pr_cache: Rc::default(),
+            relaunched_sessions: Rc::default(),
             sent_pr_comments: Rc::default(),
             update_restarts: Rc::default(),
             claude_presets: Rc::default(),
@@ -419,6 +425,7 @@ impl SharedState {
             pr_context_cache: workspace.pr_context_cache.clone(),
             settled_reviews: workspace.settled_reviews.clone(),
             session_pr_cache: workspace.session_pr_cache.clone(),
+            relaunched_sessions: workspace.relaunched_sessions.clone(),
             sent_pr_comments: workspace.sent_pr_comments.clone(),
             update_restarts: workspace.update_restarts.clone(),
             claude_presets: workspace.claude_presets.clone(),
@@ -986,6 +993,7 @@ fn build_window(shared: SharedState) -> Workspace {
         pr_context_cache: shared.pr_context_cache,
         settled_reviews: shared.settled_reviews,
         session_pr_cache: shared.session_pr_cache,
+        relaunched_sessions: shared.relaunched_sessions,
         sent_pr_comments: shared.sent_pr_comments,
         update_restarts: shared.update_restarts,
         claude_presets: shared.claude_presets,

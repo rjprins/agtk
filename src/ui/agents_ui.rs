@@ -1249,6 +1249,7 @@ impl Workspace {
             hidden: false,
             unattended: false,
             started_by: None,
+            replaces: None,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
     }
@@ -1413,6 +1414,7 @@ impl Workspace {
             hidden: self.focus_hides(id),
             unattended: false,
             started_by: record.started_by.clone(),
+            replaces: Some(id.to_owned()),
         };
         self.stop_session_then(id, pending, move |workspace, pending| {
             workspace.launch_session(params, conversation_id, Some(placement), pending);

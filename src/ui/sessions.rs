@@ -712,6 +712,7 @@ impl Workspace {
                     .and_then(|pending| pending.request.origin_session_id.clone())
                     .filter(|origin| self.sessions.borrow().contains_key(origin))
             });
+        let replaces = placement.as_ref().and_then(|p| p.replaces.clone());
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
         let paths = self.paths.clone();
         let host_binary = self.host_binary.clone();
@@ -866,8 +867,9 @@ impl Workspace {
                 Ok((record, control, attachment, plan.initial_input))
             },
             move |workspace, result| match result {
-                Ok((record, control, attachment, initial_input)) => {
+                Ok((mut record, control, attachment, initial_input)) => {
                     let id = record.id.clone();
+                    workspace.follow_relaunch(&mut record, replaces.as_deref());
                     // A session no window started shows where its project is in
                     // focus, not in whichever window happened to start it.
                     let (workspace, select) = match record
@@ -1950,6 +1952,8 @@ pub(super) struct Placement {
     pub(super) unattended: bool,
     /// The session that started the one this replaces, which a relaunch keeps.
     pub(super) started_by: Option<String>,
+    /// The session this one replaces, whose id the sessions it started still name.
+    pub(super) replaces: Option<String>,
 }
 
 impl Placement {
@@ -1962,6 +1966,7 @@ impl Placement {
             hidden: false,
             unattended: false,
             started_by: None,
+            replaces: None,
         }
     }
 
@@ -1974,6 +1979,7 @@ impl Placement {
             hidden: false,
             unattended: true,
             started_by: None,
+            replaces: None,
         }
     }
 }

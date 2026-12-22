@@ -219,6 +219,7 @@ impl Workspace {
             hidden: self.focus_hides(id),
             unattended: false,
             started_by: record.started_by.clone(),
+            replaces: Some(id.to_owned()),
         };
         self.stop_session_then(id, None, move |workspace, pending| {
             workspace.launch_session(params, None, Some(placement), pending);
