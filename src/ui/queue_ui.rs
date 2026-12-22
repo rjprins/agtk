@@ -233,6 +233,30 @@ fn has_news_after(pull_request: &AzurePr, at: u64) -> bool {
     !pull_request.is_merged() || pull_request.closed_at.is_some_and(|closed| closed > at)
 }
 
+/// Brings an agent's report up to date with the session's PR. Returns whether
+/// that changed it. An agent often reports right after it opened its PR, before
+/// agtk knows of it, so the report takes the PR on once it is linked. Votes can
+/// go away again, as a push resets them: the next one is news then.
+fn follow_pr(mark: &mut TurnMark, pull_request: &AzurePr) -> bool {
+    let is_new = mark.pr_id.is_none() && has_news_after(pull_request, mark.at);
+    let Some(report) = &mut mark.report else {
+        return false;
+    };
+    if is_new {
+        mark.pr_id = Some(pull_request.id);
+        return true;
+    }
+    if mark.pr_id != Some(pull_request.id) {
+        return false;
+    }
+    let pr = PrTurn::of(pull_request, false);
+    let approvals = report.approvals.min(pr.approvals);
+    let objections = report.objections.min(pr.objections);
+    let changed = (approvals, objections) != (report.approvals, report.objections);
+    (report.approvals, report.objections) = (approvals, objections);
+    changed
+}
+
 /// Whether the mark still says whose move it is: it ends once the PR it was
 /// set with saw review activity after it, or left the session, or a session
 /// this one started finished after it. A vote also ends what an agent reported.
@@ -695,8 +719,7 @@ impl Workspace {
         }
     }
 
-    /// An agent often reports right after it opened its PR, before agtk knows
-    /// of it. News on the PR ends that report too, once the PR is linked.
+    /// Keeps the session's report up to date with its PR; see `follow_pr`.
     pub(super) fn link_wait_report_to_pr(&self, id: &str, pull_request: &AzurePr) {
         let record = self
             .sessions
@@ -707,11 +730,8 @@ impl Workspace {
             return;
         };
         if let Some(mark) = &mut record.turn_mark
-            && mark.report.is_some()
-            && mark.pr_id.is_none()
-            && has_news_after(pull_request, mark.at)
+            && follow_pr(mark, pull_request)
         {
-            mark.pr_id = Some(pull_request.id);
             self.save_turn_mark(record);
         }
     }
@@ -1347,8 +1367,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, has_news_after, mark_holds,
-        next_since, queue_rank, row_title, standing_report, turn_mark_after, waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, follow_pr, has_news_after,
+        mark_holds, next_since, queue_rank, row_title, standing_report, turn_mark_after,
+        waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1760,6 +1781,37 @@ mod tests {
         assert_eq!(group(&commented), QueueGroup::YourTurn);
         // Once closed, the PR leaves the session.
         assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::YourTurn);
+    }
+
+    #[test]
+    fn an_approval_after_the_votes_were_reset_is_news() {
+        let mut session = agent("a", SessionState::Idle);
+        let mut mark = reported(Some(7));
+        mark.report.as_mut().unwrap().approvals = 1;
+        assert!(!follow_pr(&mut mark, &own_pr(&[10])));
+        assert!(follow_pr(&mut mark, &own_pr(&[0])));
+        session.turn_mark = Some(mark);
+        let group =
+            |votes: &[i64]| QueueGroup::of(&session, with_pr(PrTurn::of(&own_pr(votes), false)));
+        assert_eq!(group(&[0]), QueueGroup::WaitingOnOthers);
+        assert_eq!(group(&[10]), QueueGroup::YourTurn);
+    }
+
+    #[test]
+    fn a_report_takes_on_the_pr_agtk_finds_later() {
+        let mut mark = reported(None);
+        assert!(follow_pr(&mut mark, &own_pr(&[10])));
+        assert_eq!(mark.pr_id, Some(7));
+        // The approval came after the report, since the PR was new then.
+        assert!(!mark_holds(
+            &mark,
+            with_pr(PrTurn::of(&own_pr(&[10]), false))
+        ));
+        // The user's own mark stays as it was set.
+        mark.report = None;
+        mark.pr_id = None;
+        assert!(!follow_pr(&mut mark, &own_pr(&[])));
+        assert_eq!(mark.pr_id, None);
     }
 
     #[test]
