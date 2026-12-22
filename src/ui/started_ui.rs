@@ -14,6 +14,29 @@ fn current_starter<'a>(started_by: &'a str, relaunched: &'a HashMap<String, Stri
     id
 }
 
+/// The agent whose work the session is part of: the one that started it, or
+/// that started its starter, as long as they work in the same project. An
+/// assistant that starts a session elsewhere does not manage it.
+pub(super) fn manager_of<'a>(
+    record: &'a SessionRecord,
+    find: impl Fn(&str) -> Option<&'a SessionRecord>,
+) -> Option<&'a SessionRecord> {
+    let mut seen = vec![record.id.as_str()];
+    let mut manager = None;
+    let mut current = record;
+    while let Some(starter) = current.started_by.as_deref().and_then(&find)
+        && status_ui::is_agent(starter.kind)
+        && starter.project_root.is_some()
+        && starter.project_root == record.project_root
+        && !seen.contains(&starter.id.as_str())
+    {
+        seen.push(&starter.id);
+        manager = Some(starter);
+        current = starter;
+    }
+    manager
+}
+
 impl Workspace {
     /// `record` just started in the place of `replaced`. Keeps the links
     /// between a session and the ones it started, whichever of them restarts
@@ -56,10 +79,42 @@ fn relink(record: &mut SessionRecord, relaunched: &HashMap<String, String>) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::relink;
+    use super::{manager_of, relink};
     use crate::persist::SessionRecord;
+    use crate::session::SessionKind;
     use std::collections::HashMap;
     use std::path::PathBuf;
+
+    fn agent(id: &str, project: &str, started_by: Option<&str>) -> SessionRecord {
+        SessionRecord {
+            kind: SessionKind::Claude,
+            project_root: Some(PathBuf::from(project)),
+            started_by: started_by.map(str::to_owned),
+            ..SessionRecord::discovered(id, PathBuf::from("/unused"))
+        }
+    }
+
+    #[test]
+    fn a_session_is_part_of_the_topmost_starter_in_its_own_project() {
+        let records = [
+            agent("assistant", "/assistant", None),
+            agent("lead", "/flex", Some("assistant")),
+            agent("task", "/flex", Some("lead")),
+            agent("review", "/flex", Some("task")),
+            agent("budget", "/personal", Some("assistant")),
+            agent("orphan", "/flex", Some("closed")),
+            agent("loop-a", "/flex", Some("loop-b")),
+            agent("loop-b", "/flex", Some("loop-a")),
+        ];
+        let find = |id: &str| records.iter().find(|record| record.id == id);
+        let manager = |id: &str| manager_of(find(id).unwrap(), find).map(|m| m.id.as_str());
+        assert_eq!(manager("task"), Some("lead"));
+        assert_eq!(manager("review"), Some("lead"));
+        assert_eq!(manager("lead"), None);
+        assert_eq!(manager("budget"), None);
+        assert_eq!(manager("orphan"), None);
+        assert_eq!(manager("loop-a"), Some("loop-b"));
+    }
 
     #[test]
     fn a_started_session_follows_every_relaunch_of_its_starter() {

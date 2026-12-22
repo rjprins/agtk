@@ -80,6 +80,8 @@ impl Workspace {
                     }
                     workspace.refresh_content_title();
                     workspace.refresh_comment_sessions();
+                    // The queue names a manager on the rows of its sessions.
+                    workspace.refresh_queue();
                     if let Some(pending) = pending {
                         match workspace.session_summary(&updated.id).and_then(|summary| {
                             serde_json::to_value(summary).map_err(|error| error.to_string())
@@ -1288,6 +1290,7 @@ impl Workspace {
         let project_label = gtk::Label::new(None);
         project_label.add_css_class("caption");
         project_label.add_css_class("dim-label");
+        project_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         project_label.set_visible(false);
         caption_line.append(&project_label);
         let worktree_label = gtk::Label::new(None);

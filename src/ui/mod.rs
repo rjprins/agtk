@@ -467,7 +467,7 @@ struct SessionRow {
     pin_menu: gio::Menu,
     /// The worktree caption under the title; hidden when the session has no directory.
     worktree_label: gtk::Label,
-    /// The project before the caption, in the Queue view only.
+    /// The manager or project before the caption, in the Queue view only.
     project_label: gtk::Label,
     /// How long the session has waited, in the Queue view only.
     age_label: gtk::Label,

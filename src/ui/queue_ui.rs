@@ -309,9 +309,13 @@ pub(super) fn row_title(record: &SessionRecord) -> String {
     }
 }
 
-/// The project in front of the caption in the Queue view, which has no
-/// project headers. Left out when the caption already names it.
-fn queue_project_prefix(record: &SessionRecord) -> Option<String> {
+/// What the session belongs to, in front of the caption in the Queue view,
+/// which has no project headers: its manager, or else its project. The project
+/// is left out when the caption already names it.
+fn queue_caption_prefix(record: &SessionRecord, manager: Option<&SessionRecord>) -> Option<String> {
+    if let Some(manager) = manager {
+        return Some(format!("{} ·", manager.name));
+    }
     let root = record.project_root.as_deref()?;
     let project = root.file_name()?.to_str()?.to_owned();
     let directory = record
@@ -592,13 +596,22 @@ impl Workspace {
     pub(super) fn show_queue_captions(&self) {
         let is_queue = self.queue.is_queue.get();
         let facts = self.queue_facts();
-        for session in self.sessions.borrow().values() {
+        let sessions = self.sessions.borrow();
+        for session in sessions.values() {
             let Some(row) = session.row(self.window_id) else {
                 continue;
             };
+            let manager = started_ui::manager_of(&session.record, |id| {
+                sessions.get(id).map(|session| &session.record)
+            });
             let prefix = is_queue
-                .then(|| queue_project_prefix(&session.record))
+                .then(|| queue_caption_prefix(&session.record, manager))
                 .flatten();
+            row.project_label.set_tooltip_text(
+                manager
+                    .map(|manager| format!("Started by {}", manager.name))
+                    .as_deref(),
+            );
             row.project_label.set_text(prefix.as_deref().unwrap_or(""));
             row.project_label.set_visible(prefix.is_some());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
