@@ -141,13 +141,14 @@ quota-chart.warning { color: var(--warning-color); }
 }
 .session-list row:selected .session-title { font-weight: bold; }
 /* Narrow trailing controls, so the session title gets the room. The PR button keeps
-   enough left padding for its approved mark. */
-.session-row > button.session-pr { min-width: 0; padding: 2px 4px 2px 12px; }
-.session-row > button.session-pr.pr-merged { padding: 1px 6px 1px 19px; }
-/* A merged PR's button is filled, so it does not look like one still open. */
-button.pr-merged { background: var(--purple-3); color: white; }
-button.pr-merged:hover { background: color-mix(in srgb, var(--purple-3) 85%, white); }
-button.pr-merged:active { background: color-mix(in srgb, var(--purple-3) 85%, black); }
+   enough left padding for its approved or merged mark. */
+.session-row > button.session-pr { min-width: 0; min-height: 18px; padding: 2px 11px 2px 13px; }
+/* A PR that is out for review stands out; a draft or a merged one is plain text. */
+button.pr-in-review { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+button.pr-in-review:hover { background: color-mix(in srgb, var(--accent-bg-color) 85%, var(--accent-fg-color)); }
+button.pr-in-review:active { background: color-mix(in srgb, var(--accent-bg-color) 70%, var(--accent-fg-color)); }
+button.pr-in-review .pr-approved { color: inherit; }
+button.pr-in-review .attention-dot { background: currentColor; }
 .session-row > menubutton.session-actions > button { min-width: 0; padding: 4px 2px; }
 /* The close button keeps its room on every row, so nothing shifts, but only shows on the
    hovered or selected row. */
@@ -298,10 +299,10 @@ button.brief-action.image-button.success {
   overflow: hidden;
 }
 .pr-approved {
-  margin-left: -13px;
+  margin-left: -11px;
   color: var(--success-color);
 }
-.pr-merged-mark { margin-left: -14px; }
+.pr-merged-mark { margin-left: -12px; }
 .pr-update-open {
   padding: 6px;
 }

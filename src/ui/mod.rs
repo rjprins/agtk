@@ -489,7 +489,7 @@ struct SessionRow {
     pr_attention_dot: gtk::Box,
     pr_approved_mark: gtk::Image,
     /// Takes the approved mark's place once the PR is merged.
-    pr_merged_mark: gtk::Image,
+    pr_merged_mark: gtk::DrawingArea,
 }
 
 struct SessionView {

@@ -89,6 +89,12 @@ impl AzurePr {
             .count()
     }
 
+    /// Open and published, so reviewers can look at it.
+    #[must_use]
+    pub fn is_in_review(&self) -> bool {
+        self.status == "active" && !self.is_draft
+    }
+
     /// Completed, as Azure DevOps calls it.
     #[must_use]
     pub fn is_merged(&self) -> bool {

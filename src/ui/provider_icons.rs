@@ -109,14 +109,37 @@ pub(super) fn brand_icon() -> gtk::Image {
     image
 }
 
-/// The white merge sign on the button of a merged PR.
-pub(super) fn pr_merged_icon() -> gtk::Image {
-    let bytes = glib::Bytes::from_static(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/data/pr-merged.svg"
-    )));
-    let texture = gtk::gdk::Texture::from_bytes(&bytes).expect("embedded merge icon is valid");
-    gtk::Image::from_paintable(Some(&texture))
+/// The merge sign on the button of a merged PR, in the button's text color.
+pub(super) fn pr_merged_mark() -> gtk::DrawingArea {
+    const SIZE: i32 = 10;
+    let mark = gtk::DrawingArea::builder()
+        .content_width(SIZE)
+        .content_height(SIZE)
+        .build();
+    mark.set_draw_func(|mark, cr, width, _| {
+        let color = mark.color();
+        cr.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            color.alpha().into(),
+        );
+        // Drawn on a grid of 16: a branch from the top left that joins at the right.
+        let scale = f64::from(width) / 16.0;
+        cr.scale(scale, scale);
+        cr.set_line_width(1.8);
+        cr.set_line_cap(gtk::cairo::LineCap::Round);
+        for (x, y) in [(4.0, 3.2), (4.0, 12.8), (12.0, 9.2)] {
+            cr.new_sub_path();
+            cr.arc(x, y, 1.9, 0.0, std::f64::consts::TAU);
+        }
+        cr.move_to(4.0, 5.1);
+        cr.line_to(4.0, 10.9);
+        cr.move_to(4.0, 5.4);
+        cr.curve_to(4.6, 8.0, 6.9, 9.2, 10.1, 9.2);
+        let _ = cr.stroke();
+    });
+    mark
 }
 
 fn image(icon: ProviderIcon) -> gtk::Image {

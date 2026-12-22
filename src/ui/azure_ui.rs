@@ -751,7 +751,13 @@ impl Workspace {
                     caption.set_tooltip_text(Some(&tooltip));
                     caption.set_visible(true);
                     let is_merged = pull_request.is_merged();
-                    let kind = if is_merged { "merged PR" } else { "PR" };
+                    let kind = if is_merged {
+                        "merged PR"
+                    } else if pull_request.is_draft {
+                        "draft PR"
+                    } else {
+                        "PR"
+                    };
                     let mut description =
                         format!("Open {kind} #{}: {}", pull_request.id, pull_request.title);
                     let approvals = pull_request.approvals();
@@ -768,7 +774,7 @@ impl Workspace {
                     dot.set_visible(has_new_comments);
                     approved.set_visible(approvals > 0 && !is_merged);
                     merged.set_visible(is_merged);
-                    show_merged(button, is_merged);
+                    show_in_review(button, pull_request);
                     button.set_visible(true);
                 }
                 None => {
@@ -819,7 +825,7 @@ impl Workspace {
         } else {
             format!("PR #{}", pull_request.id)
         });
-        show_merged(&self.context_pr_number, is_merged);
+        show_in_review(&self.context_pr_number, pull_request);
         while let Some(child) = self.context_pr_pbis.first_child() {
             self.context_pr_pbis.remove(&child);
         }
@@ -2448,14 +2454,12 @@ fn settle_linked_prs(
         .collect()
 }
 
-/// Makes a PR button look merged, or like the button of an open PR.
-fn show_merged(button: &gtk::Button, is_merged: bool) {
-    if is_merged {
-        button.remove_css_class("accent");
-        button.add_css_class("pr-merged");
+/// Fills a PR button while the PR is out for review.
+fn show_in_review(button: &gtk::Button, pull_request: &AzurePr) {
+    if pull_request.is_in_review() {
+        button.add_css_class("pr-in-review");
     } else {
-        button.remove_css_class("pr-merged");
-        button.add_css_class("accent");
+        button.remove_css_class("pr-in-review");
     }
 }
 
