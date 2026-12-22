@@ -2,7 +2,8 @@ use super::*;
 use crate::agent_models::{self, AgentModels, ModelOption};
 use crate::providers::DiscoveryRoots;
 
-const AGENT_DEFAULT: &str = "Agent default";
+/// The effort row's empty choice: the agent's own default, or for Claude agtk's.
+const AGENT_DEFAULT: &str = "Default";
 
 /// A model dropdown and the effort dropdown that follows the chosen model.
 #[derive(Clone)]
@@ -174,10 +175,34 @@ impl Workspace {
                     .collect())
             },
             move |workspace, result| {
-                if let Ok(options) = result {
+                if let Ok(mut options) = result {
+                    workspace.label_claude_default(&mut options);
                     done(workspace, options);
                 }
             },
         );
+    }
+
+    /// Names what Claude's empty choice starts with when agtk has defaults,
+    /// such as "Default (Opus 5.6 · xhigh)".
+    fn label_claude_default(&self, options: &mut AgentModels) {
+        let defaults = self.claude_defaults.borrow();
+        let named = [
+            (!defaults.model.is_empty()).then(|| defaults.model_label()),
+            (!defaults.effort.is_empty()).then(|| defaults.effort.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if named.is_empty() {
+            return;
+        }
+        let first = options
+            .iter_mut()
+            .filter(|(kind, _)| *kind == SessionKind::Claude)
+            .find_map(|(_, options)| options.first_mut());
+        if let Some(first) = first.filter(|first| first.value.is_empty()) {
+            first.label = format!("Default ({})", named.join(" · "));
+        }
     }
 }

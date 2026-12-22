@@ -171,6 +171,7 @@ Optional tools:
 - Restart Agent in the row menu stops an agent and resumes the same conversation, so an updated Claude or Codex takes over. Restart Idle Agents in the main menu does this for every agent that is between turns.
 - Fork Conversation in the row menu starts a copy of a Claude or Codex conversation in a new row below it. The original keeps running. Both agents use the same worktree, so give them work on different files.
 - Switch Claude model and effort with presets, or with the model and effort menus in the status bar. See [Status bar](#status-bar).
+- Choose the model and effort new Claude sessions start with, in Preferences under Claude or in the status bar menus. Every Claude launch that names no model or effort gets them: from the launch dialog's Default choice, a project's Claude button, MCP `launch_agent` or a PR review. A fixed version such as Opus 5.6 stays the same model when Claude Code moves its `opus` alias on. Claude's own default leaves the choice to Claude Code's settings. A restarted or forked session keeps the model it started with.
 - Each project row has a Claude button that launches Claude in the project's main checkout in one click.
 - Drag a session to reorder it, or drop it on another project. A session in a Git worktree stays in its repository's project.
 - Choose Start Claude with Remote Control in a project's menu to start every Claude session in that project with `--remote-control`.
@@ -284,7 +285,8 @@ A second window shows the same sessions, for example on another monitor.
 
 - On the left: the quota left on your Claude and Codex accounts. Click it for reset times and a graph of the week so far, with the rest of the week projected at the current pace.
 - In the middle: the selected session's tokens, a ring that shows how full its context is, and its model and effort. Claude and Codex token usage comes from their local logs. Codex logs report the context size. Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
-- Click the model or the effort of a Claude session to open a menu above it. Pick a model or an effort level, and agtk sends it to Claude and closes the menu. The model menu ends with Presets and other models…, which opens the Claude Model dialog.
+- Click the model or the effort of a Claude session to open a menu above it. Pick a model or an effort level under This session, and agtk sends it to Claude and closes the menu. The model menu ends with Presets and other models…, which opens the Claude Model dialog.
+- Below that, New sessions shows the model or effort new Claude sessions start with. Open it to pick another; a mark shows the current one. It changes no running session.
 - On the right: CPU and RAM of the whole machine.
 
 ### Terminal

@@ -1205,6 +1205,38 @@ fn emacs_actions_use_the_selected_sessions_repository_context() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_claude_launch_without_a_model_gets_the_saved_default() {
+    let mut app = App::new();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference(
+            "claudeDefaults",
+            &json!({"model":"claude-opus-5-6","effort":"xhigh"}),
+        )
+        .unwrap();
+    app.start();
+    let create = |name: &str, args: Value| {
+        app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":app.directory.path(),"name":name,"args":args}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let plain = create("default probe", json!([]));
+    app.wait_text(&plain, "__RESTORE_ARGS_--model_claude-opus-5-6__");
+    // A launch that names its model keeps it.
+    let chosen = create("chosen probe", json!(["--model", "sonnet"]));
+    app.wait_text(&chosen, "__RESTORE_ARGS_--model_sonnet__");
+    for id in [plain, chosen] {
+        app.request("session.close", json!({"sessionId":id}));
+    }
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn claude_model_presets_are_exact_provider_only_and_durable() {
     let mut app = App::new();
     let session = app.request(

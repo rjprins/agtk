@@ -262,6 +262,8 @@ struct Workspace {
     /// and only tries again if that restart was skipped.
     update_restarts: Rc<RefCell<HashMap<String, u64>>>,
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
+    /// The model and effort new Claude sessions start with when their launch names none.
+    claude_defaults: Rc<RefCell<crate::claude_defaults::ClaudeDefaults>>,
     brief: Rc<RefCell<crate::brief::Brief>>,
     /// Whether the Brief page lists its hidden items.
     brief_hidden_expanded: Rc<Cell<bool>>,
@@ -324,6 +326,7 @@ struct SharedState {
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
     update_restarts: Rc<RefCell<HashMap<String, u64>>>,
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
+    claude_defaults: Rc<RefCell<crate::claude_defaults::ClaudeDefaults>>,
     brief: Rc<RefCell<crate::brief::Brief>>,
     brief_hidden_expanded: Rc<Cell<bool>>,
     reader_view: Rc<Cell<bool>>,
@@ -373,6 +376,7 @@ impl SharedState {
             sent_pr_comments: Rc::default(),
             update_restarts: Rc::default(),
             claude_presets: Rc::default(),
+            claude_defaults: Rc::default(),
             brief: Rc::default(),
             brief_hidden_expanded: Rc::default(),
             reader_view: Rc::default(),
@@ -418,6 +422,7 @@ impl SharedState {
             sent_pr_comments: workspace.sent_pr_comments.clone(),
             update_restarts: workspace.update_restarts.clone(),
             claude_presets: workspace.claude_presets.clone(),
+            claude_defaults: workspace.claude_defaults.clone(),
             brief: workspace.brief.clone(),
             brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
             reader_view: workspace.reader_view.clone(),
@@ -984,6 +989,7 @@ fn build_window(shared: SharedState) -> Workspace {
         sent_pr_comments: shared.sent_pr_comments,
         update_restarts: shared.update_restarts,
         claude_presets: shared.claude_presets,
+        claude_defaults: shared.claude_defaults,
         brief: shared.brief,
         brief_hidden_expanded: shared.brief_hidden_expanded,
         reader_view: shared.reader_view,

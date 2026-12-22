@@ -11,6 +11,7 @@ pub mod azure;
 pub mod brief;
 pub mod capture;
 pub mod changes;
+pub mod claude_defaults;
 pub mod claude_presets;
 pub mod command_runner;
 pub mod control;

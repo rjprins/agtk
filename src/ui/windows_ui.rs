@@ -178,6 +178,7 @@ impl Workspace {
         window.window_render_brief();
         window.window_render_pr_updates();
         window.window_render_claude_preset_menu();
+        window.window_show_claude_defaults();
         window.new_shell_button.set_sensitive(true);
         window.menus.enable_surfaces();
         window.launch_button.set_sensitive(true);

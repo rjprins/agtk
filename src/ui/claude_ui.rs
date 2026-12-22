@@ -1,5 +1,6 @@
 use super::*;
-use crate::agent_models;
+use crate::agent_models::{self, CLAUDE_OWN_DEFAULT};
+use crate::claude_defaults::{self, ClaudeDefaults};
 use crate::claude_presets::{
     ClaudeEffort, ClaudeModelPreset, ClaudePresetPreferences, valid_model,
 };
@@ -32,7 +33,10 @@ impl ClaudeModelChooser {
             "Ctrl+Shift+M moves to the next preset and Enter applies it.",
         );
         let mut models = vec![KEEP.to_owned(), "default".to_owned()];
-        let mut labels = vec!["Keep current model".to_owned(), "Agent default".to_owned()];
+        let mut labels = vec![
+            "Keep current model".to_owned(),
+            CLAUDE_OWN_DEFAULT.to_owned(),
+        ];
         // The codex home only matters to Codex's own list.
         for option in agent_models::model_options(
             SessionKind::Claude,
@@ -353,6 +357,54 @@ impl Workspace {
                     workspace.send_to_selected_claude(&[format!("/effort {}\r", effort.as_str())]);
                 }
             });
+        let workspace = self.clone();
+        self.status_bar
+            .default_model_action
+            .connect_activate(move |_, target| {
+                if let Some(model) = target.and_then(|target| target.get::<String>()) {
+                    let effort = workspace.claude_defaults.borrow().effort.clone();
+                    workspace.choose_claude_defaults(ClaudeDefaults { model, effort });
+                    workspace.focus_selected_terminal_after_menu();
+                }
+            });
+        let workspace = self.clone();
+        self.status_bar
+            .default_effort_action
+            .connect_activate(move |_, target| {
+                if let Some(effort) = target.and_then(|target| target.get::<String>()) {
+                    let model = workspace.claude_defaults.borrow().model.clone();
+                    workspace.choose_claude_defaults(ClaudeDefaults { model, effort });
+                    workspace.focus_selected_terminal_after_menu();
+                }
+            });
+    }
+
+    /// Saves the model and effort new Claude sessions start with, and shows
+    /// them in every window.
+    pub(super) fn choose_claude_defaults(&self, defaults: ClaudeDefaults) {
+        let defaults = defaults.valid();
+        if *self.claude_defaults.borrow() == defaults {
+            return;
+        }
+        if let Ok(value) = serde_json::to_value(&defaults) {
+            self.save_preference(claude_defaults::PREFERENCE_KEY, value);
+        }
+        self.load_claude_defaults(defaults);
+    }
+
+    pub(super) fn load_claude_defaults(&self, defaults: ClaudeDefaults) {
+        *self.claude_defaults.borrow_mut() = defaults;
+        for window in self.all_windows() {
+            window.window_show_claude_defaults();
+        }
+    }
+
+    /// This window's part of `load_claude_defaults`.
+    pub(super) fn window_show_claude_defaults(&self) {
+        let defaults = self.claude_defaults.borrow().clone();
+        self.status_bar.set_claude_defaults(&defaults);
+        self.preferences.show_claude_defaults(&defaults);
+        self.refresh_launch_models();
     }
 
     /// Types `commands` into the selected Claude session, then gives it the
@@ -365,6 +417,11 @@ impl Workspace {
             self.show_error("Model changes apply only to live Claude sessions");
             return;
         }
+        self.focus_selected_terminal_after_menu();
+    }
+
+    /// Gives the selected terminal the keyboard back from a menu or dialog.
+    fn focus_selected_terminal_after_menu(&self) {
         if let Some(terminal) = self.selected_terminal() {
             // After the menu closes and hands focus back to its button.
             glib::idle_add_local_once(move || {

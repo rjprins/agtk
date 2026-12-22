@@ -3,7 +3,8 @@
 use super::quota_chart::QuotaWeekView;
 use super::*;
 use crate::agent_hooks::{auto_compact_window, context_report_path};
-use crate::agent_models;
+use crate::agent_models::{self, CLAUDE_EFFORTS, CLAUDE_OWN_DEFAULT};
+use crate::claude_defaults::ClaudeDefaults;
 use crate::claude_presets::ClaudeEffort;
 use crate::providers::{AgentProvider, DiscoveryRoots};
 use crate::usage::quota::{self, AccountQuota};
@@ -193,6 +194,14 @@ pub(super) struct StatusBar {
     /// Activated with the effort level the effort menu's item names. Its state
     /// is the session's effort, which the menu marks.
     pub effort_action: gio::SimpleAction,
+    /// Activated with the model new Claude sessions start with. Its state is
+    /// that default, which the model menu's New sessions submenu marks.
+    pub default_model_action: gio::SimpleAction,
+    /// The same for the effort new Claude sessions start with.
+    pub default_effort_action: gio::SimpleAction,
+    /// The menus' sections that start with their New sessions submenu.
+    default_model_section: gio::Menu,
+    default_effort_section: gio::Menu,
     /// Whether the selected session is a live Claude session.
     model_choosable: Rc<Cell<bool>>,
     model_known: Rc<Cell<bool>>,
@@ -239,23 +248,35 @@ impl StatusBar {
         session.body.append(&compact_button);
         let model = gtk::Label::new(None);
         model.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let model_button = chooser_button("session-model", &model, &model_menu());
+        let (menu, default_model_section) = model_menu();
+        let model_button = chooser_button("session-model", &model, &menu);
         let effort = gtk::Label::new(None);
         let effort_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         effort_content.append(&gtk::Image::from_icon_name(
             "power-profile-performance-symbolic",
         ));
         effort_content.append(&effort);
-        let effort_button = chooser_button("session-effort", &effort_content, &effort_menu());
+        let (menu, default_effort_section) = effort_menu();
+        let effort_button = chooser_button("session-effort", &effort_content, &menu);
         let model_action = gio::SimpleAction::new("model", Some(glib::VariantTy::STRING));
         let effort_action = gio::SimpleAction::new_stateful(
             "effort",
             Some(glib::VariantTy::STRING),
             &"".to_variant(),
         );
+        let [default_model_action, default_effort_action] = ["default-model", "default-effort"]
+            .map(|name| {
+                gio::SimpleAction::new_stateful(
+                    name,
+                    Some(glib::VariantTy::STRING),
+                    &"".to_variant(),
+                )
+            });
         let actions = gio::SimpleActionGroup::new();
         actions.add_action(&model_action);
         actions.add_action(&effort_action);
+        actions.add_action(&default_model_action);
+        actions.add_action(&default_effort_action);
         root.insert_action_group("claude", Some(&actions));
         // The layout centers its middle child under the terminal.
         let center = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -286,6 +307,10 @@ impl StatusBar {
             effort,
             model_action,
             effort_action,
+            default_model_action,
+            default_effort_action,
+            default_model_section,
+            default_effort_section,
             compact_button,
             model_choosable: Rc::new(Cell::new(false)),
             model_known: Rc::new(Cell::new(false)),
@@ -340,6 +365,31 @@ impl StatusBar {
     pub fn set_model_sensitive(&self, sensitive: bool) {
         self.model_button.set_sensitive(sensitive);
         self.effort_button.set_sensitive(sensitive);
+    }
+
+    /// Names and marks the model and effort new Claude sessions start with.
+    pub fn set_claude_defaults(&self, defaults: &ClaudeDefaults) {
+        self.default_model_action
+            .set_state(&defaults.model.to_variant());
+        self.default_effort_action
+            .set_state(&defaults.effort.to_variant());
+        for (section, label, submenu) in [
+            (
+                &self.default_model_section,
+                defaults.model_label(),
+                default_model_menu(&defaults.model),
+            ),
+            (
+                &self.default_effort_section,
+                defaults.effort_label(),
+                default_effort_menu(),
+            ),
+        ] {
+            let item =
+                gio::MenuItem::new_submenu(Some(&format!("New sessions: {label}")), &submenu);
+            section.remove(0);
+            section.insert_item(0, &item);
+        }
     }
 
     fn sync_model_buttons(&self) {
@@ -691,13 +741,15 @@ fn chooser_button(name: &str, child: &impl IsA<gtk::Widget>, menu: &gio::Menu) -
     button
 }
 
-/// Claude's model aliases, then a way to the Claude Model dialog.
-fn model_menu() -> gio::Menu {
+/// Claude's model aliases for the selected session, then the New sessions
+/// submenu and a way to the Claude Model dialog. Also returns the section that
+/// starts with that submenu, which `set_claude_defaults` fills in.
+fn model_menu() -> (gio::Menu, gio::Menu) {
     let models = gio::Menu::new();
     // Only Codex reads its own home for models.
     for option in agent_models::model_options(SessionKind::Claude, Path::new("")) {
         let (value, label) = if option.value.is_empty() {
-            ("default".to_owned(), "Default".to_owned())
+            ("default".to_owned(), CLAUDE_OWN_DEFAULT.to_owned())
         } else {
             (option.value, option.label)
         };
@@ -706,24 +758,81 @@ fn model_menu() -> gio::Menu {
         models.append_item(&item);
     }
     let more = gio::Menu::new();
+    more.append_submenu(Some("New sessions"), &default_model_menu(""));
     more.append(
         Some("Presets and other models…"),
         Some("win.claude-model-preset"),
     );
     let menu = gio::Menu::new();
-    menu.append_section(None, &models);
+    menu.append_section(Some("This session"), &models);
     menu.append_section(None, &more);
+    (menu, more)
+}
+
+/// The models new sessions can start with, `current` among them even when
+/// agtk does not list it: Claude's own choice, fixed versions, then aliases.
+fn default_model_menu(current: &str) -> gio::Menu {
+    let mut options = agent_models::claude_default_models();
+    let rest = options.split_off(1);
+    if !rest.iter().any(|option| option.value == current) && !current.is_empty() {
+        options.push(agent_models::ModelOption {
+            value: current.to_owned(),
+            label: current.to_owned(),
+            efforts: Vec::new(),
+        });
+    }
+    let (versions, aliases): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|option| option.value.starts_with("claude-"));
+    let menu = gio::Menu::new();
+    for (title, options) in [
+        (None, options),
+        (Some("Fixed version"), versions),
+        (Some("Newest of each"), aliases),
+    ] {
+        let section = gio::Menu::new();
+        for option in options {
+            let item = gio::MenuItem::new(Some(&option.label), None);
+            item.set_action_and_target_value(
+                Some("claude.default-model"),
+                Some(&option.value.to_variant()),
+            );
+            section.append_item(&item);
+        }
+        menu.append_section(title, &section);
+    }
     menu
 }
 
-fn effort_menu() -> gio::Menu {
-    let menu = gio::Menu::new();
+/// Effort levels for the selected session, then the New sessions submenu.
+/// Also returns the section that holds that submenu.
+fn effort_menu() -> (gio::Menu, gio::Menu) {
+    let efforts = gio::Menu::new();
     for effort in ClaudeEffort::ALL {
         let item = gio::MenuItem::new(Some(effort.as_str()), None);
         item.set_action_and_target_value(
             Some("claude.effort"),
             Some(&effort.as_str().to_variant()),
         );
+        efforts.append_item(&item);
+    }
+    let defaults = gio::Menu::new();
+    defaults.append_submenu(Some("New sessions"), &default_effort_menu());
+    let menu = gio::Menu::new();
+    menu.append_section(Some("This session"), &efforts);
+    menu.append_section(None, &defaults);
+    (menu, defaults)
+}
+
+/// The efforts new sessions can start with: Claude's own choice, then the
+/// levels Claude's `--effort` takes.
+fn default_effort_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (value, label) in std::iter::once(("", CLAUDE_OWN_DEFAULT))
+        .chain(CLAUDE_EFFORTS.iter().map(|effort| (*effort, *effort)))
+    {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("claude.default-effort"), Some(&value.to_variant()));
         menu.append_item(&item);
     }
     menu

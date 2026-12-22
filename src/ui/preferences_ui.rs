@@ -1,8 +1,11 @@
 use super::*;
+use crate::agent_models::{self, CLAUDE_EFFORTS, CLAUDE_OWN_DEFAULT};
 use crate::appearance::{
     DEFAULT_UI_FONT_SIZE, DEFAULT_VIEWER_FONT_SIZE, MAX_UI_FONT_SIZE, MAX_VIEWER_FONT_SIZE,
     MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE,
 };
+use crate::claude_defaults::ClaudeDefaults;
+use crate::claude_presets::valid_model;
 
 pub(super) const APPEARANCE_PAGE: &str = "appearance";
 pub(super) const SHORTCUTS_PAGE: &str = "shortcuts";
@@ -23,6 +26,13 @@ pub(super) struct PreferencesDialog {
     pub(super) shortcut_entries: Rc<Vec<(ShortcutAction, gtk::Entry)>>,
     shortcut_resets: Rc<Vec<(ShortcutAction, gtk::Button)>>,
     pub(super) claude_presets: adw::EntryRow,
+    /// The model new Claude sessions start with.
+    claude_default_model: adw::ComboRow,
+    /// The model each row of `claude_default_model` names; none for the last
+    /// row, which reveals `claude_default_model_id`.
+    claude_default_models: Rc<RefCell<Vec<Option<String>>>>,
+    claude_default_model_id: adw::EntryRow,
+    claude_default_effort: adw::ComboRow,
     /// Set while code, not the user, changes a row.
     updating: Rc<Cell<bool>>,
 }
@@ -169,11 +179,33 @@ impl PreferencesDialog {
             )
             .build();
         claude_group.add(&claude_presets);
+        let claude_default_model = adw::ComboRow::builder().title("Model").build();
+        let claude_default_model_id = adw::EntryRow::builder()
+            .title("Model ID, such as claude-opus-5-6")
+            .show_apply_button(true)
+            .visible(false)
+            .build();
+        let mut effort_labels = vec![CLAUDE_OWN_DEFAULT];
+        effort_labels.extend(CLAUDE_EFFORTS);
+        let claude_default_effort = adw::ComboRow::builder()
+            .title("Effort")
+            .model(&gtk::StringList::new(&effort_labels))
+            .build();
+        let defaults_group = adw::PreferencesGroup::builder()
+            .title("New Sessions")
+            .description(
+                "What agtk starts a Claude session with when its launch names no model or effort. Claude's own default leaves it to Claude Code's settings. The status bar's model and effort menus set these too.",
+            )
+            .build();
+        defaults_group.add(&claude_default_model);
+        defaults_group.add(&claude_default_model_id);
+        defaults_group.add(&claude_default_effort);
         let claude = adw::PreferencesPage::builder()
             .name(CLAUDE_PAGE)
             .title("Claude")
             .icon_name("applications-science-symbolic")
             .build();
+        claude.add(&defaults_group);
         claude.add(&claude_group);
         pages.add_titled_with_icon(
             &claude,
@@ -202,6 +234,10 @@ impl PreferencesDialog {
             shortcut_entries: Rc::new(shortcut_entries),
             shortcut_resets: Rc::new(shortcut_resets),
             claude_presets,
+            claude_default_model,
+            claude_default_models: Rc::default(),
+            claude_default_model_id,
+            claude_default_effort,
             updating: Rc::new(Cell::new(false)),
         }
     }
@@ -226,6 +262,43 @@ impl PreferencesDialog {
     pub(super) fn show_auto_advance(&self, enabled: bool) {
         self.updating.set(true);
         self.auto_advance.set_active(enabled);
+        self.updating.set(false);
+    }
+
+    /// Mirrors the saved Claude defaults without treating them as user edits.
+    pub(super) fn show_claude_defaults(&self, defaults: &ClaudeDefaults) {
+        self.updating.set(true);
+        let mut models = agent_models::claude_default_models()
+            .into_iter()
+            .map(|option| (Some(option.value), option.label))
+            .collect::<Vec<_>>();
+        // A typed model ID gets a row of its own.
+        if !models
+            .iter()
+            .any(|(value, _)| value.as_deref() == Some(defaults.model.as_str()))
+        {
+            models.insert(1, (Some(defaults.model.clone()), defaults.model.clone()));
+        }
+        models.push((None, "Other model ID…".to_owned()));
+        let labels = models
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>();
+        self.claude_default_model
+            .set_model(Some(&gtk::StringList::new(&labels)));
+        let selected = models
+            .iter()
+            .position(|(value, _)| value.as_deref() == Some(defaults.model.as_str()))
+            .unwrap_or(0);
+        self.claude_default_model.set_selected(selected as u32);
+        *self.claude_default_models.borrow_mut() =
+            models.into_iter().map(|(value, _)| value).collect();
+        self.claude_default_model_id.set_visible(false);
+        let effort = CLAUDE_EFFORTS
+            .iter()
+            .position(|effort| *effort == defaults.effort)
+            .map_or(0, |index| index + 1);
+        self.claude_default_effort.set_selected(effort as u32);
         self.updating.set(false);
     }
 
@@ -372,5 +445,62 @@ impl Workspace {
         preferences
             .claude_presets
             .connect_apply(move |_| workspace.apply_claude_presets_from_entry());
+
+        let workspace = self.clone();
+        preferences
+            .claude_default_model
+            .connect_selected_notify(move |row| {
+                let preferences = &workspace.preferences;
+                if preferences.updating.get() {
+                    return;
+                }
+                let chosen = preferences
+                    .claude_default_models
+                    .borrow()
+                    .get(row.selected() as usize)
+                    .cloned();
+                let id_row = &preferences.claude_default_model_id;
+                match chosen {
+                    Some(Some(model)) => {
+                        id_row.set_visible(false);
+                        let effort = workspace.claude_defaults.borrow().effort.clone();
+                        workspace.choose_claude_defaults(ClaudeDefaults { model, effort });
+                    }
+                    Some(None) => {
+                        id_row.set_visible(true);
+                        id_row.grab_focus();
+                    }
+                    None => {}
+                }
+            });
+
+        let workspace = self.clone();
+        preferences
+            .claude_default_model_id
+            .connect_apply(move |row| {
+                let model = row.text().trim().to_owned();
+                if !valid_model(&model) {
+                    workspace.show_error("A model ID is one word, such as claude-opus-5-6");
+                    return;
+                }
+                row.set_text("");
+                let effort = workspace.claude_defaults.borrow().effort.clone();
+                workspace.choose_claude_defaults(ClaudeDefaults { model, effort });
+            });
+
+        let workspace = self.clone();
+        preferences
+            .claude_default_effort
+            .connect_selected_notify(move |row| {
+                if workspace.preferences.updating.get() {
+                    return;
+                }
+                let effort = (row.selected() as usize)
+                    .checked_sub(1)
+                    .and_then(|index| CLAUDE_EFFORTS.get(index))
+                    .map_or_else(String::new, |effort| (*effort).to_owned());
+                let model = workspace.claude_defaults.borrow().model.clone();
+                workspace.choose_claude_defaults(ClaudeDefaults { model, effort });
+            });
     }
 }

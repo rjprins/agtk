@@ -230,6 +230,10 @@ impl Workspace {
                     .preference("claudeModelPresets")?
                     .map(crate::claude_presets::ClaudePresetPreferences::from_value_lossy)
                     .unwrap_or_default();
+                let claude_defaults = store
+                    .preference(crate::claude_defaults::PREFERENCE_KEY)?
+                    .map(|value| crate::claude_defaults::ClaudeDefaults::from_value_lossy(&value))
+                    .unwrap_or_default();
                 let brief = store
                     .preference(crate::brief::PREFERENCE_KEY)?
                     .map(crate::brief::Brief::from_value_lossy)
@@ -376,7 +380,7 @@ impl Workspace {
                     pr_preferences,
                     session_pr_cache,
                     sent_pr_comments,
-                    claude_presets,
+                    (claude_presets, claude_defaults),
                     brief,
                     brief_hidden_expanded,
                     reader_view,
@@ -414,7 +418,7 @@ impl Workspace {
                     pr_preferences,
                     session_pr_cache,
                     sent_pr_comments,
-                    claude_presets,
+                    (claude_presets, claude_defaults),
                     brief,
                     brief_hidden_expanded,
                     reader_view,
@@ -456,6 +460,7 @@ impl Workspace {
                     *workspace.sent_pr_comments.borrow_mut() = sent_pr_comments;
                     workspace.update_pr_indicator();
                     workspace.load_claude_presets(claude_presets);
+                    workspace.load_claude_defaults(claude_defaults);
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
                     workspace.reader_view.set(reader_view);
                     workspace.load_suggest_replies(suggest_replies);
@@ -652,6 +657,11 @@ impl Workspace {
         placement: Option<Placement>,
         pending: Option<PendingRequest>,
     ) {
+        // Claude's own program, started without a model or effort, gets agtk's defaults.
+        let mut params = params;
+        if params.kind == SessionKind::Claude && params.command.is_none() {
+            params.args = self.claude_defaults.borrow().launch_args(params.args);
+        }
         let Some(store) = self.store.borrow().clone() else {
             self.report_launch_failure(
                 pending,

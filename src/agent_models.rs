@@ -8,7 +8,19 @@ use crate::session::SessionKind;
 
 /// Effort levels in the order the pickers show them.
 const EFFORT_ORDER: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// The efforts Claude Code's `--effort` takes.
+pub const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// How the menus name Claude Code's own choice, from its settings.
+pub const CLAUDE_OWN_DEFAULT: &str = "Claude's own default";
+
+/// Claude's current models by full ID. An alias such as `opus` moves on to a
+/// newer model when Claude Code updates; an ID keeps naming the same one.
+const CLAUDE_VERSIONS: &[(&str, &str)] = &[
+    ("claude-fable-5-2", "Fable 5.2"),
+    ("claude-opus-5-6", "Opus 5.6"),
+    ("claude-sonnet-5-6", "Sonnet 5.6"),
+    ("claude-haiku-5-5", "Haiku 5.5"),
+];
 
 /// Each agent with its model options.
 pub type AgentModels = Vec<(SessionKind, Vec<ModelOption>)>;
@@ -80,6 +92,30 @@ pub fn model_options(kind: SessionKind, codex_home: &Path) -> Vec<ModelOption> {
         .to_vec(),
         SessionKind::Shell | SessionKind::Custom | SessionKind::Antigravity => Vec::new(),
     }
+}
+
+/// What new Claude sessions can start with: Claude Code's own choice, the
+/// current models by ID, then the aliases.
+pub fn claude_default_models() -> Vec<ModelOption> {
+    let mut options = model_options(SessionKind::Claude, Path::new(""));
+    if let Some(own) = options.first_mut() {
+        own.label = CLAUDE_OWN_DEFAULT.to_owned();
+    }
+    options.splice(
+        1..1,
+        CLAUDE_VERSIONS
+            .iter()
+            .map(|(value, label)| ModelOption::new(value, label, CLAUDE_EFFORTS)),
+    );
+    options
+}
+
+/// How the menus name a Claude model: its label when agtk lists it, else its ID.
+pub fn claude_model_label(value: &str) -> String {
+    claude_default_models()
+        .into_iter()
+        .find(|option| option.value == value)
+        .map_or_else(|| value.to_owned(), |option| option.label)
 }
 
 /// The models Codex shows in its own picker, in its order.

@@ -1364,7 +1364,7 @@ impl Workspace {
     }
 
     /// Refreshes each agent's models, so a model Codex just added shows up.
-    fn refresh_launch_models(&self) {
+    pub(super) fn refresh_launch_models(&self) {
         self.load_model_options(
             vec![SessionKind::Claude, SessionKind::Codex, SessionKind::Gemini],
             |workspace, options| {
