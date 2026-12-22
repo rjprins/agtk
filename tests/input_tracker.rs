@@ -1,4 +1,4 @@
-use agtk::history::{InputTracker, history_needle, submitted_prompt};
+use agtk::history::{InputTracker, submitted_prompt};
 
 #[test]
 fn input_tracker_emits_a_compacted_prompt_on_submit() {
@@ -56,27 +56,6 @@ fn input_tracker_keeps_bracketed_paste_text_without_control_sequences() {
         tracker.push("\u{1b}[200~line one\nline two\u{1b}[201~\r"),
         Some("line one line two".to_owned())
     );
-}
-
-#[test]
-fn history_needle_matches_the_rendered_first_line() {
-    assert_eq!(
-        history_needle("run  the\tthing\nsecond line", 60),
-        "run the thing"
-    );
-    assert_eq!(
-        history_needle("do the long thing...", 60),
-        "do the long thing"
-    );
-}
-
-#[test]
-fn history_needle_truncates_at_a_useful_word_boundary() {
-    assert_eq!(
-        history_needle("one two three four five six", 20),
-        "one two three four"
-    );
-    assert_eq!(history_needle("abcdefghij", 6), "abcdef");
 }
 
 #[test]

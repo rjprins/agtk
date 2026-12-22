@@ -3,7 +3,7 @@
 # Nothing touches the live instance or the desktop.
 #
 # Usage: scripts/ui-preview.sh [--dark] [--keep] [--font-size N] [SURFACE...]
-#   SURFACE: main status changes files brief launch appearance shortcuts history search worktrees agents
+#   SURFACE: main status changes files brief launch appearance shortcuts search worktrees agents
 #            pull-requests review-settings claude-models close-session focus reader (default: all)
 #   --keep   leave the instance running and print how to drive it
 set -euo pipefail
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift
 done
-((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts history search worktrees agents pull-requests review-settings claude-models close-session focus reader)
+((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts search worktrees agents pull-requests review-settings claude-models close-session focus reader)
 
 command -v mutter >/dev/null || { echo "ui-preview needs mutter" >&2; exit 1; }
 "$repo/scripts/build-viewer.sh"
@@ -263,7 +263,7 @@ for surface in "${surfaces[@]}"; do
     sleep 1
     capture focus-mode
   fi
-  # Prompt history only lives as long as one UI process.
+  # The prompt under the session name only lives as long as one UI process.
   ctl session input "$main_id" --text "Make the orders endpoint use cursor pagination" >/dev/null
   shown=$(ctl ui show "$surface" | grep -o '"shown":[a-z]*' | cut -d: -f2)
   [[ $shown == true ]] || { echo "$surface: not available" >&2; continue; }

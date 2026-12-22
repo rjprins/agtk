@@ -405,17 +405,14 @@ fn workspace_inspection_preserves_two_pane_tui_structure() {
         .iter()
         .filter_map(|node| node["id"].as_str())
         .collect::<Vec<_>>();
-    assert_eq!(
-        context_ids,
-        ["branch-review", "magit", "context-input", "pr-context"]
-    );
-    let context_input_ids = children[1]["children"][0]["children"][2]["children"]
+    assert_eq!(context_ids, ["context-input", "pr-context"]);
+    let context_input_ids = children[1]["children"][0]["children"][0]["children"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(|node| node["id"].as_str())
         .collect::<Vec<_>>();
-    assert_eq!(context_input_ids, ["last-input", "history"]);
+    assert_eq!(context_input_ids, ["last-input"]);
     assert_eq!(
         app.request("ui.show", json!({"surface":"launch"}))["shown"],
         true
@@ -1187,9 +1184,6 @@ fn emacs_actions_use_the_selected_sessions_repository_context() {
         }),
     );
     let id = session["id"].as_str().unwrap();
-    let inspection = app.request("ui.inspect", json!({}));
-    let context = &inspection["root"]["children"][1]["children"][0]["children"];
-    assert!(context[1]["isEnabled"].as_bool().unwrap());
 
     let magit = app.request("session.open_magit", json!({"sessionId":id}));
     assert_eq!(magit["action"], "magit");
@@ -5887,6 +5881,13 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
     wait_for("the key did not reach the shell", &|| {
         received(&shell_input) == "x"
     });
+    let share_button = || {
+        let inspection = app.request("ui.inspect", json!({}));
+        find(&inspection["root"], "share-clipboard")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(share_button()["isVisible"], false);
 
     // A TUI that selects and copies by itself gets the box for what it copied.
     app.request("session.select", json!({"sessionId":fullscreen}));
@@ -5905,6 +5906,27 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
         received(&fullscreen_input),
         "Comment on this text from your terminal:\r```\rthese words\r```\rx\r"
     );
+
+    // The status bar's button saves the clipboard to a file for the agent.
+    app.request("session.select", json!({"sessionId":agent}));
+    thread::sleep(Duration::from_millis(300));
+    let share = share_button();
+    assert_eq!(share["isVisible"], true);
+    let middle = |start: &str, size: &str| {
+        let bounds = &share["bounds"];
+        bounds[start].as_f64().unwrap() + bounds[size].as_f64().unwrap() / 2.0
+    };
+    move_to(middle("x", "width"), middle("y", "height"));
+    button(true);
+    button(false);
+    thread::sleep(Duration::from_millis(500));
+    tap(45);
+    tap(28);
+    let shared = app.directory.path().join("rut-notes/paste-");
+    let reply = format!("x\r\rClipboard contents: {}", shared.display());
+    wait_for("the shared clipboard did not reach the agent", &|| {
+        received(&agent_input).contains(&reply)
+    });
 
     call("Stop", None);
     for id in [&agent, &shell, &fullscreen] {

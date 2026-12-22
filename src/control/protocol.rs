@@ -115,7 +115,6 @@ pub enum ControlCommand {
     SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
     SessionOpenMagit(SessionIdParams),
     SessionOpenBranchReview(SessionIdParams),
-    HistoryList(SessionIdParams),
 }
 
 pub fn control_timeout(command: &ControlCommand) -> Duration {
@@ -404,7 +403,6 @@ pub enum UiSurface {
     Launch,
     Appearance,
     Shortcuts,
-    History,
     Search,
     Changes,
     Files,
@@ -822,7 +820,6 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
         "session.open_branch_review" => {
             ControlCommand::SessionOpenBranchReview(decode_session_params(wire.params)?)
         }
-        "history.list" => ControlCommand::HistoryList(decode_session_params(wire.params)?),
         _ => {
             return Err(ControlError::with_details(
                 ErrorCode::MethodNotFound,
@@ -962,7 +959,6 @@ impl ControlCommand {
             Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
             Self::SessionOpenMagit(_) => "session.open_magit",
             Self::SessionOpenBranchReview(_) => "session.open_branch_review",
-            Self::HistoryList(_) => "history.list",
         }
     }
 
@@ -1036,7 +1032,6 @@ impl ControlCommand {
             Self::SessionOpenBranchReview(params) => {
                 Ok(("session.open_branch_review", serde_json::to_value(params)?))
             }
-            Self::HistoryList(params) => Ok(("history.list", serde_json::to_value(params)?)),
         }
     }
 }

@@ -191,6 +191,8 @@ pub(super) struct StatusBar {
     effort: gtk::Label,
     /// Switches Claude sessions between their reader and their terminal.
     pub reader_toggle: gtk::ToggleButton,
+    /// Shares the clipboard with the selected agent.
+    pub share_clipboard_button: gtk::Button,
     /// Activated with the model the model menu's item names.
     pub model_action: gio::SimpleAction,
     /// Activated with the effort level the effort menu's item names. Its state
@@ -268,6 +270,15 @@ impl StatusBar {
             .build();
         reader_toggle.set_widget_name("reader-toggle");
         reader_toggle.update_property(&[gtk::accessible::Property::Label("Reader view")]);
+        let share_clipboard_button = gtk::Button::builder()
+            .icon_name("edit-paste-symbolic")
+            .tooltip_text("Share the clipboard with this session as a file")
+            .has_frame(false)
+            .visible(false)
+            .build();
+        share_clipboard_button.set_widget_name("share-clipboard");
+        share_clipboard_button
+            .update_property(&[gtk::accessible::Property::Label("Share clipboard")]);
         let model_action = gio::SimpleAction::new("model", Some(glib::VariantTy::STRING));
         let effort_action = gio::SimpleAction::new_stateful(
             "effort",
@@ -294,6 +305,7 @@ impl StatusBar {
         center.append(&model_button);
         center.append(&effort_button);
         center.append(&reader_toggle);
+        center.append(&share_clipboard_button);
         let system = Segment::new("system-usage", "CPU — · RAM —", "computer-symbolic");
         root.append(&account.button);
         root.append(&center);
@@ -317,6 +329,7 @@ impl StatusBar {
             effort_button,
             effort,
             reader_toggle,
+            share_clipboard_button,
             model_action,
             effort_action,
             default_model_action,

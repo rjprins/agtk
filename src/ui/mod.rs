@@ -29,7 +29,7 @@ use crate::control::{
     PendingRequest, SessionKind, SessionState, SessionSummary, ShortcutSetParams, ShortcutSummary,
     TextSnapshot, UiInspection, UiNode, UiSurface, WindowState,
 };
-use crate::history::{InputTracker, history_needle};
+use crate::history::InputTracker;
 use crate::instance::InstancePaths;
 use crate::io_worker::IoWorker;
 use crate::launch_preferences::QuickLaunchPreferences;
@@ -60,10 +60,8 @@ mod explorer_ui;
 mod file_tabs_ui;
 mod focus_ui;
 mod header_layout;
-mod history_ui;
-mod updates_ui;
-pub use history_ui::scroll_to_prompt;
 mod inspection;
+mod last_prompt_ui;
 mod launch_ui;
 mod menus;
 mod merged_reviews_ui;
@@ -82,6 +80,7 @@ mod rebuild_ui;
 mod resume_ui;
 mod review_ui;
 mod rewind_ui;
+mod updates_ui;
 pub use rebuild_ui::take_restart_executable;
 mod search_ui;
 mod session_worktree_ui;
@@ -165,9 +164,6 @@ struct Workspace {
     launch: launch_ui::LaunchDialog,
     worktrees: worktrees_ui::WorktreeDialog,
     agents: agents_ui::AgentDialog,
-    history_button: gtk::Button,
-    history_list: gtk::ListBox,
-    history_window: modal::Modal,
     search_button: gtk::Button,
     search_bar: gtk::SearchBar,
     search_entry: gtk::SearchEntry,
@@ -498,10 +494,8 @@ struct SessionView {
     comment_box: terminal_comments_ui::TerminalComment,
     /// The session's row in each window, by window id.
     rows: HashMap<u64, SessionRow>,
-    history: Vec<String>,
-    /// How many trailing history entries came from keystrokes and still await
-    /// the agent's own version.
-    typed_history_pending: usize,
+    /// The newest prompt sent to it, shown under its name in the header.
+    last_prompt: Option<String>,
     input_tracker: Rc<RefCell<InputTracker>>,
     /// Follows the Codex rollout for submitted prompts; None until it is found.
     prompt_log: prompt_log_ui::PromptLogFollower,
@@ -817,31 +811,6 @@ fn build_window(shared: SharedState) -> Workspace {
         .build();
     launch_button.set_tooltip_text(Some("Launch an agent or shell session"));
 
-    let history_list = boxed_list();
-    let history_group = adw::PreferencesGroup::builder()
-        .description("Select a prompt to scroll the terminal back to it.")
-        .build();
-    history_group.add(&history_list);
-    // Prompts need more room than a preferences page's 600px clamp gives.
-    let history_clamp = adw::Clamp::builder()
-        .maximum_size(1100)
-        .tightening_threshold(800)
-        .margin_start(24)
-        .margin_end(24)
-        .margin_top(24)
-        .margin_bottom(24)
-        .child(&history_group)
-        .build();
-    let history_surface = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .child(&history_clamp)
-        .build();
-    let history_button = gtk::Button::builder()
-        .label("History (0)")
-        .sensitive(false)
-        .build();
-    history_button.set_tooltip_text(Some("Scroll to a submitted prompt"));
-
     let search_entry = gtk::SearchEntry::builder()
         .placeholder_text("Find in terminal")
         .width_chars(32)
@@ -877,12 +846,8 @@ fn build_window(shared: SharedState) -> Workspace {
     sidebar_bar.pack_start(&launch_button);
     sidebar_bar.pack_end(&sidebar_controls);
 
-    tabs_bar.pack_end(&menus.git_button);
-    tabs_bar.pack_end(&menus.share_clipboard_button);
-    session_context_bar.append(&history_button);
     session_context_bar.append(&search_button);
-    // Header bars only flatten their direct children, and these sit in a box.
-    history_button.add_css_class("flat");
+    // Header bars only flatten their direct children, and this sits in a box.
     search_button.add_css_class("flat");
     // Kept for the inspection tree; nothing needs an off-screen anchor any more.
     let surface_anchors = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -947,7 +912,6 @@ fn build_window(shared: SharedState) -> Workspace {
     );
     let launch = launch_ui::LaunchDialog::build(&window);
     let worktrees = worktrees_ui::WorktreeDialog::build(&window);
-    let history_window = modal::Modal::new(&window, "Prompt History", 1100, 800, &history_surface);
     let preferences = preferences_ui::PreferencesDialog::build(&window);
     let prs = azure_ui::PrDialog::build(&window);
     let agents = agents_ui::AgentDialog::build(&window);
@@ -1059,9 +1023,6 @@ fn build_window(shared: SharedState) -> Workspace {
         launch,
         worktrees,
         agents,
-        history_button,
-        history_list,
-        history_window,
         search_button,
         search_bar: search_bar.clone(),
         search_entry: search_entry.clone(),
@@ -1119,16 +1080,6 @@ fn build_window(shared: SharedState) -> Workspace {
         dialog_workspace.prepare_launch_panel();
         dialog_workspace.launch.modal.present();
     });
-    let dialog_workspace = workspace.clone();
-    workspace.history_button.connect_clicked(move |_| {
-        if dialog_workspace.history_button.is_sensitive() {
-            dialog_workspace.history_window.present();
-        }
-    });
-    let dialog_workspace = workspace.clone();
-    workspace
-        .history_window
-        .connect_show(move || dialog_workspace.scroll_history_to_end());
     let dialog_workspace = workspace.clone();
     workspace.search_button.connect_clicked(move |_| {
         let open = !dialog_workspace.search_bar.is_search_mode();
@@ -1505,14 +1456,14 @@ impl Workspace {
             self.session_context_bar.set_visible(false);
             self.selected_session.borrow_mut().take();
             self.refresh_content_title();
-            self.render_history(None);
+            self.render_last_prompt(None);
             self.clear_selected_pr_context();
             self.search_button.set_sensitive(false);
             self.search_bar.set_search_mode(false);
             self.changes
                 .set_error("Select an agent to inspect its worktree");
             self.invalidate_changes("empty", "Select an agent to inspect its worktree");
-            self.update_emacs_actions();
+            self.sync_share_clipboard_button();
             self.update_claude_actions();
             self.save_window_preference("selectedSessionId", serde_json::Value::Null);
         }
@@ -1619,7 +1570,7 @@ impl Workspace {
         );
     }
 
-    fn modals(&self) -> [&modal::Modal; 8] {
+    fn modals(&self) -> [&modal::Modal; 7] {
         [
             &self.focus_dialog.modal,
             &self.launch.modal,
@@ -1627,7 +1578,6 @@ impl Workspace {
             &self.agents.modal,
             &self.prs.modal,
             &self.preferences.modal,
-            &self.history_window,
             &self.claude_model_window,
         ]
     }

@@ -100,7 +100,6 @@ pub struct SessionSummary {
     pub is_selected: bool,
     /// Shown in the right sidebar's panel instead of the main area.
     pub is_pinned: bool,
-    pub history_count: usize,
     pub cwd: Option<PathBuf>,
     pub project_root: Option<PathBuf>,
     pub worktree_path: Option<PathBuf>,

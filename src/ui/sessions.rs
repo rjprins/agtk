@@ -1648,13 +1648,13 @@ impl Workspace {
         });
         let input_tracker = Rc::new(RefCell::new(InputTracker::default()));
         let tracker = input_tracker.clone();
-        let history_workspace = self.clone();
-        let history_id = id.clone();
+        let input_workspace = self.clone();
+        let input_id = id.clone();
         terminal.connect_commit(move |_, text, _| {
             let submitted = tracker.borrow_mut().push(text);
             if let Some(input) = submitted {
-                history_workspace.record_typed_input(&history_id, input);
-                history_workspace.advance_after_input(&history_id);
+                input_workspace.record_typed_input(&input_id, input);
+                input_workspace.advance_after_input(&input_id);
             }
         });
 
@@ -1708,8 +1708,7 @@ impl Workspace {
                 page,
                 comment_box,
                 rows,
-                history: Vec::new(),
-                typed_history_pending: 0,
+                last_prompt: None,
                 input_tracker,
                 prompt_log: prompt_log_ui::PromptLogFollower::default(),
                 hook_signal: None,

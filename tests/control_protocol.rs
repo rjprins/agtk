@@ -287,7 +287,6 @@ fn every_core_method_decodes_to_a_typed_command() {
             r#"{"sessionId":"shell-1"}"#,
             "SessionOpenBranchReview",
         ),
-        ("history.list", r#"{"sessionId":"shell-1"}"#, "HistoryList"),
     ];
 
     for (method, params, expected_variant) in cases {

@@ -426,7 +426,6 @@ fn parse_ui_surface(value: &str) -> Result<UiSurface, Failure> {
         "launch" => Ok(UiSurface::Launch),
         "appearance" => Ok(UiSurface::Appearance),
         "shortcuts" => Ok(UiSurface::Shortcuts),
-        "history" => Ok(UiSurface::History),
         "search" => Ok(UiSurface::Search),
         "changes" => Ok(UiSurface::Changes),
         "files" => Ok(UiSurface::Files),

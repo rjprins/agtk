@@ -445,6 +445,17 @@ impl Workspace {
         })
     }
 
+    /// Shows the status bar's clipboard button for a selected agent session.
+    pub(super) fn sync_share_clipboard_button(&self) {
+        let is_agent = self.selected_session_id().is_some_and(|id| {
+            self.sessions
+                .borrow()
+                .get(&id)
+                .is_some_and(|session| status_ui::is_agent(session.record.kind))
+        });
+        self.status_bar.share_clipboard_button.set_visible(is_agent);
+    }
+
     /// Opens the box over an agent session's page to share what the
     /// clipboard holds with it, as a file in the project's `rut-notes` folder.
     pub(super) fn share_clipboard(&self, id: &str) {

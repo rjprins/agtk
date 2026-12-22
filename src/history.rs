@@ -1,5 +1,5 @@
 const MAX_INPUT_CHARS: usize = 512;
-/// Pasted prompts can be huge; history only needs enough to recognise them.
+/// Pasted prompts can be huge; agtk only needs enough to recognise them.
 const MAX_PROMPT_CHARS: usize = 2_000;
 
 /// A prompt as an agent hook reports it, trimmed and bounded. None when it is blank.
@@ -9,28 +9,6 @@ pub fn submitted_prompt(text: &str) -> Option<String> {
         return None;
     }
     Some(crate::text::truncate_chars(trimmed, MAX_PROMPT_CHARS))
-}
-
-pub fn history_needle(text: &str, max_chars: usize) -> String {
-    let first_line = text.lines().next().unwrap_or_default();
-    let mut compact = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if compact.ends_with("...") {
-        compact.truncate(compact.len() - 3);
-        compact = compact.trim_end().to_owned();
-    }
-
-    if compact.chars().count() > max_chars {
-        let cut = compact.chars().take(max_chars).collect::<String>();
-        if let Some(last_space) = cut.rfind(' ')
-            && cut[..last_space].chars().count() > max_chars / 2
-        {
-            compact = cut[..last_space].to_owned();
-        } else {
-            compact = cut;
-        }
-    }
-
-    compact.trim().to_owned()
 }
 
 #[derive(Debug, Default)]

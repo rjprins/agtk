@@ -164,7 +164,6 @@ impl Workspace {
             self.refresh_selected_pr_context(&id);
             self.render_workspace_tabs();
             self.refresh_changes();
-            self.update_emacs_actions();
         }
     }
 

@@ -8,16 +8,11 @@ pub(super) struct Menus {
     pub(super) pull_requests: gio::SimpleAction,
     pub(super) preferences: gio::SimpleAction,
     pub(super) shortcuts: gio::SimpleAction,
-    pub(super) magit: gio::SimpleAction,
-    pub(super) branch_review: gio::SimpleAction,
     pub(super) restart_agents: gio::SimpleAction,
     pub(super) rebuild: gio::SimpleAction,
     /// The section whose Pull Requests label carries the attention count.
     surfaces: gio::Menu,
     pub(super) main_button: gtk::MenuButton,
-    pub(super) git_button: gtk::MenuButton,
-    /// Beside the Emacs menu: shares the clipboard with the selected agent.
-    pub(super) share_clipboard_button: gtk::Button,
 }
 
 impl Menus {
@@ -57,36 +52,16 @@ impl Menus {
             .tooltip_text("Main Menu")
             .build();
 
-        let emacs = gio::Menu::new();
-        emacs.append(Some("Magit"), Some("win.magit"));
-        emacs.append(Some("Branch Review"), Some("win.branch-review"));
-        let git_button = gtk::MenuButton::builder()
-            .icon_name(emacs_icon_name())
-            .menu_model(&emacs)
-            .tooltip_text("Open the selected worktree in Emacs")
-            .build();
-        git_button.add_css_class("flat");
-        let share_clipboard_button = gtk::Button::builder()
-            .icon_name("edit-paste-symbolic")
-            .tooltip_text("Share the clipboard with this session as a file")
-            .visible(false)
-            .build();
-        share_clipboard_button.add_css_class("flat");
-
         Self {
             agents: action("show-agents"),
             worktrees: action("show-worktrees"),
             pull_requests: action("show-pull-requests"),
             preferences: action("preferences"),
             shortcuts: action("show-shortcuts"),
-            magit: action("magit"),
-            branch_review: action("branch-review"),
             restart_agents: action("restart-idle-agents"),
             rebuild: action("rebuild-and-restart"),
             surfaces,
             main_button,
-            git_button,
-            share_clipboard_button,
         }
     }
 
@@ -115,7 +90,6 @@ impl Menus {
     }
 }
 
-/// A menu entry that passes a string, such as a session ID, to its action.
 /// The Emacs logo from the icon theme, or a plain editor icon without Emacs.
 /// The logo is not bundled: it is GPL artwork and agtk is MIT.
 pub(super) fn emacs_icon_name() -> &'static str {
@@ -128,6 +102,7 @@ pub(super) fn emacs_icon_name() -> &'static str {
     }
 }
 
+/// A menu entry that passes a string, such as a session ID, to its action.
 pub(super) fn targeted_item(label: &str, action: &str, target: &str) -> gio::MenuItem {
     let item = gio::MenuItem::new(Some(label), None);
     item.set_action_and_target_value(Some(action), Some(&target.to_variant()));
@@ -183,26 +158,12 @@ impl Workspace {
         menus.restart_agents.connect_activate(move |_, _| {
             workspace.restart_idle_agents();
         });
-        let workspace = self.clone();
-        menus.magit.connect_activate(move |_, _| {
-            if let Some(id) = workspace.selected_session_id() {
-                workspace.open_session_in_emacs(&id, crate::emacs::EmacsAction::Magit, None);
-            }
-        });
-        let workspace = self.clone();
-        menus.branch_review.connect_activate(move |_, _| {
-            if let Some(id) = workspace.selected_session_id() {
-                workspace.open_session_in_emacs(&id, crate::emacs::EmacsAction::BranchReview, None);
-            }
-        });
         for action in [
             &menus.agents,
             &menus.worktrees,
             &menus.pull_requests,
             &menus.preferences,
             &menus.shortcuts,
-            &menus.magit,
-            &menus.branch_review,
             &menus.restart_agents,
             &menus.rebuild,
         ] {

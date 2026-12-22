@@ -86,7 +86,7 @@ impl Workspace {
         if self.window.is_active() {
             self.acknowledge_session(session_id);
         }
-        self.render_history(Some(session_id));
+        self.render_last_prompt(Some(session_id));
         self.refresh_selected_pr_context(session_id);
         // The Updates page shows the selected session's project.
         self.render_pr_updates();
@@ -94,7 +94,7 @@ impl Workspace {
         self.save_window_preference("selectedSessionId", serde_json::json!(session_id));
         self.render_workspace_tabs();
         self.refresh_changes();
-        self.update_emacs_actions();
+        self.sync_share_clipboard_button();
         self.update_claude_actions();
         self.set_diff_actions_enabled(false);
         let _ = record;
@@ -324,13 +324,13 @@ impl Workspace {
         *self.selected_session.borrow_mut() = Some(session_id.to_owned());
         self.save_window_preference("selectedSessionId", serde_json::json!(session_id));
         self.render_workspace_tabs();
-        self.render_history(Some(session_id));
+        self.render_last_prompt(Some(session_id));
         self.refresh_selected_pr_context(session_id);
         // The Updates page shows the selected session's project.
         self.render_pr_updates();
         self.search_button.set_sensitive(true);
         self.refresh_changes();
-        self.update_emacs_actions();
+        self.sync_share_clipboard_button();
         self.update_claude_actions();
     }
 
@@ -1534,8 +1534,6 @@ impl Workspace {
         {
             action.set_enabled(!enabled);
         }
-        self.history_button
-            .set_sensitive(!enabled && self.selected_session_id().is_some());
         self.search_button
             .set_sensitive(!enabled && self.selected_session_id().is_some());
         self.status_bar

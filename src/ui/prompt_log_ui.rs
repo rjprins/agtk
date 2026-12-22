@@ -1,4 +1,4 @@
-//! Prompt history for Codex, read from its rollout log.
+//! The prompts sent to Codex, read from its rollout log.
 //!
 //! Codex has no hook that reports a submitted prompt, but it appends every
 //! prompt to its rollout. Each poll reads what was appended since the last one

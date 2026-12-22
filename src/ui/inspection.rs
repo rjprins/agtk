@@ -17,7 +17,6 @@ impl Workspace {
                 state: session.record.state,
                 is_selected: selected_session_id.as_deref() == Some(id.as_str()),
                 is_pinned: pinned_session_id.as_deref() == Some(id.as_str()),
-                history_count: session.history.len(),
                 cwd: session.record.cwd.clone(),
                 project_root: session.record.project_root.clone(),
                 worktree_path: session.record.worktree_path.clone(),
@@ -84,7 +83,6 @@ impl Workspace {
             state: session.record.state,
             is_selected: selected_session_id.as_deref() == Some(id),
             is_pinned: self.is_pinned(id),
-            history_count: session.history.len(),
             cwd: session.record.cwd.clone(),
             project_root: session.record.project_root.clone(),
             worktree_path: session.record.worktree_path.clone(),
@@ -796,32 +794,12 @@ impl Workspace {
                             let mut children = vec![UiNode {
                                 id: "session-context".to_owned(),
                                 role: "toolbar".to_owned(),
-                                label: Some("Last input and history".to_owned()),
+                                label: Some("Last input".to_owned()),
                                 is_visible: self.session_context_bar.is_visible(),
                                 is_enabled: self.session_context_bar.is_sensitive(),
                                 is_selected: false,
                                 bounds: widget_bounds(&self.session_context_bar, &self.window),
                                 children: vec![
-                                    UiNode {
-                                        id: "branch-review".to_owned(),
-                                        role: "button".to_owned(),
-                                        label: Some("Review".to_owned()),
-                                        is_visible: self.menus.git_button.is_visible(),
-                                        is_enabled: self.menus.branch_review.is_enabled(),
-                                        is_selected: false,
-                                        bounds: widget_bounds(&self.menus.git_button, &self.window),
-                                        children: Vec::new(),
-                                    },
-                                    UiNode {
-                                        id: "magit".to_owned(),
-                                        role: "button".to_owned(),
-                                        label: Some("Magit".to_owned()),
-                                        is_visible: self.menus.git_button.is_visible(),
-                                        is_enabled: self.menus.magit.is_enabled(),
-                                        is_selected: false,
-                                        bounds: widget_bounds(&self.menus.git_button, &self.window),
-                                        children: Vec::new(),
-                                    },
                                     UiNode {
                                         id: "context-input".to_owned(),
                                         role: "group".to_owned(),
@@ -830,39 +808,19 @@ impl Workspace {
                                         is_enabled: self.context_input.is_sensitive(),
                                         is_selected: false,
                                         bounds: widget_bounds(&self.context_input, &self.window),
-                                        children: vec![
-                                            UiNode {
-                                                id: "last-input".to_owned(),
-                                                role: "label".to_owned(),
-                                                label: Some(
-                                                    self.context_last_input.text().to_string(),
-                                                ),
-                                                is_visible: self.context_last_input.is_visible(),
-                                                is_enabled: true,
-                                                is_selected: false,
-                                                bounds: widget_bounds(
-                                                    &self.context_last_input,
-                                                    &self.window,
-                                                ),
-                                                children: Vec::new(),
-                                            },
-                                            UiNode {
-                                                id: "history".to_owned(),
-                                                role: "button".to_owned(),
-                                                label: self
-                                                    .history_button
-                                                    .label()
-                                                    .map(|label| label.to_string()),
-                                                is_visible: self.history_button.is_visible(),
-                                                is_enabled: self.history_button.is_sensitive(),
-                                                is_selected: self.history_window.is_visible(),
-                                                bounds: widget_bounds(
-                                                    &self.history_button,
-                                                    &self.window,
-                                                ),
-                                                children: Vec::new(),
-                                            },
-                                        ],
+                                        children: vec![UiNode {
+                                            id: "last-input".to_owned(),
+                                            role: "label".to_owned(),
+                                            label: Some(self.context_last_input.text().to_string()),
+                                            is_visible: self.context_last_input.is_visible(),
+                                            is_enabled: true,
+                                            is_selected: false,
+                                            bounds: widget_bounds(
+                                                &self.context_last_input,
+                                                &self.window,
+                                            ),
+                                            children: Vec::new(),
+                                        }],
                                     },
                                     UiNode {
                                         id: "pr-context".to_owned(),
@@ -983,6 +941,19 @@ impl Workspace {
                     is_enabled: toggle.is_sensitive(),
                     is_selected: toggle.is_active(),
                     bounds: widget_bounds(toggle, &self.window),
+                    children: Vec::new(),
+                }
+            }))
+            .chain(std::iter::once({
+                let button = &self.status_bar.share_clipboard_button;
+                UiNode {
+                    id: "share-clipboard".to_owned(),
+                    role: "button".to_owned(),
+                    label: Some("Share clipboard".to_owned()),
+                    is_visible: button.is_visible(),
+                    is_enabled: button.is_sensitive(),
+                    is_selected: false,
+                    bounds: widget_bounds(button, &self.window),
                     children: Vec::new(),
                 }
             }))

@@ -75,7 +75,6 @@ fn application_state_has_a_stable_machine_readable_shape() {
             state: SessionState::Running,
             is_selected: true,
             is_pinned: false,
-            history_count: 2,
         }],
         attention: AttentionSummary { count: 0 },
     };
@@ -130,7 +129,6 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "state": "running",
                 "isSelected": true,
                 "isPinned": false,
-                "historyCount": 2,
                 "cwd": null,
                 "projectRoot": null,
                 "worktreePath": null,

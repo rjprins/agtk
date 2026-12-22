@@ -42,4 +42,3 @@ cargo test --locked --test native_ui text_selected_in_an_agent_terminal -- --ign
 cargo test --locked --test native_ui a_click_on_a_terminal_link -- --ignored --test-threads=1
 cargo test --locked --lib real_touchpad_input -- --ignored --test-threads=1
 cargo test --locked --lib fullscreen_wheel_input -- --ignored --test-threads=1
-cargo test --locked --test history_scroll -- --ignored --test-threads=1

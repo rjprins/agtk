@@ -277,11 +277,6 @@ impl Workspace {
                         self.preferences.open(preferences_ui::SHORTCUTS_PAGE);
                         true
                     }
-                    UiSurface::History if self.history_button.is_sensitive() => {
-                        self.history_window.present();
-                        true
-                    }
-                    UiSurface::History => false,
                     UiSurface::Search if self.search_button.is_sensitive() => {
                         self.open_search();
                         true
@@ -464,15 +459,6 @@ impl Workspace {
                     )
                 } else {
                     session_not_found(id, &params.session_id)
-                }
-            }
-            ControlCommand::HistoryList(params) => {
-                match self.sessions.borrow().get(&params.session_id) {
-                    Some(session) => ControlResponse::success(
-                        id,
-                        serde_json::json!({"sessionId":params.session_id,"entries":session.history,"isTruncated":false}),
-                    ),
-                    None => session_not_found(id, &params.session_id),
                 }
             }
             ControlCommand::StateHookGet => ControlResponse::success(id, self.state_hook_summary()),
