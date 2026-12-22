@@ -92,7 +92,7 @@ fn claude_screens_classify_like_agent_manager() {
             (
                 "background shell",
                 "⏺ ok\n✻ Worked for 3s · 1 shell still running\n────\n❯ \n────\n  ⏵⏵ bypass permissions on · 1 shell",
-                Some(Working),
+                Some(Finished),
             ),
             (
                 "usage limit",
@@ -373,6 +373,9 @@ fn hooks_win_except_where_the_screen_sees_more() {
     assert_eq!(state, Some(SessionState::Idle));
 }
 
+/// A real capture: the turn is over and a shell it started still runs.
+const SHELL_RUNNING: &str = "  once #250576 says DEV is free.\n\n✻ Worked for 28s · done 12:14 PM · 1 shell still running\n\n※ recap: the switch is merged, but not yet live in DEV. (turn off recaps in\n  /config)\n\n────\n❯ \n────\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage";
+
 /// Polls an unchanged `screen` every second and returns each state it passed through.
 fn states_over(seconds: u64, screen: &str, mut state: SessionState) -> Vec<SessionState> {
     let rules = rules_for(SessionKind::Claude);
@@ -392,15 +395,28 @@ fn states_over(seconds: u64, screen: &str, mut state: SessionState) -> Vec<Sessi
 }
 
 #[test]
-fn work_in_the_background_keeps_a_still_screen_busy() {
-    let shell = "⏺ ok\n✻ Worked for 28s · done 12:14 PM · 1 shell still running\n────\n❯ \n────\n  ⏵⏵ auto mode on · 1 shell";
+fn background_agents_keep_a_still_screen_busy_and_a_shell_does_not() {
     let agents = "✻ Waiting for 2 background agents to finish\n────\n❯ \n────";
-    for screen in [shell, agents] {
-        assert_eq!(
-            states_over(60, screen, SessionState::Busy),
-            [SessionState::Busy]
-        );
-    }
+    assert_eq!(
+        states_over(60, agents, SessionState::Busy),
+        [SessionState::Busy]
+    );
+    assert_eq!(
+        states_over(60, SHELL_RUNNING, SessionState::Busy),
+        [SessionState::Busy, SessionState::Ready]
+    );
+}
+
+#[test]
+fn the_footer_shows_work_that_a_restart_would_stop() {
+    let claude = rules_for(SessionKind::Claude);
+    assert!(claude.has_background_work(SHELL_RUNNING));
+    let footer = |text: &str| SHELL_RUNNING.replace("1 shell · ↓ to manage", text);
+    assert!(claude.has_background_work(&footer("2 shells")));
+    assert!(claude.has_background_work(&footer("1 monitor · ↓ to manage")));
+    // The turn's own line stays on screen after the shell has ended.
+    assert!(!claude.has_background_work(&footer("(shift+tab to cycle)")));
+    assert!(!rules_for(SessionKind::Codex).has_background_work(SHELL_RUNNING));
 }
 
 #[test]

@@ -646,7 +646,7 @@ fn server_info() -> Value {
 }
 
 fn server_instructions() -> &'static str {
-    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions."
+    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that."
 }
 
 fn error_code_name(code: crate::control::ErrorCode) -> &'static str {
@@ -1166,7 +1166,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "set_waiting_on_others",
             "Report that a session waits on others",
-            "Report that the next step in your session is someone else's: reviewers, another team, another session. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. When the turn ends, the session goes to Waiting on Others in the user's queue right away instead of to Your Turn, so do not use it when your last message has a question or a decision for the user. reason says in a few words what you wait for, at most 120 characters, such as \"review of PR 1234\"; the session's row shows it. The report lasts until the session gets new work, or its pull request has a new comment, approval or vote against it or closes, or an agent it started finishes; report again after a new turn when you still wait. The user can drag the session back. Give waiting false to take the report back. list_sessions gives a report that stands as waitingOnOthers, with since and reason.",
+            "Report that the next step in your session is not the user's: a deploy or pipeline that has to finish, reviewers, another team, another session. A shell or monitor you left running to watch it does not count as work, so without this report the session goes to Your Turn. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. When the turn ends, the session goes to Waiting on Others in the user's queue right away instead of to Your Turn, so do not use it when your last message has a question or a decision for the user. reason says in a few words what you wait for, at most 120 characters, such as \"review of PR 1234\" or \"deploy to DEV\"; the session's row shows it. The report lasts until the session gets new work, or its pull request has a new comment, approval or vote against it or closes, or an agent it started finishes; report again after a new turn when you still wait. The user can drag the session back. Give waiting false to take the report back. list_sessions gives a report that stands as waitingOnOthers, with since and reason.",
             schema(
                 &[
                     ("sessionId", string()),

@@ -50,6 +50,8 @@ pub struct ToolRules {
     dialog_footer: Option<Regex>,
     /// The footer that says a newer CLI is installed and this one is out of date.
     update_notice: Option<Regex>,
+    /// The footer that counts the shells and other work the agent left running.
+    background_work: Option<Regex>,
     rules: Vec<Rule>,
 }
 
@@ -57,9 +59,9 @@ pub struct ToolRules {
 /// update", newer ones "/restart to apply".
 const CLAUDE_UPDATE_NOTICE: &str = r"✔ Update installed · (?:Restart to update|/restart to apply)";
 
-/// How far above the screen's bottom the update footer may sit: it is drawn just
-/// above the input box, which takes a few rows with the status line below it.
-const UPDATE_NOTICE_ROWS: usize = 12;
+/// How far above the screen's bottom a footer may sit: the update notice is drawn
+/// just above the input box, which takes a few rows with the status line below it.
+const FOOTER_ROWS: usize = 12;
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("built-in status pattern is valid")
@@ -82,11 +84,15 @@ static CLAUDE: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
     interrupted_line: Some(re("Interrupted ·")),
     trailing_note: Some(re("^※")),
     busy_line: Some(re(
-        r"^[✻✳✶✽✢·✦✧+*] (?:Waiting for \d+ background agents? to finish|.*· \d+ shells? still running)",
+        r"^[✻✳✶✽✢·✦✧+*] Waiting for \d+ background agents? to finish",
     )),
     limit_line: Some(re(r"(?m)You've hit your .+limit")),
     dialog_footer: Some(re(r"(?m)^\s*Enter to select\b")),
     update_notice: Some(re(CLAUDE_UPDATE_NOTICE)),
+    // Not the turn's own "1 shell still running", which stays once the shell ended.
+    background_work: Some(re(
+        r"· \d+ (?:shells?|monitors?|background [a-z ]+?)(?: ·|,|\s*$)|· ↓ to manage",
+    )),
     rules: vec![
         rule(Signal::Waiting, "Enter to confirm"),
         rule(Signal::Waiting, r"(?m)^[ \x{A0}]*❯[ \x{A0}]+\d+\."),
@@ -106,6 +112,7 @@ static CODEX: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
     limit_line: Some(re(r"(?m)You've hit your usage limit")),
     dialog_footer: None,
     update_notice: None,
+    background_work: None,
     rules: vec![
         rule(Signal::Waiting, r"(?m)^\s*›\s+\d+\."),
         rule(Signal::Waiting, r"(?m)Press enter to (confirm|continue)\b"),
@@ -134,6 +141,7 @@ static GEMINI: LazyLock<ToolRules> = LazyLock::new(|| ToolRules {
     limit_line: Some(re("Usage limit reached")),
     dialog_footer: None,
     update_notice: None,
+    background_work: None,
     rules: vec![
         rule(Signal::Waiting, r"(?m)^[\s│]*●\s*\d+\."),
         rule(Signal::Waiting, "Waiting for user confirmation"),
@@ -170,6 +178,7 @@ fn tool_defaults() -> ToolRules {
         limit_line: None,
         dialog_footer: None,
         update_notice: None,
+        background_work: None,
         rules: Vec::new(),
     }
 }
@@ -217,13 +226,13 @@ impl ToolRules {
 
     /// Whether the agent says a newer version is installed than the one running.
     pub fn update_pending(&self, screen: &str) -> bool {
-        let Some(notice) = &self.update_notice else {
-            return false;
-        };
-        let lines = screen.trim_end().lines().collect::<Vec<_>>();
-        lines[lines.len().saturating_sub(UPDATE_NOTICE_ROWS)..]
-            .iter()
-            .any(|line| notice.is_match(line))
+        footer_shows(self.update_notice.as_ref(), screen)
+    }
+
+    /// Whether the agent left a shell or other work running, which goes on
+    /// between turns and stops with the agent.
+    pub fn has_background_work(&self, screen: &str) -> bool {
+        footer_shows(self.background_work.as_ref(), screen)
     }
 
     /// Whether the input box shows text. A suggested prompt counts: on screen it
@@ -287,7 +296,8 @@ impl ToolRules {
         false
     }
 
-    /// Background agents and shells outlive the turn that started them.
+    /// Background agents outlive the turn that started them and are still work on
+    /// it. A shell left running is not: it may be a server that never ends.
     fn is_busy(&self, screen: &str) -> bool {
         let Some(busy) = &self.busy_line else {
             return false;
@@ -440,6 +450,17 @@ impl ToolRules {
         }
         true
     }
+}
+
+/// Whether `pattern` is on one of the screen's last rows.
+fn footer_shows(pattern: Option<&Regex>, screen: &str) -> bool {
+    let Some(pattern) = pattern else {
+        return false;
+    };
+    let lines = screen.trim_end().lines().collect::<Vec<_>>();
+    lines[lines.len().saturating_sub(FOOTER_ROWS)..]
+        .iter()
+        .any(|line| pattern.is_match(line))
 }
 
 /// Tools indent what wraps and leave blank rows between blocks empty.

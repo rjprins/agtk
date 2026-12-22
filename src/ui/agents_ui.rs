@@ -1003,7 +1003,12 @@ impl Workspace {
     /// Restarts an agent in its row, so an updated CLI takes over. A working
     /// agent loses its current turn, so the menu asks first.
     pub(super) fn restart_agent(&self, id: &str, pending: Option<PendingRequest>) {
-        let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
+        let Some((record, can_restart)) = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|s| (s.record.clone(), restart_loses_nothing(s)))
+        else {
             return;
         };
         if AgentProvider::from_kind(record.kind).is_none() {
@@ -1015,16 +1020,19 @@ impl Workspace {
             );
             return;
         }
-        if pending.is_none()
-            && !is_between_turns(record.state)
-            && record.state != SessionState::Exited
-        {
-            let dialog = adw::AlertDialog::new(
-                Some("Restart Working Agent?"),
-                Some(
+        if pending.is_none() && !can_restart && record.state != SessionState::Exited {
+            let (title, body) = if is_between_turns(record.state) {
+                (
+                    "Restart Agent and Stop Its Background Work?",
+                    "It left a shell or other work running in the background. Restarting stops that but keeps the conversation.",
+                )
+            } else {
+                (
+                    "Restart Working Agent?",
                     "It is in the middle of a turn. Restarting stops that turn but keeps the conversation so far.",
-                ),
-            );
+                )
+            };
+            let dialog = adw::AlertDialog::new(Some(title), Some(body));
             dialog.add_responses(&[("cancel", "_Cancel"), ("restart", "_Restart")]);
             dialog.set_response_appearance("restart", adw::ResponseAppearance::Destructive);
             dialog.set_default_response(Some("cancel"));
@@ -1040,7 +1048,7 @@ impl Workspace {
         self.restart_agents(vec![id.to_owned()], false, pending);
     }
 
-    /// Restarts every agent between turns, the usual step after a Claude or Codex update.
+    /// Restarts every agent at rest, the usual step after a Claude or Codex update.
     pub(super) fn restart_idle_agents(&self) {
         let (idle, working): (Vec<_>, Vec<_>) = self
             .sessions
@@ -1050,8 +1058,8 @@ impl Workspace {
                 AgentProvider::from_kind(s.record.kind).is_some()
                     && s.record.state != SessionState::Exited
             })
-            .map(|s| (s.record.id.clone(), s.record.state))
-            .partition(|(_, state)| is_between_turns(*state));
+            .map(|s| (s.record.id.clone(), restart_loses_nothing(s)))
+            .partition(|(_, can_restart)| *can_restart);
         let idle = idle.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
         let agents = |count: usize| match count {
             1 => "1 agent".to_owned(),
@@ -1074,7 +1082,7 @@ impl Workspace {
 
     /// Restarts agents whose CLI says a newer version is installed, once they rest
     /// out of sight with nothing typed. A restart resumes the conversation, so only
-    /// a draft or a turn could be lost, and neither is touched.
+    /// a draft, a turn or background work could be lost, and none is touched.
     pub(super) fn restart_updated_agents(&self) {
         let in_front = self
             .window
@@ -1101,7 +1109,9 @@ impl Workspace {
                         && {
                             let rules = crate::agent_status::rules_for(s.record.kind);
                             let screen = status_ui::screen_text(&s.terminal);
-                            rules.update_pending(&screen) && !rules.composer_has_text(&screen)
+                            rules.update_pending(&screen)
+                                && !rules.composer_has_text(&screen)
+                                && !rules.has_background_work(&screen)
                         }
                 })
                 .map(|s| s.record.id.clone())
@@ -1354,7 +1364,7 @@ impl Workspace {
                             .sessions
                             .borrow()
                             .get(&id)
-                            .is_some_and(|s| is_between_turns(s.record.state));
+                            .is_some_and(restart_loses_nothing);
                         if only_idle && !idle {
                             continue;
                         }
@@ -2241,9 +2251,17 @@ fn compact_agent_path(path: &Path) -> String {
     format!("…{suffix}")
 }
 
-/// An agent in these states has no turn in flight, so a restart loses nothing.
+/// An agent in these states has no turn in flight.
 fn is_between_turns(state: SessionState) -> bool {
     matches!(state, SessionState::Idle | SessionState::Ready)
+}
+
+/// Whether the agent has no turn in flight and left nothing running in the
+/// background, which a restart would stop.
+fn restart_loses_nothing(session: &SessionView) -> bool {
+    is_between_turns(session.record.state)
+        && !crate::agent_status::rules_for(session.record.kind)
+            .has_background_work(&status_ui::screen_text(&session.terminal))
 }
 
 #[cfg(test)]
