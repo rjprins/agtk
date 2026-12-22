@@ -469,12 +469,17 @@ struct SessionRow {
     worktree_label: gtk::Label,
     /// The manager or project before the caption, in the Queue view only.
     project_label: gtk::Label,
+    /// The line with the two captions above.
+    caption_line: gtk::Box,
+    /// Where the sessions it started stand, in place of the captions; only for
+    /// an always-on session in the Queue view.
+    started_label: gtk::Label,
     /// How long the session has waited, in the Queue view only.
     age_label: gtk::Label,
     state_label: gtk::Label,
     /// Parks the session, or resumes it once parked; hidden for sessions that cannot be.
     park_button: gtk::Button,
-    /// The row menu's section that parks the session or resumes it.
+    /// The row menu's section that parks the session or resumes it, and marks it always on.
     park_menu: gio::Menu,
     /// Opens the session's pull request; hidden until one is linked.
     pr_button: gtk::Button,

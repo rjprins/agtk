@@ -233,6 +233,9 @@ impl Workspace {
         });
         self.add_target_action("session-close", |workspace, id| workspace.close_session(id));
         self.add_target_action("session-park", |workspace, id| workspace.toggle_park(id));
+        self.add_target_action("session-always-on", |workspace, id| {
+            workspace.toggle_always_on(id)
+        });
         self.add_target_action("session-share-clipboard", |workspace, id| {
             if workspace.show_session(id) {
                 workspace.share_clipboard(id);

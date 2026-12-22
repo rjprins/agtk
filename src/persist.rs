@@ -61,6 +61,10 @@ pub struct SessionRecord {
     /// it asked for. That session waits on others while this one works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
+    /// The user keeps this session going, such as an assistant or a manager:
+    /// it is never finished, so the queue lists it apart from the work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_on: bool,
 }
 
 /// Whose move a session is, as the user set it by hand. It lasts until the
@@ -100,6 +104,7 @@ impl SessionRecord {
             waiting_since: None,
             turn_mark: None,
             started_by: None,
+            always_on: false,
         }
     }
 

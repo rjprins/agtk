@@ -220,6 +220,7 @@ impl Workspace {
             unattended: false,
             started_by: record.started_by.clone(),
             replaces: Some(id.to_owned()),
+            always_on: record.always_on,
         };
         self.stop_session_then(id, None, move |workspace, pending| {
             workspace.launch_session(params, None, Some(placement), pending);

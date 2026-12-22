@@ -24,6 +24,8 @@ pub(super) const AUTO_ADVANCE_PREFERENCE: &str = "autoAdvance";
 /// Where a session falls in the Queue view, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum QueueGroup {
+    /// Sessions the user keeps going, such as an assistant: never finished.
+    AlwaysOn,
     /// Agents that finished, ask something, or have not been given work yet.
     YourTurn,
     /// Agents at work.
@@ -36,7 +38,8 @@ pub(super) enum QueueGroup {
 }
 
 impl QueueGroup {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
+        Self::AlwaysOn,
         Self::YourTurn,
         Self::Working,
         Self::WaitingOnOthers,
@@ -48,6 +51,8 @@ impl QueueGroup {
     pub(super) fn of(record: &SessionRecord, facts: QueueFacts) -> Self {
         if record.is_parked() {
             Self::Parked
+        } else if record.always_on {
+            Self::AlwaysOn
         } else if !status_ui::is_agent(record.kind) {
             Self::Terminals
         } else if matches!(
@@ -76,6 +81,7 @@ impl QueueGroup {
 
     pub(super) const fn name(self) -> &'static str {
         match self {
+            Self::AlwaysOn => "always-on",
             Self::YourTurn => "your-turn",
             Self::Working => "working",
             Self::WaitingOnOthers => "waiting-on-others",
@@ -90,6 +96,7 @@ impl QueueGroup {
 
     pub(super) const fn title(self) -> &'static str {
         match self {
+            Self::AlwaysOn => "Always On",
             Self::YourTurn => "Your Turn",
             Self::Working => "Working",
             Self::WaitingOnOthers => "Waiting on Others",
@@ -254,7 +261,8 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
             }
         }
         QueueGroup::Working => status_ui::state_since(record),
-        QueueGroup::Terminals => 0,
+        // These keep the order of the project list.
+        QueueGroup::AlwaysOn | QueueGroup::Terminals => 0,
         QueueGroup::Parked => record.parked_at.unwrap_or_default(),
     }
 }
@@ -270,6 +278,18 @@ pub(super) fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGro
         since
     };
     (group, order, record.position)
+}
+
+/// Since when Next takes the user to this session, or `None` when it does not.
+/// An always-on session ends turns all day, so it only counts when it asks.
+fn next_since(record: &SessionRecord, facts: QueueFacts) -> Option<u64> {
+    match QueueGroup::of(record, facts) {
+        QueueGroup::YourTurn => Some(queue_since(record, facts)),
+        QueueGroup::AlwaysOn if record.state == SessionState::Waiting => {
+            Some(turn_waiting_since(record))
+        }
+        _ => None,
+    }
 }
 
 /// What `waiting_since` becomes as a session goes from `previous` to `next`.
@@ -614,8 +634,28 @@ impl Workspace {
             );
             row.project_label.set_text(prefix.as_deref().unwrap_or(""));
             row.project_label.set_visible(prefix.is_some());
+            let group_of = |record: &SessionRecord| {
+                QueueGroup::of(record, facts.get(&record.id).copied().unwrap_or_default())
+            };
+            let group = group_of(&session.record);
+            let started = (is_queue && group == QueueGroup::AlwaysOn)
+                .then(|| {
+                    started_ui::started_summary(
+                        sessions
+                            .values()
+                            .map(|session| &session.record)
+                            .filter(|record| {
+                                record.started_by.as_deref() == Some(session.record.id.as_str())
+                            })
+                            .map(group_of),
+                    )
+                })
+                .flatten();
+            row.started_label.set_text(started.as_deref().unwrap_or(""));
+            row.started_label.set_visible(started.is_some());
+            row.caption_line.set_visible(started.is_none());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
-            let shows_age = is_queue && QueueGroup::of(&session.record, facts).shows_age();
+            let shows_age = is_queue && group.shows_age();
             row.age_label.set_visible(shows_age);
             if shows_age {
                 refresh_age_label(&row.age_label, &session.record, facts);
@@ -717,24 +757,27 @@ impl Workspace {
     /// first. The pinned session is always in view, so it only counts while
     /// its turn is new or it asks something.
     fn waiting_session_ids(&self) -> Vec<String> {
-        let ids = self
-            .queue_groups()
-            .into_iter()
-            .find(|(group, _)| *group == QueueGroup::YourTurn)
-            .map(|(_, ids)| ids)
-            .unwrap_or_default();
+        let facts = self.queue_facts();
         let sessions = self.sessions.borrow();
-        ids.into_iter()
-            .filter(|id| {
-                !self.is_pinned(id)
-                    || sessions.get(id).is_some_and(|session| {
-                        matches!(
-                            session.record.state,
-                            SessionState::Ready | SessionState::Waiting
-                        )
-                    })
+        let mut waiting = sessions
+            .values()
+            .map(|session| &session.record)
+            .filter(|record| !self.focus_hides(&record.id))
+            .filter(|record| {
+                !self.is_pinned(&record.id)
+                    || matches!(record.state, SessionState::Ready | SessionState::Waiting)
             })
-            .collect()
+            .filter_map(|record| {
+                let facts = facts.get(&record.id).copied().unwrap_or_default();
+                Some((
+                    next_since(record, facts)?,
+                    record.position,
+                    record.id.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        waiting.sort();
+        waiting.into_iter().map(|(.., id)| id).collect()
     }
 
     /// Goes to the session that has waited on the user longest. From one of
@@ -799,6 +842,21 @@ impl Workspace {
                 });
             }
         }
+    }
+
+    /// Marks the session always on, or takes the mark off again.
+    pub(super) fn toggle_always_on(&self, id: &str) {
+        let record = {
+            let mut sessions = self.sessions.borrow_mut();
+            let Some(session) = sessions.get_mut(id) else {
+                return;
+            };
+            session.record.always_on = !session.record.always_on;
+            session.record.clone()
+        };
+        self.persist_record(record);
+        self.show_park_state(id);
+        self.refresh_queue();
     }
 
     /// Parks the session, or resumes it when it is parked.
@@ -1030,7 +1088,8 @@ impl Workspace {
     }
 }
 
-/// The park button and menu item of one row, and its dimmed look while parked.
+/// The park button of one row, its menu items for the queue, and its dimmed
+/// look while parked.
 pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     let parked = record.is_parked();
     let (icon, tooltip, item) = if parked {
@@ -1056,19 +1115,27 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     } else {
         row.row.remove_css_class("session-parked");
     }
-    let shown = (row.park_menu.n_items() > 0)
-        .then(|| {
+    let shown = (0..row.park_menu.n_items())
+        .filter_map(|index| {
             row.park_menu
-                .item_attribute_value(0, "label", Some(glib::VariantTy::STRING))
-                .and_then(|label| label.get::<String>())
+                .item_attribute_value(index, "label", Some(glib::VariantTy::STRING))?
+                .get::<String>()
         })
-        .flatten();
-    let wanted = (parked || can_park(record)).then_some(item);
-    if shown.as_deref() != wanted {
+        .collect::<Vec<_>>();
+    let mut wanted = Vec::new();
+    if parked || can_park(record) {
+        wanted.push((item, "win.session-park"));
+    }
+    wanted.push(if record.always_on {
+        ("Remove from Always On", "win.session-always-on")
+    } else {
+        ("Keep in Always On", "win.session-always-on")
+    });
+    if !shown.iter().eq(wanted.iter().map(|(label, _)| *label)) {
         row.park_menu.remove_all();
-        if let Some(item) = wanted {
+        for (label, action) in wanted {
             row.park_menu
-                .append_item(&menus::targeted_item(item, "win.session-park", &record.id));
+                .append_item(&menus::targeted_item(label, action, &record.id));
         }
     }
     let title = row_title(record);
@@ -1089,8 +1156,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, mark_holds, queue_rank,
-        row_title, turn_mark_after, waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, mark_holds, next_since,
+        queue_rank, row_title, turn_mark_after, waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1150,6 +1217,24 @@ mod tests {
         for group in QueueGroup::ALL {
             assert_eq!(QueueGroup::parse(group.name()), Some(group));
         }
+    }
+
+    #[test]
+    fn an_always_on_session_stays_apart_and_only_counts_for_next_when_it_asks() {
+        let mut assistant = agent("assistant", SessionState::Ready);
+        assistant.waiting_since = Some(100);
+        assert_eq!(next_since(&assistant, NONE), Some(100));
+        assistant.always_on = true;
+        for state in [SessionState::Ready, SessionState::Busy, SessionState::Idle] {
+            assistant.state = state;
+            assert_eq!(QueueGroup::of(&assistant, NONE), QueueGroup::AlwaysOn);
+            assert_eq!(next_since(&assistant, NONE), None);
+        }
+        assistant.state = SessionState::Waiting;
+        assert_eq!(next_since(&assistant, NONE), Some(100));
+        assistant.parked_at = Some(200);
+        assert_eq!(QueueGroup::of(&assistant, NONE), QueueGroup::Parked);
+        assert_eq!(next_since(&assistant, NONE), None);
     }
 
     #[test]

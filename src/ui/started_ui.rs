@@ -1,6 +1,7 @@
 //! Sessions that another session's agent started, such as the ones a manager
 //! hands work to: the link to the session that started them.
 
+use super::queue_ui::QueueGroup;
 use super::*;
 
 /// The session that `started_by` names now: a relaunch gives a session a new
@@ -35,6 +36,30 @@ pub(super) fn manager_of<'a>(
         current = starter;
     }
     manager
+}
+
+/// How the agents an always-on session started stand, such as "5 your turn · 3
+/// working". `None` when none is left. Parked sessions wait on nothing.
+pub(super) fn started_summary(groups: impl IntoIterator<Item = QueueGroup>) -> Option<String> {
+    let (mut your_turn, mut working, mut on_others) = (0, 0, 0);
+    for group in groups {
+        match group {
+            QueueGroup::YourTurn => your_turn += 1,
+            QueueGroup::Working => working += 1,
+            QueueGroup::WaitingOnOthers => on_others += 1,
+            QueueGroup::AlwaysOn | QueueGroup::Terminals | QueueGroup::Parked => {}
+        }
+    }
+    let parts = [
+        (your_turn, "your turn"),
+        (working, "working"),
+        (on_others, "on others"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 impl Workspace {
@@ -79,7 +104,7 @@ fn relink(record: &mut SessionRecord, relaunched: &HashMap<String, String>) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::{manager_of, relink};
+    use super::{QueueGroup, manager_of, relink, started_summary};
     use crate::persist::SessionRecord;
     use crate::session::SessionKind;
     use std::collections::HashMap;
@@ -114,6 +139,25 @@ mod tests {
         assert_eq!(manager("budget"), None);
         assert_eq!(manager("orphan"), None);
         assert_eq!(manager("loop-a"), Some("loop-b"));
+    }
+
+    #[test]
+    fn the_summary_counts_what_still_runs() {
+        let groups = [
+            QueueGroup::Working,
+            QueueGroup::YourTurn,
+            QueueGroup::Parked,
+            QueueGroup::YourTurn,
+        ];
+        assert_eq!(
+            started_summary(groups).as_deref(),
+            Some("2 your turn · 1 working")
+        );
+        assert_eq!(
+            started_summary([QueueGroup::WaitingOnOthers]).as_deref(),
+            Some("1 on others")
+        );
+        assert_eq!(started_summary([QueueGroup::Parked]), None);
     }
 
     #[test]
