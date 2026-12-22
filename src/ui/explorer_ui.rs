@@ -246,6 +246,15 @@ impl FileExplorer {
                 ));
             }
             menu.append_item(&menus::targeted_item(
+                if node.is_dir {
+                    "Open Folder"
+                } else {
+                    "Open in Folder"
+                },
+                "win.open-in-folder",
+                &absolute,
+            ));
+            menu.append_item(&menus::targeted_item(
                 "Copy Path",
                 "win.copy-text",
                 &node.display_path(),

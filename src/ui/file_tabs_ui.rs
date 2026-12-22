@@ -79,6 +79,25 @@ impl Workspace {
         );
     }
 
+    /// Opens a directory in the file manager, or a file's folder with the file selected.
+    pub(super) fn open_in_folder(&self, path: &Path) {
+        if path.is_dir() {
+            self.open_in_default_app(path);
+            return;
+        }
+        let workspace = self.clone();
+        let name = path.display().to_string();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).open_containing_folder(
+            Some(&self.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                if let Err(error) = result {
+                    workspace.show_error(&format!("Could not open the folder of {name}: {error}"));
+                }
+            },
+        );
+    }
+
     /// Shows `key` in the owner's file buffer, or just moves the cursor when it is already shown.
     /// A file the viewer cannot show opens in its default app, with no tab.
     pub(super) fn open_file_tab(

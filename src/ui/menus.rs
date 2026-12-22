@@ -256,6 +256,9 @@ impl Workspace {
         self.add_target_action("open-in-emacs", |workspace, path| {
             workspace.open_file_in_emacs(PathBuf::from(path), None, None)
         });
+        self.add_target_action("open-in-folder", |workspace, path| {
+            workspace.open_in_folder(Path::new(path))
+        });
         self.add_target_action("copy-text", |workspace, text| {
             workspace.window.clipboard().set_text(text);
         });
