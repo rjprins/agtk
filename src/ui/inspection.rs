@@ -43,6 +43,11 @@ impl Workspace {
             window: WindowState {
                 width: self.window.width(),
                 height: self.window.height(),
+                // Every toplevel, so other agtk windows and their dialogs count too.
+                is_active: gtk::Window::list_toplevels()
+                    .into_iter()
+                    .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+                    .any(|window| window.is_active()),
             },
             projects: self.project_summaries(),
             worktree_groups: self.worktree_group_summaries(),

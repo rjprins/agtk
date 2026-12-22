@@ -65,6 +65,9 @@ pub struct AppearanceSummary {
 pub struct WindowState {
     pub width: i32,
     pub height: i32,
+    /// Whether one of agtk's windows, this one or another, has keyboard focus
+    /// on the desktop. A dictation script reads it to press Enter only in agtk.
+    pub is_active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

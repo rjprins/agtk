@@ -39,6 +39,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
         window: WindowState {
             width: 1200,
             height: 800,
+            is_active: true,
         },
         projects: vec![agtk::control::ProjectSummary {
             root: "/work/agtk".to_owned(),
@@ -104,7 +105,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "defaultAccelerator": "<Control><Shift>grave",
                 "isActive": true
             }],
-            "window": { "width": 1200, "height": 800 },
+            "window": { "width": 1200, "height": 800, "isActive": true },
             "projects": [{
                 "root": "/work/agtk",
                 "name": "agtk",
