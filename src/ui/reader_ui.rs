@@ -89,6 +89,8 @@ type Callback = Box<dyn Fn()>;
 type TextCallback = Box<dyn Fn(&str)>;
 /// Takes a link's href, and whether Ctrl was held.
 type LinkCallback = Box<dyn Fn(&str, bool)>;
+/// Makes the links in a label work; kept by the parts that are built when unfolded.
+type LabelLinks = Rc<dyn Fn(&gtk::Label)>;
 
 #[derive(Default)]
 struct Callbacks {
@@ -1438,7 +1440,10 @@ impl Reader {
     fn block_widget(&self, block: &Block) -> (gtk::Widget, Option<Activity>) {
         match block {
             Block::Prompt { id, text, images } => (self.prompt_widget(id, text, images), None),
-            Block::Command { name, args, output } => (command_widget(name, args, output), None),
+            Block::Command { name, args, output } => {
+                let widget = command_widget(name, args, output, &self.label_links());
+                (widget, None)
+            }
             Block::Prose { markdown } => (self.prose_widget(markdown), None),
             Block::Activity { steps } => {
                 let activity = self.activity_widget(steps);
@@ -1462,7 +1467,7 @@ impl Reader {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
         column.add_css_class("reader-prose");
         let file_href = self.file_href();
-        let links = |label: &gtk::Label| self.connect_links(label);
+        let links = self.label_links();
         for block in markdown::parse(markdown, &file_href) {
             let command = match &block {
                 MdBlock::Code { text, .. } => shell_command(text),
@@ -1498,15 +1503,18 @@ impl Reader {
 
     /// Follows the links in a label through the workspace, rather than
     /// handing them to whatever program claims their scheme.
-    fn connect_links(&self, label: &gtk::Label) {
+    fn label_links(&self) -> LabelLinks {
         let weak = Rc::downgrade(&self.0);
-        label.connect_activate_link(move |_, href| {
-            if let Some(inner) = weak.upgrade() {
-                inner.link_followed.set(true);
-                Reader(inner).follow_link(href);
-            }
-            glib::Propagation::Stop
-        });
+        Rc::new(move |label| {
+            let weak = weak.clone();
+            label.connect_activate_link(move |_, href| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.link_followed.set(true);
+                    Reader(inner).follow_link(href);
+                }
+                glib::Propagation::Stop
+            });
+        })
     }
 
     fn follow_link(&self, href: &str) {
@@ -1634,9 +1642,7 @@ impl Reader {
         row.set_margin_start(28);
         row.append(&button);
         let file_href = self.file_href();
-        let bubble = prompt_bubble(text, images, &file_href, &|label| {
-            self.connect_links(label);
-        });
+        let bubble = prompt_bubble(text, images, &file_href, &self.label_links());
         row.append(&bubble);
         row.upcast()
     }
@@ -1661,9 +1667,11 @@ impl Reader {
         // Steps are built when first unfolded: most never are.
         let lazy = activity.clone();
         let base_dir = self.0.base_dir.clone();
+        let links = self.label_links();
         activity.expander.connect_expanded_notify(move |expander| {
             if expander.is_expanded() && lazy.list.first_child().is_none() {
-                fill_steps(&lazy.list, &lazy.steps.borrow(), &[], base_dir.as_deref());
+                let steps = lazy.steps.borrow();
+                fill_steps(&lazy.list, &steps, &[], base_dir.as_deref(), &links);
             }
         });
         activity
@@ -1686,7 +1694,13 @@ impl Reader {
             );
             activity.list.remove(&child);
         }
-        fill_steps(&activity.list, steps, &unfolded, self.0.base_dir.as_deref());
+        fill_steps(
+            &activity.list,
+            steps,
+            &unfolded,
+            self.0.base_dir.as_deref(),
+            &self.label_links(),
+        );
     }
 }
 
@@ -1749,7 +1763,7 @@ fn prompt_bubble(
     text: &str,
     images: &[Image],
     file_href: FileHref<'_>,
-    links: &dyn Fn(&gtk::Label),
+    links: &LabelLinks,
 ) -> gtk::Widget {
     let bubble = gtk::Box::new(gtk::Orientation::Vertical, 4);
     bubble.add_css_class("reader-prompt");
@@ -1763,7 +1777,7 @@ fn prompt_bubble(
         bubble.append(&widget);
     }
     if !text.is_empty() {
-        let label = text_label(text, &markdown::link_paths(text, file_href));
+        let label = text_label(text, &markdown::link_text(text, file_href));
         links(&label);
         label.set_max_width_chars(72);
         bubble.append(&label);
@@ -1771,16 +1785,18 @@ fn prompt_bubble(
     bubble.upcast()
 }
 
-fn command_widget(name: &str, args: &str, output: &str) -> gtk::Widget {
+fn command_widget(name: &str, args: &str, output: &str, links: &LabelLinks) -> gtk::Widget {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     column.set_halign(gtk::Align::End);
-    let chip = gtk::Label::new(Some(format!("{name} {args}").trim_end()));
+    let chip = gtk::Label::new(None);
+    chip.set_markup(&link_urls(format!("{name} {args}").trim_end()));
+    links(&chip);
     chip.add_css_class("reader-command");
     chip.set_halign(gtk::Align::End);
     chip.set_selectable(true);
     column.append(&chip);
     if !output.is_empty() {
-        let label = code_label(&truncate_output(output));
+        let label = code_label(&truncate_output(output), links);
         label.add_css_class("dim-label");
         column.append(&label);
     }
@@ -1846,11 +1862,7 @@ fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
 
 /// The widget for a block of Claude's markdown. `links` takes each label
 /// that can show links.
-fn markdown_widget(
-    block: &MdBlock,
-    file_href: FileHref<'_>,
-    links: &dyn Fn(&gtk::Label),
-) -> gtk::Widget {
+fn markdown_widget(block: &MdBlock, file_href: FileHref<'_>, links: &LabelLinks) -> gtk::Widget {
     let linked_label = |markup: &str| {
         let label = markup_label(markup);
         links(&label);
@@ -1891,7 +1903,7 @@ fn markdown_widget(
             label.upcast()
         }
         MdBlock::Code { text, .. } => {
-            let label = text_label(text, &markdown::link_paths(text, file_href));
+            let label = text_label(text, &markdown::link_text(text, file_href));
             label.set_wrap_mode(pango::WrapMode::Char);
             label.add_css_class("reader-code");
             links(&label);
@@ -1969,11 +1981,16 @@ fn text_label(text: &str, markup: &str) -> gtk::Label {
     label
 }
 
-fn code_label(text: &str) -> gtk::Label {
-    let label = wrapped_label();
+/// Escapes text for markup, with links on its URLs only.
+fn link_urls(text: &str) -> String {
+    markdown::link_text(text, &|_| None)
+}
+
+fn code_label(text: &str, links: &LabelLinks) -> gtk::Label {
+    let label = text_label(text, &link_urls(text));
     label.set_wrap_mode(pango::WrapMode::Char);
-    label.set_text(text);
     label.add_css_class("reader-code");
+    links(&label);
     label
 }
 
@@ -2025,28 +2042,35 @@ fn turn_end_widget(duration_ms: u64) -> gtk::Widget {
     row.upcast()
 }
 
-fn fill_steps(list: &gtk::Box, steps: &[Step], unfolded: &[bool], base_dir: Option<&Path>) {
+fn fill_steps(
+    list: &gtk::Box,
+    steps: &[Step],
+    unfolded: &[bool],
+    base_dir: Option<&Path>,
+    links: &LabelLinks,
+) {
     for (index, step) in steps.iter().enumerate() {
         let expander = match step {
-            Step::Thinking(text) => thinking_widget(text),
-            Step::Tool(call) => tool_widget(call, base_dir),
+            Step::Thinking(text) => thinking_widget(text, links),
+            Step::Tool(call) => tool_widget(call, base_dir, links),
         };
         expander.set_expanded(unfolded.get(index).copied().unwrap_or(false));
         list.append(&expander);
     }
 }
 
-fn thinking_widget(text: &str) -> gtk::Expander {
+fn thinking_widget(text: &str, links: &LabelLinks) -> gtk::Expander {
     let title = gtk::Label::new(Some("Thinking"));
     title.add_css_class("reader-step-name");
     let expander = gtk::Expander::new(None);
     expander.set_label_widget(Some(&title));
     expander.add_css_class("reader-step");
     let text = text.to_owned();
+    let links = links.clone();
     expander.connect_expanded_notify(move |expander| {
         if expander.is_expanded() && expander.child().is_none() {
-            let label = wrapped_label();
-            label.set_text(&text);
+            let label = text_label(&text, &link_urls(&text));
+            links(&label);
             label.add_css_class("reader-thinking");
             expander.set_child(Some(&label));
         }
@@ -2054,7 +2078,7 @@ fn thinking_widget(text: &str) -> gtk::Expander {
     expander
 }
 
-fn tool_widget(call: &ToolCall, base_dir: Option<&Path>) -> gtk::Expander {
+fn tool_widget(call: &ToolCall, base_dir: Option<&Path>, links: &LabelLinks) -> gtk::Expander {
     let (name, detail) = transcript::tool_title(&call.name, &call.input);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let name_label = gtk::Label::new(Some(&name));
@@ -2084,24 +2108,25 @@ fn tool_widget(call: &ToolCall, base_dir: Option<&Path>) -> gtk::Expander {
     expander.set_label_widget(Some(&header));
     expander.add_css_class("reader-step");
     let call = call.clone();
+    let links = links.clone();
     expander.connect_expanded_notify(move |expander| {
         if expander.is_expanded() && expander.child().is_none() {
-            expander.set_child(Some(&tool_body(&call)));
+            expander.set_child(Some(&tool_body(&call, &links)));
         }
     });
     expander
 }
 
-fn tool_body(call: &ToolCall) -> gtk::Widget {
+fn tool_body(call: &ToolCall, links: &LabelLinks) -> gtk::Widget {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
     body.add_css_class("reader-tool-body");
-    if let Some(input) = tool_input_widget(&call.name, &call.input) {
+    if let Some(input) = tool_input_widget(&call.name, &call.input, links) {
         body.append(&input);
     }
     if let Some(result) = &call.result
         && !result.text.trim().is_empty()
     {
-        let label = code_label(&truncate_output(&result.text));
+        let label = code_label(&truncate_output(&result.text), links);
         label.add_css_class("reader-output");
         if result.is_error {
             label.add_css_class("error");
@@ -2111,34 +2136,39 @@ fn tool_body(call: &ToolCall) -> gtk::Widget {
     body.upcast()
 }
 
-fn tool_input_widget(name: &str, input: &Value) -> Option<gtk::Widget> {
+fn tool_input_widget(name: &str, input: &Value, links: &LabelLinks) -> Option<gtk::Widget> {
     let field = |key: &str| input.get(key).and_then(Value::as_str);
     match name {
-        "Bash" => field("command").map(|command| code_label(command).upcast()),
-        "Edit" => Some(diff_label(field("old_string")?, field("new_string")?).upcast()),
+        "Bash" => field("command").map(|command| code_label(command, links).upcast()),
+        "Edit" => {
+            let (old, new) = (field("old_string")?, field("new_string")?);
+            Some(diff_label(old, new, links).upcast())
+        }
         "MultiEdit" => {
             let edits = input.get("edits")?.as_array()?;
             let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
             for edit in edits {
                 let old = edit.get("old_string").and_then(Value::as_str)?;
                 let new = edit.get("new_string").and_then(Value::as_str)?;
-                column.append(&diff_label(old, new));
+                column.append(&diff_label(old, new, links));
             }
             Some(column.upcast())
         }
-        "Write" => field("content").map(|content| code_label(&truncate_output(content)).upcast()),
+        "Write" => {
+            field("content").map(|content| code_label(&truncate_output(content), links).upcast())
+        }
         "Read" => None,
         _ => {
             let empty = input.as_object().is_none_or(serde_json::Map::is_empty);
             (!empty).then(|| {
                 let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
-                code_label(&truncate_output(&pretty)).upcast()
+                code_label(&truncate_output(&pretty), links).upcast()
             })
         }
     }
 }
 
-fn diff_label(old: &str, new: &str) -> gtk::Label {
+fn diff_label(old: &str, new: &str, links: &LabelLinks) -> gtk::Label {
     let mut markup = String::new();
     let lines = old
         .lines()
@@ -2156,13 +2186,14 @@ fn diff_label(old: &str, new: &str) -> gtk::Label {
         };
         markup.push_str(&format!(
             "<span foreground=\"{color}\">{sign} {}</span>",
-            glib::markup_escape_text(line)
+            link_urls(line)
         ));
     }
     let label = wrapped_label();
     label.set_wrap_mode(pango::WrapMode::Char);
     label.set_markup(&markup);
     label.add_css_class("reader-code");
+    links(&label);
     label
 }
 
@@ -2511,7 +2542,7 @@ mod tests {
 
     #[test]
     fn found_paths_are_label_markup() {
-        let markup = markdown::link_paths("a <src/a.rs:3> & b", &|link| {
+        let markup = markdown::link_text("a <src/a.rs:3> & b", &|link| {
             Some(path_href(&format!("/r/{}", link.path), link.line, None))
         });
         assert_eq!(

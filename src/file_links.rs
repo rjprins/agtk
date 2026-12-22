@@ -1,4 +1,4 @@
-//! File paths in terminal output and the reader view that a click opens, and links in rendered Markdown.
+//! File paths and URLs in terminal output and the reader view that a click opens, and links in rendered Markdown.
 
 use std::ffi::OsStr;
 use std::ops::Range;
@@ -9,6 +9,14 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 const MAX_PATH_LENGTH: usize = 1024;
+
+/// A URL in terminal output or prose, for PCRE2 and this regex engine alike.
+/// Stops before trailing punctuation so "see https://x.y." opens https://x.y,
+/// and at a backslash, which ends a URL in escaped text such as JSON.
+pub const URL_PATTERN: &str = r#"\b(?:https?|file)://[^\s<>"'`\\]*[^\s<>"'`\\.,;:!?)\]}]"#;
+
+static URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(URL_PATTERN).expect("URL pattern is valid"));
 
 /// VTE (PCRE2) pattern for path-like text: anything with a slash, or a bare file name
 /// with an extension, plus an optional `:line[:col]`, `(line[,col])` or Python
@@ -60,11 +68,21 @@ pub fn parse_link(text: &str) -> Option<FileLink> {
     })
 }
 
+/// The bytes that each URL in prose covers, in order.
+pub fn find_urls(text: &str) -> Vec<Range<usize>> {
+    URL.find_iter(text).map(|found| found.range()).collect()
+}
+
 /// The path-like text in prose that the terminal would let you click, with
 /// the bytes each one covers. Whether such a file exists is up to the caller.
 pub fn find_paths(text: &str) -> Vec<(Range<usize>, FileLink)> {
+    let urls = find_urls(text);
     PROSE_PATH
         .find_iter(text)
+        .filter(|found| {
+            let next = urls.partition_point(|url| url.end <= found.start());
+            urls.get(next).is_none_or(|url| url.start >= found.end())
+        })
         .filter_map(|found| {
             // Not from inside a word or a URL.
             let before = text[..found.start()].chars().next_back();
@@ -203,8 +221,8 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileLink, MarkdownLink, find_paths, is_markdown_path, parse_link, repository_root, resolve,
-        resolve_markdown_link,
+        FileLink, MarkdownLink, find_paths, find_urls, is_markdown_path, parse_link,
+        repository_root, resolve, resolve_markdown_link,
     };
     use std::path::{Path, PathBuf};
 
@@ -265,6 +283,31 @@ mod tests {
                 ("Program.cs(3,4)", link("Program.cs", Some(3), Some(4))),
             ]
         );
+    }
+
+    #[test]
+    fn finds_urls_in_prose_without_the_punctuation_around_them() {
+        let urls = |text: &'static str| {
+            find_urls(text)
+                .into_iter()
+                .map(|range| &text[range])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            urls("See https://x.y/a?b=1&c=2#d, (http://localhost:8080) or file:///tmp/a.html."),
+            [
+                "https://x.y/a?b=1&c=2#d",
+                "http://localhost:8080",
+                "file:///tmp/a.html"
+            ]
+        );
+        assert_eq!(
+            urls(r#"{"text": "https://x.y/a\nnext"}"#),
+            ["https://x.y/a"]
+        );
+        assert!(urls("no x.y, ssh://host or https:// here").is_empty());
+        // A path in a URL is part of the URL.
+        assert_eq!(find_paths("https://x.y/?file=src/a.rs"), []);
     }
 
     #[test]

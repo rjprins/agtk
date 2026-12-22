@@ -18,9 +18,6 @@ use crate::session_names::next_worktree_session_name;
 // Temper agent TUIs' own wheel acceleration when translating touchpad movement.
 const TOUCHPAD_LINE_HEIGHTS_PER_EVENT: f64 = 2.0;
 
-// Stops before trailing punctuation so "see https://x.y." opens https://x.y.
-const URL_PATTERN: &str = r#"\b(?:https?|file)://[^\s<>"'`]*[^\s<>"'`.,;:!?)\]}]"#;
-
 impl Workspace {
     pub(super) fn rename_session(
         &self,
@@ -1063,7 +1060,7 @@ impl Workspace {
                     -1
                 }
             };
-        let url_tag = add_pattern(URL_PATTERN);
+        let url_tag = add_pattern(crate::file_links::URL_PATTERN);
         let file_tag = add_pattern(crate::file_links::TERMINAL_PATTERN);
 
         // Ctrl+click opens right away, files in Emacs, and keeps the click from the terminal.
@@ -2500,17 +2497,29 @@ mod tests {
         assert!(!super::is_web_link("not a uri"));
     }
 
-    /// Wraps every match of the terminal file pattern in brackets, using VTE's own PCRE2.
-    fn bracket_file_links(text: &str) -> String {
+    /// Wraps every match of a terminal link pattern in brackets, using VTE's own PCRE2.
+    fn bracket_matches(pattern: &str, text: &str) -> String {
         const PCRE2_SUBSTITUTE_GLOBAL: u32 = 0x0000_0100;
-        vte::Regex::for_match(
-            crate::file_links::TERMINAL_PATTERN,
-            super::PCRE2_UTF | super::PCRE2_MULTILINE,
-        )
-        .expect("file link pattern compiles in PCRE2")
-        .substitute(text, "[$0]", PCRE2_SUBSTITUTE_GLOBAL)
-        .unwrap()
-        .to_string()
+        vte::Regex::for_match(pattern, super::PCRE2_UTF | super::PCRE2_MULTILINE)
+            .expect("link pattern compiles in PCRE2")
+            .substitute(text, "[$0]", PCRE2_SUBSTITUTE_GLOBAL)
+            .unwrap()
+            .to_string()
+    }
+
+    fn bracket_file_links(text: &str) -> String {
+        bracket_matches(crate::file_links::TERMINAL_PATTERN, text)
+    }
+
+    #[test]
+    fn terminal_url_pattern_stops_before_punctuation_and_escapes() {
+        assert_eq!(
+            bracket_matches(
+                crate::file_links::URL_PATTERN,
+                r#"see (https://x.y/a?b=1). Or "http://localhost:80/\n""#
+            ),
+            r#"see ([https://x.y/a?b=1]). Or "[http://localhost:80/]\n""#
+        );
     }
 
     #[test]

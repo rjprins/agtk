@@ -86,8 +86,8 @@ impl Builder<'_> {
         self.open_tags.iter().any(|tag| tag.close == "</a>")
     }
 
-    /// Writes the text collected so far, with links on the paths of files
-    /// that exist, unless it already sits in a link.
+    /// Writes the text collected so far, with links on URLs and the paths of
+    /// files that exist, unless it already sits in a link.
     fn flush_text(&mut self) {
         if self.text.is_empty() {
             return;
@@ -95,7 +95,7 @@ impl Builder<'_> {
         let text = std::mem::take(&mut self.text);
         match self.file_href {
             Some(file_href) if !self.in_link() => {
-                self.markup.push_str(&link_paths(&text, file_href));
+                self.markup.push_str(&link_text(&text, file_href));
             }
             _ => self.markup.push_str(&glib::markup_escape_text(&text)),
         }
@@ -105,7 +105,7 @@ impl Builder<'_> {
         match self.file_href {
             Some(file_href) if !self.in_link() => {
                 self.markup.push_str(CODE_START);
-                self.markup.push_str(&link_paths(code, file_href));
+                self.markup.push_str(&link_text(code, file_href));
                 self.markup.push_str("</span>");
             }
             _ => self.markup.push_str(&inline_code(code)),
@@ -205,7 +205,8 @@ impl Builder<'_> {
     }
 }
 
-/// Parses Claude's markdown. Paths of files that `file_href` knows become links.
+/// Parses Claude's markdown. URLs and the paths of files that `file_href` knows
+/// become links.
 pub fn parse(markdown: &str, file_href: FileHref<'_>) -> Vec<MdBlock> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
@@ -355,14 +356,19 @@ pub fn inline_code(code: &str) -> String {
     format!("{CODE_START}{}</span>", glib::markup_escape_text(code))
 }
 
-/// Escapes text for markup, with links on the paths of files that exist.
-pub fn link_paths(text: &str, file_href: FileHref<'_>) -> String {
+/// Escapes text for markup, with links on URLs and the paths of files that exist.
+pub fn link_text(text: &str, file_href: FileHref<'_>) -> String {
+    let urls = file_links::find_urls(text)
+        .into_iter()
+        .map(|range| (range.clone(), text[range].to_owned()));
+    let files = file_links::find_paths(text)
+        .into_iter()
+        .filter_map(|(range, link)| Some((range, file_href(&link)?)));
+    let mut links = urls.chain(files).collect::<Vec<_>>();
+    links.sort_by_key(|(range, _)| range.start);
     let mut markup = String::with_capacity(text.len());
     let mut written = 0;
-    for (range, link) in file_links::find_paths(text) {
-        let Some(href) = file_href(&link) else {
-            continue;
-        };
+    for (range, href) in links {
         markup.push_str(&glib::markup_escape_text(&text[written..range.start]));
         markup.push_str(&link_start(&href));
         markup.push_str(&glib::markup_escape_text(&text[range.clone()]));
@@ -540,6 +546,30 @@ mod tests {
             )
         );
         assert!(markup("in **src/a.rs**").contains("<b><a href=\"/repo/src/a.rs:1\">"));
+    }
+
+    #[test]
+    fn urls_become_links() {
+        assert_eq!(
+            paragraph("See https://x.y/a_b_c?d=1&e=2. Or `http://localhost:80`, <https://z.y>."),
+            format!(
+                "See <a href=\"https://x.y/a_b_c?d=1&amp;e=2\">https://x.y/a_b_c?d=1&amp;e=2</a>. \
+                 Or {CODE_START}<a href=\"http://localhost:80\">http://localhost:80</a></span>, \
+                 <a href=\"https://z.y\">https://z.y</a>."
+            )
+        );
+        // Links are not nested.
+        assert_eq!(
+            paragraph("[https://x.y](https://x.y/long)"),
+            "<a href=\"https://x.y/long\">https://x.y</a>"
+        );
+        assert_eq!(
+            link_text("src/a.rs on https://x.y/src/a.rs", &|link| Some(
+                link.path.clone()
+            )),
+            "<a href=\"src/a.rs\">src/a.rs</a> on \
+             <a href=\"https://x.y/src/a.rs\">https://x.y/src/a.rs</a>"
+        );
     }
 
     #[test]

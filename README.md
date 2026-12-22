@@ -222,6 +222,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 - Point at a code block in an answer and click the button in its corner to copy the code.
 - A code block that starts with `! `, such as `! gcloud auth login`, has a run button. It runs the command, without the `! `, in a new shell in the session's directory and takes you there.
 - Paths to files in Claude's answers and in your prompts are links, as in the terminal: click one to open the file in the viewer at that line, or `Ctrl+click` it to open it in Emacs.
+- URLs are links too, also in code blocks and in the input and output of tool calls. Click one to open it in the browser.
 - Select text to copy it and comment on it, as in the [terminal](#terminal): the box opens under the selection and sends your comment with the text to Claude. A selection stays within one paragraph, list item or code block.
 - Type in the composer at the bottom. Enter sends to Claude's terminal, Shift+Enter adds a line, and Esc interrupts Claude. It has the usual [Emacs keys](#keyboard-shortcuts).
 - Press Up in the composer to bring back an earlier prompt, as in Claude's terminal: first those of this conversation, then the project's others, newest first. Down goes forward again, and past the newest back to what you were typing. In a message of several lines, Up and Down move between its lines first.
