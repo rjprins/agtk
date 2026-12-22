@@ -16,6 +16,8 @@ use crate::persist::{TurnMark, now_millis};
 use crate::providers::AgentProvider;
 
 pub(super) const QUEUE_VIEW_PREFERENCE: &str = "sidebarQueueView";
+pub(super) const COLLAPSED_GROUPS_PREFERENCE: &str = "queueCollapsedGroups";
+/// Whether the parked group was unfolded, from when no other group folded.
 pub(super) const PARKED_EXPANDED_PREFERENCE: &str = "parkedSessionsExpanded";
 pub(super) const AUTO_ADVANCE_PREFERENCE: &str = "autoAdvance";
 
@@ -99,6 +101,22 @@ impl QueueGroup {
     /// Whether its rows show how long they have waited.
     const fn shows_age(self) -> bool {
         matches!(self, Self::YourTurn | Self::WaitingOnOthers | Self::Parked)
+    }
+}
+
+/// The folded groups as `saved`. Without that only the parked group is
+/// folded, unless `parked_expanded` says the user had unfolded it.
+pub(super) fn collapsed_groups(
+    saved: Option<&serde_json::Value>,
+    parked_expanded: bool,
+) -> BTreeSet<QueueGroup> {
+    match saved.and_then(serde_json::Value::as_array) {
+        Some(names) => names
+            .iter()
+            .filter_map(|name| QueueGroup::parse(name.as_str()?))
+            .collect(),
+        None if parked_expanded => BTreeSet::new(),
+        None => BTreeSet::from([QueueGroup::Parked]),
     }
 }
 
@@ -309,7 +327,7 @@ fn queue_project_prefix(record: &SessionRecord) -> Option<String> {
 #[derive(Clone)]
 pub(super) struct QueueSidebar {
     pub(super) is_queue: Rc<Cell<bool>>,
-    pub(super) parked_expanded: Rc<Cell<bool>>,
+    collapsed: Rc<RefCell<BTreeSet<QueueGroup>>>,
     pub(super) bar: gtk::Box,
     view: adw::ToggleGroup,
     next: gtk::Button,
@@ -350,7 +368,7 @@ impl QueueSidebar {
         bar.append(&next);
         Self {
             is_queue: Rc::default(),
-            parked_expanded: Rc::default(),
+            collapsed: Rc::default(),
             bar,
             view,
             next,
@@ -370,8 +388,8 @@ impl Workspace {
             .connect_clicked(move |_| workspace.select_next_waiting_session());
     }
 
-    pub(super) fn load_queue_view(&self, is_queue: bool, parked_expanded: bool) {
-        self.queue.parked_expanded.set(parked_expanded);
+    pub(super) fn load_queue_view(&self, is_queue: bool, collapsed: BTreeSet<QueueGroup>) {
+        *self.queue.collapsed.borrow_mut() = collapsed;
         self.queue.is_queue.set(is_queue);
         self.queue
             .view
@@ -382,7 +400,7 @@ impl Workspace {
     pub(super) fn copy_queue_view_from(&self, source: &Workspace) {
         self.load_queue_view(
             source.queue.is_queue.get(),
-            source.queue.parked_expanded.get(),
+            source.queue.collapsed.borrow().clone(),
         );
     }
 
@@ -394,9 +412,24 @@ impl Workspace {
         self.window_rebuild_sidebar();
     }
 
-    pub(super) fn set_parked_expanded(&self, expanded: bool) {
-        self.queue.parked_expanded.set(expanded);
-        self.save_window_preference(PARKED_EXPANDED_PREFERENCE, serde_json::json!(expanded));
+    pub(super) fn is_queue_group_expanded(&self, group: QueueGroup) -> bool {
+        !self.queue.collapsed.borrow().contains(&group)
+    }
+
+    fn set_queue_group_expanded(&self, group: QueueGroup, expanded: bool) {
+        let names = {
+            let mut collapsed = self.queue.collapsed.borrow_mut();
+            if expanded {
+                collapsed.remove(&group);
+            } else {
+                collapsed.insert(group);
+            }
+            collapsed
+                .iter()
+                .map(|group| group.name())
+                .collect::<Vec<_>>()
+        };
+        self.save_window_preference(COLLAPSED_GROUPS_PREFERENCE, serde_json::json!(names));
         self.window_rebuild_sidebar();
     }
 
@@ -609,7 +642,7 @@ impl Workspace {
         Some(PrTurn::of(pull_request, has_unseen_review))
     }
 
-    /// Heads one group of the Queue view; the parked group folds.
+    /// Heads one group of the Queue view, and folds it.
     pub(super) fn queue_group_header(
         &self,
         group: QueueGroup,
@@ -628,20 +661,6 @@ impl Workspace {
         label.add_css_class("heading");
         let count_label = gtk::Label::new(Some(&count.to_string()));
         count_label.add_css_class("numeric");
-        if group != QueueGroup::Parked {
-            contents.append(&label);
-            contents.append(&count_label);
-            row.set_child(Some(&contents));
-            if group.takes_drops() {
-                row.set_tooltip_text(Some(if group == QueueGroup::YourTurn {
-                    "Drag a session here when it is your move again"
-                } else {
-                    "Drag a session here while you wait on someone else"
-                }));
-                self.enable_queue_group_drop(&row, group);
-            }
-            return row;
-        }
         let icon = gtk::Image::from_icon_name(if is_expanded {
             "pan-down-symbolic"
         } else {
@@ -651,20 +670,33 @@ impl Workspace {
         contents.append(&icon);
         contents.append(&label);
         contents.append(&count_label);
+        let fold_hint = if is_expanded {
+            "Click to hide these sessions"
+        } else {
+            "Click to show these sessions"
+        };
+        let tooltip = match group {
+            QueueGroup::YourTurn => {
+                format!("{fold_hint}\nDrag a session here when it is your move again")
+            }
+            QueueGroup::WaitingOnOthers => {
+                format!("{fold_hint}\nDrag a session here while you wait on someone else")
+            }
+            _ => fold_hint.to_owned(),
+        };
         let toggle = gtk::Button::builder()
             .child(&contents)
             .hexpand(true)
-            .tooltip_text(if is_expanded {
-                "Hide the parked sessions"
-            } else {
-                "Show the parked sessions"
-            })
+            .tooltip_text(tooltip)
             .build();
         toggle.add_css_class("flat");
         toggle.update_state(&[gtk::accessible::State::Expanded(Some(is_expanded))]);
         let workspace = self.clone();
-        toggle.connect_clicked(move |_| workspace.set_parked_expanded(!is_expanded));
+        toggle.connect_clicked(move |_| workspace.set_queue_group_expanded(group, !is_expanded));
         row.set_child(Some(&toggle));
+        if group.takes_drops() {
+            self.enable_queue_group_drop(&row, group);
+        }
         row
     }
 
@@ -1041,9 +1073,11 @@ fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, facts: QueueFac
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::{
-        PrTurn, QueueFacts, QueueGroup, can_park, mark_holds, queue_rank, row_title,
-        turn_mark_after, waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, mark_holds, queue_rank,
+        row_title, turn_mark_after, waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1103,6 +1137,21 @@ mod tests {
         for group in QueueGroup::ALL {
             assert_eq!(QueueGroup::parse(group.name()), Some(group));
         }
+    }
+
+    #[test]
+    fn folded_groups_are_read_back_and_parked_starts_folded() {
+        let saved = serde_json::json!(["working", "gone", 3]);
+        assert_eq!(
+            collapsed_groups(Some(&saved), false),
+            BTreeSet::from([QueueGroup::Working])
+        );
+        assert!(collapsed_groups(Some(&serde_json::json!([])), false).is_empty());
+        assert_eq!(
+            collapsed_groups(None, false),
+            BTreeSet::from([QueueGroup::Parked])
+        );
+        assert!(collapsed_groups(None, true).is_empty());
     }
 
     #[test]

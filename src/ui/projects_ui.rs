@@ -565,7 +565,7 @@ impl Workspace {
     fn queue_sidebar_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
         for (group, ids) in self.queue_groups() {
-            let is_expanded = group != QueueGroup::Parked || self.queue.parked_expanded.get();
+            let is_expanded = self.is_queue_group_expanded(group);
             keys.push(SidebarKey::queue_group_key(group, ids.len(), is_expanded));
             if !is_expanded {
                 continue;

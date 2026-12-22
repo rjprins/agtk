@@ -170,6 +170,8 @@ quota-chart.warning { color: var(--warning-color); }
 .session-list row.session-parked .session-title { opacity: 0.7; }
 /* The view switch and Next above the session list. */
 .queue-bar { padding: 0 8px 6px 8px; }
+/* The fold arrow lines up with the session icons, the count with the menus. */
+.session-list row.queue-group > button { padding: 4px 6px 4px 0; }
 /* Where a dragged session will land. */
 .session-list row.drop-above { box-shadow: inset 0 3px var(--accent-bg-color); }
 .session-list row.drop-below { box-shadow: inset 0 -3px var(--accent-bg-color); }

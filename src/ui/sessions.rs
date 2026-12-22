@@ -258,7 +258,12 @@ impl Workspace {
                 };
                 let queue_view = (
                     saved_flag(queue_ui::QUEUE_VIEW_PREFERENCE)?,
-                    saved_flag(queue_ui::PARKED_EXPANDED_PREFERENCE)?,
+                    queue_ui::collapsed_groups(
+                        store
+                            .preference(queue_ui::COLLAPSED_GROUPS_PREFERENCE)?
+                            .as_ref(),
+                        saved_flag(queue_ui::PARKED_EXPANDED_PREFERENCE)?,
+                    ),
                     saved_flag(queue_ui::AUTO_ADVANCE_PREFERENCE)?,
                 );
                 let brief_collapsed_sections = store.preference_or_default::<BTreeSet<String>>(
@@ -464,8 +469,8 @@ impl Workspace {
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
                     workspace.reader_view.set(reader_view);
                     workspace.load_suggest_replies(suggest_replies);
-                    let (queue_view, parked_expanded, auto_advance) = queue_view;
-                    workspace.load_queue_view(queue_view, parked_expanded);
+                    let (queue_view, collapsed_groups, auto_advance) = queue_view;
+                    workspace.load_queue_view(queue_view, collapsed_groups);
                     workspace.load_auto_advance(auto_advance);
                     *workspace.brief_collapsed_sections.borrow_mut() = brief_collapsed_sections;
                     workspace.load_brief(brief);
