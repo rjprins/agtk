@@ -47,7 +47,7 @@ impl App {
         let fake_az = directory.path().join("fake-az");
         std::fs::write(
             &fake_az,
-            "#!/bin/sh\n[ -e \"$AGTK_AZURE_PRS_FILE.slow\" ] && sleep 10\ncase \"$1 $2 $3\" in\n  'account show --query') printf '%s\\n' 'reviewer@example.com' ;;\n  'repos pr list') cat \"$AGTK_AZURE_PRS_FILE\" ;;\n  'repos pr show') cat \"$AGTK_AZURE_PRS_FILE.show\" ;;\n  'repos pr work-item') cat \"$AGTK_AZURE_PBIS_FILE\" ;;\n  'devops invoke --org') cat \"$AGTK_AZURE_THREADS_FILE\" ;;\n  *) printf '%s\\n' 'unexpected az command' >&2; exit 2 ;;\nesac\n",
+            "#!/bin/sh\n[ -e \"$AGTK_AZURE_PRS_FILE.slow\" ] && sleep 10\ncase \"$1 $2 $3\" in\n  'account show --query') printf '%s\\n' 'reviewer@example.com' ;;\n  'repos pr list') case \"$*\" in *'--status all'*) [ -e \"$AGTK_AZURE_PRS_FILE.all\" ] && exec cat \"$AGTK_AZURE_PRS_FILE.all\" ;; esac; cat \"$AGTK_AZURE_PRS_FILE\" ;;\n  'repos pr show') cat \"$AGTK_AZURE_PRS_FILE.show\" ;;\n  'repos pr work-item') cat \"$AGTK_AZURE_PBIS_FILE\" ;;\n  'devops invoke --org') cat \"$AGTK_AZURE_THREADS_FILE\" ;;\n  *) printf '%s\\n' 'unexpected az command' >&2; exit 2 ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_az, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1786,6 +1786,152 @@ fn session_pr_button_shows_a_check_once_a_reviewer_approves() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_session_keeps_its_pr_button_once_the_pr_is_merged() {
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+    let mut app = App::new();
+    let project = app.directory.path().join("merged-project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "feature"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://dev.azure.com/org/project/_git/repo",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let pr_file = app.directory.path().join("azure-prs.json");
+    let all_file = app.directory.path().join("azure-prs.json.all");
+    let show_file = app.directory.path().join("azure-prs.json.show");
+    let pr = |id: u64, title: &str| {
+        json!({
+            "pullRequestId":id, "title":title, "status":"active",
+            "sourceRefName":"refs/heads/feature", "targetRefName":"refs/heads/main",
+            "creationDate":"2026-09-15T10:00:00Z", "isDraft":false,
+            "createdBy":{"displayName":"Reviewer","uniqueName":"reviewer@example.com"},
+            "reviewers":[{"uniqueName":"colleague@example.com","vote":10}]
+        })
+    };
+    let write = |path: &std::path::Path, value: Value| {
+        std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    write(&pr_file, json!([pr(42, "First change")]));
+    let session = app.request(
+        "session.create",
+        json!({"kind":"shell","cwd":project,"projectRoot":project,"name":"worker"}),
+    );
+    let id = session["id"].as_str().unwrap().to_owned();
+    app.request("session.select", json!({"sessionId":id}));
+    // Waits for the row and the PR bar to show this PR, merged or still open.
+    let wait_for = |app: &App, number: u64, title: &str, merged: bool| {
+        let bar = format!(
+            "PR #{number}{}: {title}",
+            if merged { " merged" } else { "" }
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let inspection = app.request("ui.inspect", json!({}));
+            let root = &inspection["root"];
+            let node = |id: String| find(root, &id).unwrap().clone();
+            let button = node(format!("session-pr-{id}"));
+            let context = node("pr-context".to_owned());
+            if button["isVisible"] == true
+                && button["label"] == format!("PR #{number}")
+                && node(format!("session-pr-merged-{id}"))["isVisible"] == merged
+                && node(format!("session-pr-approved-{id}"))["isVisible"] != merged
+                && context["isVisible"] == true
+                && context["label"] == bar
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected {bar}, got {context} and {button}"
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let list = |app: &App| app.request("pr.list", json!({"projectRoot":project}));
+    list(&app);
+    wait_for(&app, 42, "First change", false);
+
+    // It merged, and is too old for the list of closed PRs.
+    write(&pr_file, json!([]));
+    write(
+        &show_file,
+        json!({"status":"completed","closedDate":"2026-09-16T10:00:00Z"}),
+    );
+    list(&app);
+    wait_for(&app, 42, "First change", true);
+    if let Ok(target) = std::env::var("AGTK_TEST_CAPTURE_DIR") {
+        thread::sleep(Duration::from_millis(300));
+        let capture = app.request("ui.capture", json!({}));
+        std::fs::copy(
+            capture["path"].as_str().unwrap(),
+            std::path::Path::new(&target).join("session-pr-merged.png"),
+        )
+        .unwrap();
+    }
+
+    // Neither selecting the session, another poll nor a restart takes it away.
+    let other = app.request("session.create", json!({"kind":"shell"}));
+    app.request("session.select", json!({"sessionId":other["id"]}));
+    app.request("session.select", json!({"sessionId":id}));
+    thread::sleep(Duration::from_millis(500));
+    list(&app);
+    wait_for(&app, 42, "First change", true);
+    app.stop();
+    app.start();
+    app.request("session.select", json!({"sessionId":id}));
+    list(&app);
+    wait_for(&app, 42, "First change", true);
+
+    // The session's next PR takes over, until it merges as well.
+    write(&pr_file, json!([pr(50, "Second change")]));
+    list(&app);
+    wait_for(&app, 50, "Second change", false);
+    write(&pr_file, json!([]));
+    std::fs::remove_file(&show_file).unwrap();
+    let mut merged = pr(50, "Second change");
+    merged["status"] = json!("completed");
+    let now = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    merged["closedDate"] = json!(String::from_utf8(now.stdout).unwrap().trim());
+    write(&all_file, json!([merged]));
+    list(&app);
+    wait_for(&app, 50, "Second change", true);
+
+    // A new session on that branch is on the merged PR too.
+    let late = app.request(
+        "session.create",
+        json!({"kind":"shell","cwd":project,"projectRoot":project,"name":"late"}),
+    );
+    list(&app);
+    let inspection = app.request("ui.inspect", json!({}));
+    let mark = format!("session-pr-merged-{}", late["id"].as_str().unwrap());
+    assert_eq!(find(&inspection["root"], &mark).unwrap()["isVisible"], true);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn session_pr_attention_follows_comments_acknowledgement_and_restart() {
     let mut app = App::new();
     let project = app.directory.path().join("azure-project");
@@ -2091,14 +2237,19 @@ fn session_pr_bar_uses_cache_during_refresh_and_after_restart() {
     }
     assert_eq!(context(&app)["isVisible"], true);
 
+    // The PR list is what finds out that the PR was abandoned, not merged.
     std::fs::write(&pr_file, "[]").unwrap();
-    app.request("session.select", json!({"sessionId":other_id}));
-    app.request("session.select", json!({"sessionId":id}));
+    std::fs::write(
+        app.directory.path().join("azure-prs.json.show"),
+        r#"{"status":"abandoned"}"#,
+    )
+    .unwrap();
+    app.request("pr.list", json!({"projectRoot":project}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while context(&app)["isVisible"] == true {
         assert!(
             Instant::now() < deadline,
-            "PR bar should disappear when the PR is no longer active"
+            "PR bar should disappear when the PR is abandoned"
         );
         thread::sleep(Duration::from_millis(30));
     }

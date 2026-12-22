@@ -136,7 +136,7 @@ pub(super) struct PrTurn {
     /// that asks for changes and no review news the user has not seen. The
     /// reviewers have it. Someone else's PR never waits on others this way.
     pub(super) waits_on_others: bool,
-    /// When the PR opened or last saw review activity, in Unix milliseconds.
+    /// When the PR opened, last saw review activity or closed, in Unix milliseconds.
     pub(super) activity_at: u64,
     pub(super) approvals: usize,
     /// Votes that wait for the author or reject the PR.
@@ -159,7 +159,10 @@ impl PrTurn {
         Self {
             id: pull_request.id,
             waits_on_others,
-            activity_at: pull_request.created_at.max(pull_request.latest_review_at),
+            activity_at: pull_request
+                .created_at
+                .max(pull_request.latest_review_at)
+                .max(pull_request.closed_at.unwrap_or_default()),
             approvals,
             objections,
             is_own: pull_request.is_own_author,
@@ -222,6 +225,12 @@ impl QueueFacts {
             self.started_done_at = self.started_done_at.max(done_at);
         }
     }
+}
+
+/// Whether the PR can still say something new to a mark set at `at`. One that
+/// had merged by then cannot: the session's next PR is what the mark waits for.
+fn has_news_after(pull_request: &AzurePr, at: u64) -> bool {
+    !pull_request.is_merged() || pull_request.closed_at.is_some_and(|closed| closed > at)
 }
 
 /// Whether the mark still says whose move it is: it ends once the PR it was
@@ -591,6 +600,7 @@ impl Workspace {
                 .session_pr_cache
                 .borrow()
                 .get(id)
+                .filter(|pull_request| has_news_after(pull_request, now_millis()))
                 .map(|pull_request| pull_request.id);
             session.record.turn_mark = Some(TurnMark {
                 on_others: group == QueueGroup::WaitingOnOthers,
@@ -640,7 +650,12 @@ impl Workspace {
             return;
         }
         if params.waiting {
-            let pr = self.session_pr_turn(&record);
+            let pr = self
+                .session_pr_cache
+                .borrow()
+                .get(&session_id)
+                .filter(|pull_request| has_news_after(pull_request, now_millis()))
+                .map(|pull_request| PrTurn::of(pull_request, false));
             record.turn_mark = Some(TurnMark {
                 on_others: true,
                 at: now_millis(),
@@ -682,7 +697,7 @@ impl Workspace {
 
     /// An agent often reports right after it opened its PR, before agtk knows
     /// of it. News on the PR ends that report too, once the PR is linked.
-    pub(super) fn link_wait_report_to_pr(&self, id: &str, pr_id: u64) {
+    pub(super) fn link_wait_report_to_pr(&self, id: &str, pull_request: &AzurePr) {
         let record = self
             .sessions
             .borrow()
@@ -694,8 +709,9 @@ impl Workspace {
         if let Some(mark) = &mut record.turn_mark
             && mark.report.is_some()
             && mark.pr_id.is_none()
+            && has_news_after(pull_request, mark.at)
         {
-            mark.pr_id = Some(pr_id);
+            mark.pr_id = Some(pull_request.id);
             self.save_turn_mark(record);
         }
     }
@@ -1331,8 +1347,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, mark_holds, next_since,
-        queue_rank, row_title, standing_report, turn_mark_after, waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, has_news_after, mark_holds,
+        next_since, queue_rank, row_title, standing_report, turn_mark_after, waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1534,7 +1550,14 @@ mod tests {
         review.latest_review_at = 500;
         let answered = with_pr(PrTurn::of(&review, false));
         assert_eq!(QueueGroup::of(&session, answered), QueueGroup::YourTurn);
-        // The PR closed and left the session.
+        // So it is once the PR merges, which it stays linked after.
+        let mut merged = own_pr(&[]);
+        merged.is_own_author = false;
+        merged.status = "completed".to_owned();
+        merged.closed_at = Some(500);
+        let merged = with_pr(PrTurn::of(&merged, false));
+        assert_eq!(QueueGroup::of(&session, merged), QueueGroup::YourTurn);
+        // The PR was abandoned and left the session.
         assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::YourTurn);
         // Without a PR the mark lasts until the agent moves.
         let mut colleague = agent("b", SessionState::Idle);
@@ -1550,6 +1573,17 @@ mod tests {
         );
         let mark = colleague.turn_mark.as_ref().unwrap();
         assert!(mark_holds(mark, answered));
+    }
+
+    #[test]
+    fn a_mark_set_after_the_merge_does_not_belong_to_that_pr() {
+        assert!(has_news_after(&own_pr(&[]), 400));
+        let mut merged = own_pr(&[]);
+        merged.status = "completed".to_owned();
+        merged.closed_at = Some(300);
+        assert!(!has_news_after(&merged, 400));
+        // agtk can hear of the PR only once it is merged: that is news.
+        assert!(has_news_after(&merged, 200));
     }
 
     #[test]

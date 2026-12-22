@@ -78,15 +78,8 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
         author_unique_name,
         is_own_author: false,
         is_draft,
-        status: raw
-            .get("status")
-            .and_then(nonempty)
-            .unwrap_or("active")
-            .to_ascii_lowercase(),
-        closed_at: raw
-            .get("closedDate")
-            .and_then(nonempty)
-            .and_then(parse_timestamp),
+        status: status(raw).unwrap_or_else(|| "active".to_owned()),
+        closed_at: closed_at(raw),
         source_branch,
         target_branch,
         created_at,
@@ -110,6 +103,24 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
             percent_encode(&reference.repository)
         ),
     })
+}
+
+/// A PR's status, and when it was completed or abandoned.
+pub(super) fn normalize_status(raw: &Value) -> Option<(String, Option<u64>)> {
+    let raw = raw.as_object()?;
+    Some((status(raw)?, closed_at(raw)))
+}
+
+fn status(raw: &Map<String, Value>) -> Option<String> {
+    raw.get("status")
+        .and_then(nonempty)
+        .map(str::to_ascii_lowercase)
+}
+
+fn closed_at(raw: &Map<String, Value>) -> Option<u64> {
+    raw.get("closedDate")
+        .and_then(nonempty)
+        .and_then(parse_timestamp)
 }
 
 pub(super) fn normalize_linked_pbis(reference: &AzureRepoRef, value: &Value) -> Vec<LinkedPbi> {

@@ -143,6 +143,11 @@ quota-chart.warning { color: var(--warning-color); }
 /* Narrow trailing controls, so the session title gets the room. The PR button keeps
    enough left padding for its approved mark. */
 .session-row > button.session-pr { min-width: 0; padding: 2px 4px 2px 12px; }
+.session-row > button.session-pr.pr-merged { padding: 1px 6px 1px 19px; }
+/* A merged PR's button is filled, so it does not look like one still open. */
+button.pr-merged { background: var(--purple-3); color: white; }
+button.pr-merged:hover { background: color-mix(in srgb, var(--purple-3) 85%, white); }
+button.pr-merged:active { background: color-mix(in srgb, var(--purple-3) 85%, black); }
 .session-row > menubutton.session-actions > button { min-width: 0; padding: 4px 2px; }
 /* The close button keeps its room on every row, so nothing shifts, but only shows on the
    hovered or selected row. */
@@ -296,6 +301,7 @@ button.brief-action.image-button.success {
   margin-left: -13px;
   color: var(--success-color);
 }
+.pr-merged-mark { margin-left: -14px; }
 .pr-update-open {
   padding: 6px;
 }

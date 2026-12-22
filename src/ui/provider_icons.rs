@@ -109,6 +109,16 @@ pub(super) fn brand_icon() -> gtk::Image {
     image
 }
 
+/// The white merge sign on the button of a merged PR.
+pub(super) fn pr_merged_icon() -> gtk::Image {
+    let bytes = glib::Bytes::from_static(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/pr-merged.svg"
+    )));
+    let texture = gtk::gdk::Texture::from_bytes(&bytes).expect("embedded merge icon is valid");
+    gtk::Image::from_paintable(Some(&texture))
+}
+
 fn image(icon: ProviderIcon) -> gtk::Image {
     let bytes = glib::Bytes::from_static(icon.svg());
     let texture = gtk::gdk::Texture::from_bytes(&bytes).expect("embedded provider icon is valid");

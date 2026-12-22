@@ -11,7 +11,7 @@ use crate::control::{
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderDiscovery, recent_mutated_paths};
 use crate::worktrees::{PorcelainWorktree, WorktreeLayout, WorktreeManager};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 struct LoadedPrContext {
@@ -19,6 +19,18 @@ struct LoadedPrContext {
     state: PrProjectState,
     context: PrContext,
     changed: Vec<u64>,
+    settled: SettledPrs,
+}
+
+/// What a poll found out about the PRs that are no longer active, for the
+/// sessions that worked on them.
+#[derive(Debug, Default)]
+struct SettledPrs {
+    /// The linked PRs that left the active list, merged or abandoned. One that
+    /// Azure could not describe is missing.
+    linked: Vec<AzurePr>,
+    /// The checkouts still on the branch of a merged PR.
+    merged_checkouts: Vec<(PathBuf, AzurePr)>,
 }
 
 struct PreloadedPrContext {
@@ -604,7 +616,17 @@ impl Workspace {
                 {
                     workspace.render_pr_context(&loaded.context);
                 }
-                if let Some(selected) = loaded.selected {
+                // Only the poll can tell what became of a PR that is not active.
+                let closed = workspace
+                    .session_pr_cache
+                    .borrow()
+                    .get(&loaded.session_id)
+                    .filter(|cached| active_pr(&loaded.context, cached.id).is_none())
+                    .map(|cached| SelectedPrContext {
+                        session_id: loaded.session_id.clone(),
+                        pull_request: cached.clone(),
+                    });
+                if let Some(selected) = loaded.selected.or(closed) {
                     workspace
                         .session_pr_cache
                         .borrow_mut()
@@ -638,7 +660,7 @@ impl Workspace {
 
     /// Links every session of the project to its PR, so the sidebar shows a
     /// PR button without the session ever being selected.
-    fn match_sessions_to_prs(&self, context: &PrContext) {
+    fn match_sessions_to_prs(&self, context: &PrContext, settled: &SettledPrs) {
         let records = self
             .sessions
             .borrow()
@@ -647,38 +669,20 @@ impl Workspace {
             .collect::<Vec<_>>();
         let mut changed = Vec::new();
         for record in records {
-            let mut cache = self.session_pr_cache.borrow_mut();
-            match session_pr_from_context(&record, context) {
-                Some(pull_request) => {
-                    if cache.get(&record.id) != Some(&pull_request) {
-                        cache.insert(record.id.clone(), pull_request);
-                        changed.push(record.id);
-                    }
-                }
-                // A PR matched from the agent's edits stays until it leaves the list.
-                None if in_project(&record, context) => {
-                    let Some(cached) = cache.get(&record.id) else {
-                        continue;
-                    };
-                    let current = context
-                        .pull_requests
-                        .iter()
-                        .find(|item| item.pull_request.id == cached.id)
-                        .map(|item| &item.pull_request);
-                    match current {
-                        Some(current) if current == cached => {}
-                        Some(current) => {
-                            cache.insert(record.id.clone(), current.clone());
-                            changed.push(record.id);
-                        }
-                        None => {
-                            cache.remove(&record.id);
-                            changed.push(record.id);
-                        }
-                    }
-                }
-                None => {}
+            if !in_project(&record, context) {
+                continue;
             }
+            let mut cache = self.session_pr_cache.borrow_mut();
+            let cached = cache.get(&record.id);
+            let linked = linked_session_pr(&record, cached, context, settled);
+            if linked.as_ref() == cached {
+                continue;
+            }
+            match linked {
+                Some(pull_request) => cache.insert(record.id.clone(), pull_request),
+                None => cache.remove(&record.id),
+            };
+            changed.push(record.id);
         }
         if changed.is_empty() {
             return;
@@ -719,14 +723,15 @@ impl Workspace {
             pull_request = Some(found);
         }
         if let Some(pull_request) = &pull_request {
-            self.link_wait_report_to_pr(id, pull_request.id);
+            self.link_wait_report_to_pr(id, pull_request);
         }
         for row in &rows {
-            let (caption, button, dot, approved) = (
+            let (caption, button, dot, approved, merged) = (
                 &row.worktree_label,
                 &row.pr_button,
                 &row.pr_attention_dot,
                 &row.pr_approved_mark,
+                &row.pr_merged_mark,
             );
             match pull_request.as_ref() {
                 Some(pull_request) => {
@@ -745,8 +750,10 @@ impl Workspace {
                     };
                     caption.set_tooltip_text(Some(&tooltip));
                     caption.set_visible(true);
+                    let is_merged = pull_request.is_merged();
+                    let kind = if is_merged { "merged PR" } else { "PR" };
                     let mut description =
-                        format!("Open PR #{}: {}", pull_request.id, pull_request.title);
+                        format!("Open {kind} #{}: {}", pull_request.id, pull_request.title);
                     let approvals = pull_request.approvals();
                     if approvals > 0 {
                         let plural = if approvals == 1 { "" } else { "s" };
@@ -759,13 +766,16 @@ impl Workspace {
                     button.set_tooltip_text(Some(&description));
                     button.update_property(&[gtk::accessible::Property::Label(&description)]);
                     dot.set_visible(has_new_comments);
-                    approved.set_visible(approvals > 0);
+                    approved.set_visible(approvals > 0 && !is_merged);
+                    merged.set_visible(is_merged);
+                    show_merged(button, is_merged);
                     button.set_visible(true);
                 }
                 None => {
                     sessions::show_worktree_caption(caption, &record);
                     dot.set_visible(false);
                     approved.set_visible(false);
+                    merged.set_visible(false);
                     button.set_visible(false);
                 }
             }
@@ -803,8 +813,13 @@ impl Workspace {
 
     fn render_selected_pr_context(&self, context: SelectedPrContext) {
         let pull_request = &context.pull_request;
-        self.context_pr_number
-            .set_label(&format!("PR #{}", pull_request.id));
+        let is_merged = pull_request.is_merged();
+        self.context_pr_number.set_label(&if is_merged {
+            format!("PR #{} merged", pull_request.id)
+        } else {
+            format!("PR #{}", pull_request.id)
+        });
+        show_merged(&self.context_pr_number, is_merged);
         while let Some(child) = self.context_pr_pbis.first_child() {
             self.context_pr_pbis.remove(&child);
         }
@@ -1434,6 +1449,27 @@ impl Workspace {
             .get(&requested_key)
             .map(|context| context.closed_pull_requests.clone())
             .unwrap_or_default();
+        // A merged PR stays merged; the others may have closed since.
+        let linked = self
+            .sessions
+            .borrow()
+            .values()
+            .filter(|session| {
+                session
+                    .record
+                    .project_root
+                    .as_deref()
+                    .is_some_and(|root| pr_cache_key(root) == requested_key)
+            })
+            .filter_map(|session| {
+                self.session_pr_cache
+                    .borrow()
+                    .get(&session.record.id)
+                    .cloned()
+            })
+            .filter(|pull_request| !pull_request.is_merged())
+            .map(|pull_request| (pull_request.id, pull_request))
+            .collect::<BTreeMap<_, _>>();
         if !poll {
             self.prs.loading.set_visible(!had_cached);
         }
@@ -1444,7 +1480,7 @@ impl Workspace {
                 }
                 workspace.update_pr_indicator();
                 workspace.cache_pr_context(&loaded.context);
-                workspace.match_sessions_to_prs(&loaded.context);
+                workspace.match_sessions_to_prs(&loaded.context, &loaded.settled);
                 workspace.remove_merged_reviews(&loaded.context);
                 if pr_cache_key(Path::new(workspace.prs.root.text().trim()))
                     == pr_cache_key(&loaded.context.project_root)
@@ -1544,6 +1580,19 @@ impl Workspace {
                 let manager = WorktreeManager::new(attic);
                 let worktrees = manager.linked_worktrees(&project_root).unwrap_or_default();
                 let layout = manager.layout(&project_root).ok();
+                let settled = SettledPrs {
+                    merged_checkouts: merged_checkouts(
+                        &worktrees,
+                        &list.pull_requests,
+                        &closed_pull_requests,
+                    ),
+                    linked: settle_linked_prs(
+                        &project_root,
+                        linked,
+                        &list.pull_requests,
+                        &closed_pull_requests,
+                    ),
+                };
                 let pull_requests = list
                     .pull_requests
                     .into_iter()
@@ -1575,6 +1624,7 @@ impl Workspace {
                         closed_pull_requests,
                     },
                     changed,
+                    settled,
                     state: reconciliation.state,
                 })
             },
@@ -2294,6 +2344,121 @@ fn session_pr_from_context(record: &SessionRecord, context: &PrContext) -> Optio
         .map(|item| item.pull_request.clone())
 }
 
+fn active_pr(context: &PrContext, id: u64) -> Option<&AzurePr> {
+    context
+        .pull_requests
+        .iter()
+        .map(|item| &item.pull_request)
+        .find(|pull_request| pull_request.id == id)
+}
+
+/// The PR of a session in the project after a poll. An active one comes first.
+/// A merged one stays with the session until it works on another PR; an
+/// abandoned one leaves it.
+fn linked_session_pr(
+    record: &SessionRecord,
+    cached: Option<&AzurePr>,
+    context: &PrContext,
+    settled: &SettledPrs,
+) -> Option<AzurePr> {
+    if let Some(active) = session_pr_from_context(record, context) {
+        return Some(active);
+    }
+    let mut merged = None;
+    if let Some(cached) = cached {
+        // A PR matched from the agent's edits stays while it is active.
+        if let Some(active) = active_pr(context, cached.id) {
+            return Some(active.clone());
+        }
+        let now = if cached.is_merged() {
+            Some(cached)
+        } else {
+            settled.linked.iter().find(|linked| linked.id == cached.id)
+        };
+        match now {
+            Some(now) if now.is_merged() => merged = Some(now),
+            Some(_) => {}
+            // Azure did not say what became of it: ask again on the next poll.
+            None => return Some(cached.clone()),
+        }
+    }
+    let checkout = record
+        .worktree_path
+        .as_deref()
+        .or(record.cwd.as_deref())
+        .map(pr_cache_key);
+    let on_branch = settled
+        .merged_checkouts
+        .iter()
+        .find(|(path, _)| checkout.as_deref() == Some(pr_cache_key(path).as_str()))
+        .map(|(_, pull_request)| pull_request);
+    match (merged, on_branch) {
+        // The session went on to a later PR that agtk never saw open.
+        (Some(merged), Some(later)) if later.closed_at > merged.closed_at => Some(later.clone()),
+        (merged, on_branch) => merged.or(on_branch).cloned(),
+    }
+}
+
+/// The last merged PR of each checkout that is still on its source branch. A
+/// branch that PRs merge into, such as main, is not one PR's own.
+fn merged_checkouts(
+    worktrees: &[PorcelainWorktree],
+    active: &[AzurePr],
+    closed: &[AzurePr],
+) -> Vec<(PathBuf, AzurePr)> {
+    let targets = active
+        .iter()
+        .chain(closed)
+        .map(|pull_request| pull_request.target_branch.as_str())
+        .collect::<BTreeSet<_>>();
+    worktrees
+        .iter()
+        .filter_map(|worktree| {
+            closed
+                .iter()
+                .filter(|pull_request| {
+                    pull_request.is_merged()
+                        && !targets.contains(pull_request.source_branch.as_str())
+                        && worktree.works_on(&pull_request.source_branch)
+                })
+                .max_by_key(|pull_request| pull_request.closed_at)
+                .map(|pull_request| (worktree.path.clone(), pull_request.clone()))
+        })
+        .collect()
+}
+
+/// What became of the linked PRs that are no longer active. The list of closed
+/// PRs is short, so one that is not in it is looked up.
+fn settle_linked_prs(
+    project_root: &Path,
+    linked: BTreeMap<u64, AzurePr>,
+    active: &[AzurePr],
+    closed: &[AzurePr],
+) -> Vec<AzurePr> {
+    let client = AzureClient::from_environment();
+    linked
+        .into_values()
+        .filter(|linked| !active.iter().any(|active| active.id == linked.id))
+        .filter_map(
+            |linked| match closed.iter().find(|closed| closed.id == linked.id) {
+                Some(closed) => Some(closed.clone()),
+                None => client.with_current_status(project_root, &linked).ok(),
+            },
+        )
+        .collect()
+}
+
+/// Makes a PR button look merged, or like the button of an open PR.
+fn show_merged(button: &gtk::Button, is_merged: bool) {
+    if is_merged {
+        button.remove_css_class("accent");
+        button.add_css_class("pr-merged");
+    } else {
+        button.remove_css_class("pr-merged");
+        button.add_css_class("accent");
+    }
+}
+
 /// The sidebar caption for a session's PR: the subject, led by the author unless it is yours.
 fn pr_caption(pull_request: &AzurePr) -> String {
     if pull_request.is_own_author || pull_request.author.is_empty() {
@@ -2321,7 +2486,10 @@ fn badge(text: &str, class: &str) -> gtk::Label {
 
 #[cfg(test)]
 mod tests {
-    use super::{pr_caption, review_pr_id, session_pr_from_context, worktree_for_branch};
+    use super::{
+        SettledPrs, linked_session_pr, merged_checkouts, pr_caption, review_pr_id,
+        session_pr_from_context, worktree_for_branch,
+    };
     use crate::azure::{AzurePr, AzureRepoRef, PrContext, PrItem};
     use crate::persist::SessionRecord;
     use crate::worktrees::PorcelainWorktree;
@@ -2444,6 +2612,84 @@ mod tests {
             locked: false,
             prunable: false,
         }
+    }
+
+    fn closed(id: u64, branch: &str, status: &str, closed_at: u64) -> AzurePr {
+        AzurePr {
+            status: status.to_owned(),
+            closed_at: Some(closed_at),
+            ..pull_request(id, branch)
+        }
+    }
+
+    #[test]
+    fn a_merged_pr_stays_with_its_session_until_the_next_pr() {
+        let fixture = tempfile::tempdir().unwrap();
+        let project = fixture.path();
+        std::fs::create_dir_all(project.join("wt/feature")).unwrap();
+        let context = context(project);
+        let session = record("Codex 3", project, project);
+        let cached = pull_request(7, "old");
+        let link = |cached: &AzurePr, settled: &SettledPrs| {
+            linked_session_pr(&session, Some(cached), &context, settled)
+                .map(|pr| (pr.id, pr.status))
+        };
+        let settled = |status: &str| SettledPrs {
+            linked: vec![closed(7, "old", status, 5)],
+            ..SettledPrs::default()
+        };
+        let merged = Some((7, "completed".to_owned()));
+        assert_eq!(link(&cached, &settled("completed")), merged);
+        assert_eq!(link(&cached, &settled("abandoned")), None);
+        // Azure could not describe it, so nothing is known to have changed.
+        let unknown = SettledPrs::default();
+        assert_eq!(link(&cached, &unknown), Some((7, "active".to_owned())));
+        // Later polls do not look a merged PR up again.
+        let cached = closed(7, "old", "completed", 5);
+        assert_eq!(link(&cached, &unknown), merged);
+        let moved_on = record("Codex 3", project, &project.join("wt/feature"));
+        assert_eq!(
+            linked_session_pr(&moved_on, Some(&cached), &context, &unknown).map(|pr| pr.id),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn a_session_links_to_the_last_merged_pr_of_its_branch() {
+        let fixture = tempfile::tempdir().unwrap();
+        let project = fixture.path();
+        let context = context(project);
+        let done = project.join("wt/done");
+        std::fs::create_dir_all(&done).unwrap();
+        let worktrees = [
+            checkout(project.to_str().unwrap(), "main", Some("main")),
+            checkout(done.to_str().unwrap(), "done", None),
+        ];
+        let mut release = closed(4, "main", "completed", 40);
+        release.target_branch = "production".to_owned();
+        let settled = SettledPrs {
+            linked: Vec::new(),
+            merged_checkouts: merged_checkouts(
+                &worktrees,
+                &[],
+                &[
+                    release,
+                    closed(3, "done", "abandoned", 30),
+                    closed(2, "done", "completed", 20),
+                    closed(1, "done", "completed", 10),
+                ],
+            ),
+        };
+        let link = |cwd: &std::path::Path, cached: Option<&AzurePr>| {
+            linked_session_pr(&record("Codex", project, cwd), cached, &context, &settled)
+                .map(|pr| pr.id)
+        };
+        assert_eq!(link(&done, None), Some(2));
+        // Of two merged PRs, the later one is the session's.
+        assert_eq!(link(&done, Some(&closed(9, "x", "completed", 5))), Some(2));
+        assert_eq!(link(&done, Some(&closed(9, "x", "completed", 50))), Some(9));
+        // A release PR from main does not mark every session in the main checkout.
+        assert_eq!(link(project, None), None);
     }
 
     #[test]

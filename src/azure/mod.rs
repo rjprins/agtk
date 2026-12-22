@@ -88,6 +88,12 @@ impl AzurePr {
             .filter(|vote| **vote >= 5)
             .count()
     }
+
+    /// Completed, as Azure DevOps calls it.
+    #[must_use]
+    pub fn is_merged(&self) -> bool {
+        self.status == "completed"
+    }
 }
 
 /// A comment thread on a PR with what people wrote. Fetched when the user

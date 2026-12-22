@@ -1337,6 +1337,13 @@ impl Workspace {
         pr_approved_mark.set_valign(gtk::Align::Center);
         pr_approved_mark.set_visible(false);
         pr_contents.add_overlay(&pr_approved_mark);
+        let pr_merged_mark = provider_icons::pr_merged_icon();
+        pr_merged_mark.set_pixel_size(11);
+        pr_merged_mark.add_css_class("pr-merged-mark");
+        pr_merged_mark.set_halign(gtk::Align::Start);
+        pr_merged_mark.set_valign(gtk::Align::Center);
+        pr_merged_mark.set_visible(false);
+        pr_contents.add_overlay(&pr_merged_mark);
         let pr_button = gtk::Button::builder().child(&pr_contents).build();
         pr_button.add_css_class("flat");
         pr_button.add_css_class("accent");
@@ -1466,6 +1473,7 @@ impl Workspace {
             pr_button,
             pr_attention_dot,
             pr_approved_mark,
+            pr_merged_mark,
         };
         queue_ui::show_park_controls(&session_row, record);
         session_row

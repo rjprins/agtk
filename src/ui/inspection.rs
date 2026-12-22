@@ -176,6 +176,17 @@ impl Workspace {
                                     bounds: widget_bounds(&row.pr_approved_mark, &self.window),
                                     children: Vec::new(),
                                 },
+                                UiNode {
+                                    id: format!("session-pr-merged-{id}"),
+                                    role: "status".to_owned(),
+                                    label: Some("PR merged".to_owned()),
+                                    is_visible: row.pr_button.is_visible()
+                                        && row.pr_merged_mark.is_visible(),
+                                    is_enabled: true,
+                                    is_selected: false,
+                                    bounds: widget_bounds(&row.pr_merged_mark, &self.window),
+                                    children: Vec::new(),
+                                },
                             ],
                         },
                     ],
@@ -857,8 +868,13 @@ impl Workspace {
                                         id: "pr-context".to_owned(),
                                         role: "status".to_owned(),
                                         label: self.selected_pr.borrow().as_ref().map(|context| {
+                                            let merged = if context.pull_request.is_merged() {
+                                                " merged"
+                                            } else {
+                                                ""
+                                            };
                                             format!(
-                                                "PR #{}: {}",
+                                                "PR #{}{merged}: {}",
                                                 context.pull_request.id, context.pull_request.title
                                             )
                                         }),

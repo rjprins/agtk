@@ -9,8 +9,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::normalize::{
-    normalize_active_prs, normalize_linked_pbis, normalize_status_events, normalize_threads,
-    normalize_votes, summarize_threads,
+    normalize_active_prs, normalize_linked_pbis, normalize_status, normalize_status_events,
+    normalize_threads, normalize_votes, summarize_threads,
 };
 use super::remote::parse_azure_remote;
 use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, LinkedPbi, PrThread};
@@ -177,11 +177,35 @@ impl AzureClient {
 
     /// Whether a PR that left the active list was completed (merged), not abandoned.
     pub fn is_merged(&self, project_root: &Path, id: u64) -> AzureResult<bool> {
+        let raw = self.show(project_root, id)?;
+        match raw.get("status").and_then(Value::as_str) {
+            Some(status) => Ok(status == "completed"),
+            None => Err("Azure PR response has no status".into()),
+        }
+    }
+
+    /// `pull_request` with the status it has now, for one that left the active list.
+    pub fn with_current_status(
+        &self,
+        project_root: &Path,
+        pull_request: &AzurePr,
+    ) -> AzureResult<AzurePr> {
+        let raw = self.show(project_root, pull_request.id)?;
+        let (status, closed_at) =
+            normalize_status(&raw).ok_or("Azure PR response has no status")?;
+        Ok(AzurePr {
+            status,
+            closed_at,
+            ..pull_request.clone()
+        })
+    }
+
+    fn show(&self, project_root: &Path, id: u64) -> AzureResult<Value> {
         let Some(reference) = self.repository(project_root)? else {
             return Err("project origin is not an Azure DevOps repository".into());
         };
         let id = id.to_string();
-        let raw = self.az_json([
+        self.az_json([
             "repos",
             "pr",
             "show",
@@ -194,11 +218,7 @@ impl AzureClient {
             "--only-show-errors",
             "-o",
             "json",
-        ])?;
-        match raw.get("status").and_then(Value::as_str) {
-            Some(status) => Ok(status == "completed"),
-            None => Err("Azure PR response has no status".into()),
-        }
+        ])
     }
 
     fn add_pr_details(&self, reference: &AzureRepoRef, pull_requests: &mut [AzurePr]) {
