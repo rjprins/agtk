@@ -68,6 +68,7 @@ mod merged_reviews_ui;
 mod modal;
 mod model_picker;
 mod pinned_ui;
+mod pr_news_ui;
 mod preferences_ui;
 mod projects_ui;
 mod prompt_log_ui;
@@ -255,6 +256,8 @@ struct Workspace {
     relaunched_sessions: Rc<RefCell<HashMap<String, String>>>,
     /// PR comments sent to an agent, as (PR, thread, comment) ids.
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
+    /// News on the user's own PRs for the agents that work on them.
+    pr_news: Rc<RefCell<crate::azure::PrNewsTracker>>,
     /// Prompts waiting for their agent to rest, by session.
     /// When each agent was last restarted for a CLI update, so the poll asks once
     /// and only tries again if that restart was skipped.
@@ -324,6 +327,7 @@ struct SharedState {
     /// The new id of each session relaunched in this run of agtk, by its old one.
     relaunched_sessions: Rc<RefCell<HashMap<String, String>>>,
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
+    pr_news: Rc<RefCell<crate::azure::PrNewsTracker>>,
     update_restarts: Rc<RefCell<HashMap<String, u64>>>,
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
     claude_defaults: Rc<RefCell<crate::claude_defaults::ClaudeDefaults>>,
@@ -375,6 +379,7 @@ impl SharedState {
             session_pr_cache: Rc::default(),
             relaunched_sessions: Rc::default(),
             sent_pr_comments: Rc::default(),
+            pr_news: Rc::default(),
             update_restarts: Rc::default(),
             claude_presets: Rc::default(),
             claude_defaults: Rc::default(),
@@ -422,6 +427,7 @@ impl SharedState {
             session_pr_cache: workspace.session_pr_cache.clone(),
             relaunched_sessions: workspace.relaunched_sessions.clone(),
             sent_pr_comments: workspace.sent_pr_comments.clone(),
+            pr_news: workspace.pr_news.clone(),
             update_restarts: workspace.update_restarts.clone(),
             claude_presets: workspace.claude_presets.clone(),
             claude_defaults: workspace.claude_defaults.clone(),
@@ -963,6 +969,7 @@ fn build_window(shared: SharedState) -> Workspace {
         session_pr_cache: shared.session_pr_cache,
         relaunched_sessions: shared.relaunched_sessions,
         sent_pr_comments: shared.sent_pr_comments,
+        pr_news: shared.pr_news,
         update_restarts: shared.update_restarts,
         claude_presets: shared.claude_presets,
         claude_defaults: shared.claude_defaults,

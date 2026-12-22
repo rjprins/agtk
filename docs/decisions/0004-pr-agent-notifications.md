@@ -1,11 +1,53 @@
-# PR comments for running agents
+# PR news for running agents
 
 ## Status
 
-Revised on 2026-11-11. agtk first sent new PR comments to linked agents on its
-own. It now shows the comments and lets the user send one at a time.
+Revised on 2026-12-22. agtk first sent new PR comments to linked agents on its
+own. From 2026-11-11 it only showed them, with a button to send one. It now does
+both: news on the user's own PR goes to the agent that works on it, and the
+button stays for the rest.
 
-## Decision
+## News on the user's own PR
+
+Agents no longer watch their own PR, so without this nobody tells them that a
+build failed. The news is: a failed build, a new comment, an approval or a vote
+against, a merge conflict, and that the PR was merged or abandoned.
+
+Sending everything to every linked agent is what went wrong before. So:
+
+- Only the user's own PRs count. A comment there is nearly always for the agent
+  that wrote the change; on someone else's PR it is not.
+- One session per PR hears the news: two agents in a worktree must not both start
+  on the same failed build. The one that heard it before goes on, else the first
+  in the list that none of the others started. Review sessions hear nothing.
+- Each poll works out the news from the PR as it is, and compares it with what
+  the agent has heard. News that no longer applies is never sent. There is no
+  queue to go stale, and what is saved is only ids, never the text of a comment.
+- What is on a PR at first sight counts as heard, unless the PR was opened since
+  the last poll: a build can fail before agtk first sees the PR.
+- Votes and builds have their own ids, so a new approval after a reset, or a
+  build that fails again, is news. A conflict is news again once it was solved.
+- The user's own comments are left out. The agent writes under the same name, so
+  sending them would make it answer itself.
+
+The prompt goes out once the agent has rested for five seconds with its input
+box on screen. Text in the box holds it back only when the user typed it: a
+suggested prompt looks the same on screen, and counting that as a draft once kept
+news from arriving at all. Comments are quoted as untrusted input, long ones are
+cut, and names cannot start a line of their own. The prompt says that agtk sent
+it, and asks the agent to repeat a question that was still open.
+
+PR polling goes on without window focus while an agent runs in an Azure DevOps
+project, every four minutes instead of two, because each poll runs az a few times
+per open PR. The session hosts do not poll: agtk has to run.
+
+A failed build is a build policy whose last run is `rejected` and not expired, as
+`az repos pr policy list` reports it. Azure DevOps documents the
+[policy statuses](https://learn.microsoft.com/en-us/rest/api/azure/devops/policy/evaluations/list?view=azure-devops-rest-7.1),
+but not the build's id and name in the evaluation's `context`; those follow from
+what it returns. A pipeline that is no build policy is not seen.
+
+## The comments popover
 
 The unresolved thread count in the PR bar above a session opens a popover with
 the PR's comment threads. The PR poll already fetches every thread to count them,
@@ -22,9 +64,8 @@ comment cannot inject terminal sequences.
 
 The request is submitted once the agent rests at its prompt: it waits while the
 agent works or shows a permission dialog. Text in the input box does not hold it
-back; the request is added after it and sent with it. Unlike the old automatic
-delivery, it does not wait for the user to leave a focused terminal, because the
-user asked for it.
+back; the request is added after it and sent with it, because the user asked for
+it now. A comment sent this way is not sent again as news.
 
 Every comment also has a reply button. It opens a text box under the comment;
 Reply, or Ctrl+Enter, posts the text to that comment's thread in Azure DevOps as
@@ -32,15 +73,6 @@ the signed-in az account, with the comment as its parent. az takes a request bod
 only from a file, so the reply goes through a private temporary file that is
 removed after the call. A failed post keeps the text in the box. After a post the
 threads are fetched again, so the reply shows up in the list.
-
-## Why not automatic delivery
-
-Not every comment is for the agent in a session. Sending per comment lets the user
-decide what reaches which agent, and the agent works from the text it was sent
-instead of fetching all threads itself.
-
-Because nothing is delivered in the background any more, PR polling runs only
-while an agtk window has focus, as it did before automatic delivery.
 
 Comment fields follow the
 [Azure DevOps PR threads schema](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/list?view=azure-devops-rest-7.1),

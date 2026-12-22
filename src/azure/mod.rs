@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 mod attention;
 mod client;
+mod news;
 mod normalize;
 mod remote;
 mod updates;
@@ -15,8 +16,10 @@ pub use attention::{
     acknowledge_attention, reconcile_attention,
 };
 pub use client::AzureClient;
+pub use news::{PrCommentKey, PrNewsMessage, PrNewsTracker};
 pub use normalize::{
-    normalize_active_prs, normalize_status_events, normalize_threads, normalize_votes,
+    normalize_active_prs, normalize_failed_builds, normalize_status_events, normalize_threads,
+    normalize_votes,
 };
 pub use remote::parse_azure_remote;
 pub use updates::{PrUpdate, PrUpdateKind, pr_updates};
@@ -74,6 +77,10 @@ pub struct AzurePr {
     /// Publishing, completing and abandoning, from the same fetch. Memory only.
     #[serde(skip)]
     pub status_events: Vec<PrStatusEvent>,
+    /// The builds that keep the PR from merging because they failed. None when
+    /// not fetched: agtk asks only for the user's own active PRs. Memory only.
+    #[serde(skip)]
+    pub failed_builds: Option<Vec<FailedBuild>>,
     #[serde(default)]
     pub linked_pbis: Vec<LinkedPbi>,
     pub url: String,
@@ -140,6 +147,15 @@ pub struct PrThreadComment {
     pub content: String,
     /// When the text last changed, in Unix milliseconds; 0 when unknown.
     pub updated_at: u64,
+}
+
+/// The last run of a PR's build policy, when it failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedBuild {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
 }
 
 /// A vote someone cast on a PR, from its vote-update system thread.
@@ -217,17 +233,7 @@ pub fn unresolved_threads_prompt(pr: &AzurePr, threads: &[PrThread]) -> String {
     };
     let mut prompt = format!("Please look into {count} on PR #{}:", pr.id);
     for thread in unresolved {
-        let mut heading = if thread.id > 0 {
-            format!("Thread {}", thread.id)
-        } else {
-            "Thread".to_owned()
-        };
-        match (&thread.file_path, thread.line) {
-            (Some(path), Some(line)) => heading.push_str(&format!(" on {path} line {line}")),
-            (Some(path), None) => heading.push_str(&format!(" on {path}")),
-            (None, _) => heading.push_str(", general"),
-        }
-        prompt.push_str(&format!("\n\n{heading}:"));
+        prompt.push_str(&format!("\n\n{}:", thread_heading(thread)));
         for comment in &thread.comments {
             prompt.push_str(&format!(
                 "\n\n{}:\n{}",
@@ -241,6 +247,21 @@ pub fn unresolved_threads_prompt(pr: &AzurePr, threads: &[PrThread]) -> String {
         pr.url
     ));
     strip_control_characters(&prompt)
+}
+
+/// Names a thread by its number and what it is about.
+fn thread_heading(thread: &PrThread) -> String {
+    let mut heading = if thread.id > 0 {
+        format!("Thread {}", thread.id)
+    } else {
+        "Thread".to_owned()
+    };
+    match (&thread.file_path, thread.line) {
+        (Some(path), Some(line)) => heading.push_str(&format!(" on {path} line {line}")),
+        (Some(path), None) => heading.push_str(&format!(" on {path}")),
+        (None, _) => heading.push_str(", general"),
+    }
+    heading
 }
 
 fn quote_comment(content: &str) -> String {

@@ -9,11 +9,11 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::normalize::{
-    normalize_active_prs, normalize_linked_pbis, normalize_status, normalize_status_events,
-    normalize_threads, normalize_votes, summarize_threads,
+    normalize_active_prs, normalize_failed_builds, normalize_linked_pbis, normalize_status,
+    normalize_status_events, normalize_threads, normalize_votes, summarize_threads,
 };
 use super::remote::parse_azure_remote;
-use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, LinkedPbi, PrThread};
+use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, FailedBuild, LinkedPbi, PrThread};
 use crate::command_runner::run_bounded;
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -230,10 +230,15 @@ impl AzureClient {
                         let client = self.clone();
                         let reference = reference.clone();
                         let id = pull_request.id;
+                        let wants_builds =
+                            pull_request.is_own_author && pull_request.status == "active";
                         scope.spawn(move || {
                             (
                                 client.raw_threads(&reference, id).ok(),
                                 client.linked_pbis(&reference, id).ok(),
+                                wants_builds
+                                    .then(|| client.failed_builds(&reference, id).ok())
+                                    .flatten(),
                             )
                         })
                     })
@@ -243,7 +248,7 @@ impl AzureClient {
                     .collect::<Vec<_>>()
             });
             for (pull_request, details) in chunk.iter_mut().zip(results) {
-                let Some((summary, linked_pbis)) = details else {
+                let Some((summary, linked_pbis, failed_builds)) = details else {
                     continue;
                 };
                 if let Some(raw) = summary {
@@ -261,6 +266,7 @@ impl AzureClient {
                 if let Some(linked_pbis) = linked_pbis {
                     pull_request.linked_pbis = linked_pbis;
                 }
+                pull_request.failed_builds = failed_builds;
             }
         }
     }
@@ -283,6 +289,29 @@ impl AzureClient {
             "json",
         ])?;
         Ok(normalize_linked_pbis(reference, &raw))
+    }
+
+    fn failed_builds(&self, reference: &AzureRepoRef, id: u64) -> AzureResult<Vec<FailedBuild>> {
+        let id = id.to_string();
+        let raw = self.az_json([
+            "repos",
+            "pr",
+            "policy",
+            "list",
+            "--id",
+            &id,
+            "--org",
+            &reference.org_url,
+            "--detect",
+            "false",
+            "--only-show-errors",
+            "-o",
+            "json",
+        ])?;
+        if !raw.is_array() {
+            return Err("Azure PR policy response is not an array".into());
+        }
+        Ok(normalize_failed_builds(reference, &raw))
     }
 
     /// The PR's comment threads with their text, for the user to read.

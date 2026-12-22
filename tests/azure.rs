@@ -4,9 +4,9 @@ use std::process::Command;
 
 use agtk::azure::{
     AzureClient, AzurePr, AzureRepoRef, PrAttention, acknowledge_attention, normalize_active_prs,
-    parse_azure_remote, reconcile_attention,
+    normalize_failed_builds, parse_azure_remote, reconcile_attention,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn azure_remotes_and_active_pr_payloads_are_strictly_normalized() {
@@ -85,6 +85,43 @@ fn azure_remotes_and_active_pr_payloads_are_strictly_normalized() {
     legacy.as_object_mut().unwrap().remove("linkedPbis");
     let restored: AzurePr = serde_json::from_value(legacy).unwrap();
     assert!(restored.linked_pbis.is_empty());
+}
+
+#[test]
+fn only_the_last_run_of_a_build_policy_can_have_failed() {
+    let reference =
+        parse_azure_remote("https://dev.azure.com/demo/Project%20One/_git/app").unwrap();
+    let policy = |kind: &str, status: &str, name: Value, expired: bool, build: u64| {
+        json!({
+            "status": status,
+            "configuration": {"type": {"id": kind}, "settings": {"displayName": name}},
+            "context": {
+                "buildId": build, "buildDefinitionName": "Pipeline", "isExpired": expired
+            }
+        })
+    };
+    let build = "0609b952-1397-4640-95ec-e00a01b2c241";
+    let failed = normalize_failed_builds(
+        &reference,
+        &json!([
+            policy(build, "rejected", Value::Null, false, 1),
+            policy(build, "rejected", json!("Quality gate"), false, 2),
+            policy(build, "rejected", Value::Null, true, 3),
+            policy(build, "approved", Value::Null, false, 4),
+            policy(build, "running", Value::Null, false, 5),
+            policy("fa4e907d-c16b-4a4c-9dfa-4906e5d171dd", "rejected", Value::Null, false, 6),
+            {"status": "rejected", "configuration": {"type": {"id": build}}, "context": null},
+        ]),
+    );
+    let names = failed
+        .iter()
+        .map(|build| (build.id, build.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(names, [(1, "Pipeline"), (2, "Quality gate")]);
+    assert_eq!(
+        failed[0].url,
+        "https://dev.azure.com/demo/Project%20One/_build/results?buildId=1"
+    );
 }
 
 #[test]
@@ -194,10 +231,11 @@ fn azure_client_uses_bounded_cli_calls_and_collects_unresolved_threads() {
         &az,
         r##"#!/bin/sh
 case "$*" in
-  "account show"*) printf 'rutger@example.com\n' ;;
+  "account show"*) if [ -e "$0.author" ]; then printf 'other@example.com\n'; else printf 'rutger@example.com\n'; fi ;;
   "repos pr list"*) printf '%s\n' '[{"pullRequestId":7,"title":"Review me","sourceRefName":"refs/heads/review-me","targetRefName":"refs/heads/main","creationDate":"2026-09-15T08:00:00Z","isDraft":false,"createdBy":{"displayName":"Other","uniqueName":"other@example.com"},"reviewers":[]}]' ;;
   "repos pr show --id 8 "*) printf '%s\n' '{"pullRequestId":8,"status":"completed","closedDate":"2026-09-15T09:00:00Z"}' ;;
   "repos pr show --id 9 "*) printf '%s\n' '{"pullRequestId":9,"status":"abandoned"}' ;;
+  "repos pr policy list --id 7 "*) [ -e "$0.fail-policies" ] && exit 7; printf '%s\n' '[{"status":"rejected","configuration":{"type":{"id":"0609b952-1397-4640-95ec-e00a01b2c241"},"settings":{"displayName":null}},"context":{"buildId":31,"buildDefinitionName":"Quality gate","isExpired":false}}]' ;;
   "repos pr work-item list"*) [ -e "$0.fail-pbis" ] && exit 7; printf '%s\n' '[{"id":123,"fields":{"System.WorkItemType":"Product Backlog Item","System.Title":"Linked backlog item","System.TeamProject":"Project One"}},{"id":124,"fields":{"System.WorkItemType":"Bug","System.Title":"Linked bug"}},{"id":125,"fields":{"System.WorkItemType":"Product Backlog Item","System.Title":"Another backlog item"}}]' ;;
   "devops invoke"*) [ -e "$0.fail-threads" ] && exit 7; [ -e "$0.malformed-threads" ] && { printf '{}'; exit; }; printf '%s\n' '{"value":[{"id":3,"status":"active","comments":[{"id":1,"commentType":"text","content":"Please fix this","isDeleted":false,"publishedDate":"2026-09-15T09:00:00Z","author":{"uniqueName":"other@example.com"}}]},{"id":4,"status":"fixed","comments":[{"commentType":"text","content":"Fixed"},{"commentType":"text","content":"Thanks"}]}]}' ;;
   *) printf 'unexpected arguments: %s\n' "$*" >&2; exit 7 ;;
@@ -243,6 +281,24 @@ esac
         pbis[1].url,
         "https://dev.azure.com/demo/Project/_workitems/edit/125"
     );
+
+    // Builds are only asked for on the user's own PRs.
+    assert_eq!(result.pull_requests[0].failed_builds, None);
+    let own = directory.path().join("fake-az.author");
+    fs::write(&own, "").unwrap();
+    let failed_builds = || {
+        let list = AzureClient::new(&az).list_active(&repository).unwrap();
+        list.unwrap().pull_requests[0].failed_builds.clone()
+    };
+    let builds = failed_builds().unwrap();
+    assert_eq!(builds.len(), 1);
+    assert_eq!(
+        (builds[0].id, builds[0].name.as_str()),
+        (31, "Quality gate")
+    );
+    fs::write(directory.path().join("fake-az.fail-policies"), "").unwrap();
+    assert_eq!(failed_builds(), None);
+    fs::remove_file(own).unwrap();
 
     let client = AzureClient::new(&az);
     assert!(client.is_merged(&repository, 8).unwrap());
@@ -383,6 +439,7 @@ fn pr(id: u64, is_draft: bool, unresolved_threads: u32, updated_at: u64) -> Azur
         threads: None,
         votes: Vec::new(),
         status_events: Vec::new(),
+        failed_builds: None,
         linked_pbis: Vec::new(),
         url: format!("https://example.test/{id}"),
     }

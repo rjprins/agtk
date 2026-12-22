@@ -224,6 +224,14 @@ impl ToolRules {
             .map(|found| &screen[..found.start()])
     }
 
+    /// Whether the input box is on screen, so that text sent to the agent does
+    /// not land in a dialog. Tools whose box agtk does not know pass.
+    pub fn shows_input(&self, screen: &str) -> bool {
+        self.activity_cutoff
+            .as_ref()
+            .is_none_or(|cutoff| cutoff.is_match(screen))
+    }
+
     /// Whether the agent says a newer version is installed than the one running.
     pub fn update_pending(&self, screen: &str) -> bool {
         footer_shows(self.update_notice.as_ref(), screen)

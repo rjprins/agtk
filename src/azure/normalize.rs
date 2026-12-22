@@ -4,9 +4,12 @@ use serde_json::{Map, Value};
 
 use super::remote::percent_encode;
 use super::{
-    AzurePr, AzureRepoRef, LinkedPbi, PrStatusChange, PrStatusEvent, PrThread, PrThreadComment,
-    PrVote,
+    AzurePr, AzureRepoRef, FailedBuild, LinkedPbi, PrStatusChange, PrStatusEvent, PrThread,
+    PrThreadComment, PrVote,
 };
+
+/// The id of Azure DevOps' build policy type, the same in every organization.
+const BUILD_POLICY: &str = "0609b952-1397-4640-95ec-e00a01b2c241";
 
 pub fn normalize_active_prs(reference: &AzureRepoRef, value: Value) -> Vec<AzurePr> {
     let Some(candidates) = value.as_array() else {
@@ -95,6 +98,7 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
         threads: None,
         votes: Vec::new(),
         status_events: Vec::new(),
+        failed_builds: None,
         linked_pbis: Vec::new(),
         url: format!(
             "{}/{}/_git/{}/pullrequest/{id}?_a=files",
@@ -158,6 +162,46 @@ pub(super) fn normalize_linked_pbis(reference: &AzureRepoRef, value: &Value) -> 
     pbis.sort_by_key(|pbi| pbi.id);
     pbis.dedup_by_key(|pbi| pbi.id);
     pbis
+}
+
+/// The failed builds among a PR's policy evaluations. Azure DevOps keeps one
+/// evaluation per build policy, of its last run. An expired one says nothing of
+/// the PR as it is now.
+pub fn normalize_failed_builds(reference: &AzureRepoRef, value: &Value) -> Vec<FailedBuild> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|policy| policy.get("status").and_then(nonempty) == Some("rejected"))
+        .filter(|policy| {
+            policy
+                .pointer("/configuration/type/id")
+                .and_then(nonempty)
+                .is_some_and(|id| id.eq_ignore_ascii_case(BUILD_POLICY))
+        })
+        .filter_map(|policy| {
+            let run = policy.get("context")?;
+            if run.get("isExpired").and_then(Value::as_bool) == Some(true) {
+                return None;
+            }
+            let id = run.get("buildId")?.as_u64().filter(|id| *id > 0)?;
+            // The name the policy gives the build, else its pipeline's own.
+            let name = policy
+                .pointer("/configuration/settings/displayName")
+                .and_then(nonempty)
+                .or_else(|| run.get("buildDefinitionName").and_then(nonempty))
+                .map_or_else(|| id.to_string(), str::to_owned);
+            Some(FailedBuild {
+                id,
+                name,
+                url: format!(
+                    "{}/{}/_build/results?buildId={id}",
+                    reference.org_url,
+                    percent_encode(&reference.project)
+                ),
+            })
+        })
+        .collect()
 }
 
 /// Threads with at least one comment a person wrote, in the order Azure

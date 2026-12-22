@@ -47,7 +47,7 @@ impl App {
         let fake_az = directory.path().join("fake-az");
         std::fs::write(
             &fake_az,
-            "#!/bin/sh\n[ -e \"$AGTK_AZURE_PRS_FILE.slow\" ] && sleep 10\ncase \"$1 $2 $3\" in\n  'account show --query') printf '%s\\n' 'reviewer@example.com' ;;\n  'repos pr list') case \"$*\" in *'--status all'*) [ -e \"$AGTK_AZURE_PRS_FILE.all\" ] && exec cat \"$AGTK_AZURE_PRS_FILE.all\" ;; esac; cat \"$AGTK_AZURE_PRS_FILE\" ;;\n  'repos pr show') cat \"$AGTK_AZURE_PRS_FILE.show\" ;;\n  'repos pr work-item') cat \"$AGTK_AZURE_PBIS_FILE\" ;;\n  'devops invoke --org') cat \"$AGTK_AZURE_THREADS_FILE\" ;;\n  *) printf '%s\\n' 'unexpected az command' >&2; exit 2 ;;\nesac\n",
+            "#!/bin/sh\n[ -e \"$AGTK_AZURE_PRS_FILE.slow\" ] && sleep 10\ncase \"$1 $2 $3\" in\n  'account show --query') printf '%s\\n' 'reviewer@example.com' ;;\n  'repos pr list') case \"$*\" in *'--status all'*) [ -e \"$AGTK_AZURE_PRS_FILE.all\" ] && exec cat \"$AGTK_AZURE_PRS_FILE.all\" ;; esac; cat \"$AGTK_AZURE_PRS_FILE\" ;;\n  'repos pr show') cat \"$AGTK_AZURE_PRS_FILE.show\" ;;\n  'repos pr policy') cat \"$AGTK_AZURE_PRS_FILE.policies\" ;;\n  'repos pr work-item') cat \"$AGTK_AZURE_PBIS_FILE\" ;;\n  'devops invoke --org') cat \"$AGTK_AZURE_THREADS_FILE\" ;;\n  *) printf '%s\\n' 'unexpected az command' >&2; exit 2 ;;\nesac\n",
         )
         .unwrap();
         std::fs::set_permissions(&fake_az, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1922,6 +1922,145 @@ fn a_session_keeps_its_pr_button_once_the_pr_is_merged() {
     let inspection = app.request("ui.inspect", json!({}));
     let mark = format!("session-pr-merged-{}", late["id"].as_str().unwrap());
     assert_eq!(find(&inspection["root"], &mark).unwrap()["isVisible"], true);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
+    let mut app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let project = app.directory.path().join("news-project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q", "-b", "feature"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://dev.azure.com/org/project/_git/repo",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let file = |name: &str| app.directory.path().join(name);
+    let (prs, policies, show, threads) = (
+        file("azure-prs.json"),
+        file("azure-prs.json.policies"),
+        file("azure-prs.json.show"),
+        file("azure-threads.json"),
+    );
+    let write = |path: &std::path::Path, value: Value| {
+        std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+    };
+    // The signed-in user of the fake az wrote it.
+    write(
+        &prs,
+        json!([{
+            "pullRequestId":42, "title":"First change", "status":"active",
+            "sourceRefName":"refs/heads/feature", "targetRefName":"refs/heads/main",
+            "creationDate":"2026-09-15T10:00:00Z", "isDraft":false, "mergeStatus":"succeeded",
+            "createdBy":{"displayName":"Reviewer","uniqueName":"reviewer@example.com"},
+            "reviewers":[]
+        }]),
+    );
+    let failed = |build: u64| {
+        json!([{
+            "status":"rejected",
+            "configuration":{"type":{"id":"0609b952-1397-4640-95ec-e00a01b2c241"}},
+            "context":{"buildId":build,"buildDefinitionName":"Quality gate","isExpired":false}
+        }])
+    };
+    let comments = |texts: &[&str]| {
+        let comments = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                json!({
+                    "id":index + 1, "commentType":"text", "content":text,
+                    "publishedDate":"2026-09-16T10:00:00Z",
+                    "author":{"displayName":"Jane","uniqueName":"jane@example.com"}
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"value":[{"id":9,"status":"active","comments":comments}]})
+    };
+    write(&policies, failed(1));
+    write(&threads, comments(&["Old remark"]));
+    let session = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"worker"}),
+    );
+    let id = session["id"].as_str().unwrap().to_owned();
+    let list = |app: &App| app.request("pr.list", json!({"projectRoot":project}));
+    let set_state = |app: &App, state: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":state}));
+    };
+    let text = |app: &App| {
+        app.request("session.get_text", json!({"sessionId":id,"lines":400}))["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Longer than an agent has to rest before it hears news.
+    let hears = |app: &App, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !text(app).contains(needle) {
+            assert!(Instant::now() < deadline, "no {needle} in {}", text(app));
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    set_state(&app, "idle");
+    list(&app);
+
+    // A new failed build and a comment, while the agent is at work.
+    set_state(&app, "busy");
+    write(&policies, failed(2));
+    write(&threads, comments(&["Old remark", "Rename this"]));
+    list(&app);
+    thread::sleep(Duration::from_millis(1_500));
+    assert!(!text(&app).contains("agtk has news"), "{}", text(&app));
+    set_state(&app, "ready");
+    hears(&app, "GOT[> Rename this]");
+    let heard = text(&app);
+    assert!(heard.contains("Quality gate failed"), "{heard}");
+    assert!(heard.contains("buildId=2"), "{heard}");
+    assert!(!heard.contains("Old remark"), "{heard}");
+    assert!(!heard.contains("buildId=1"), "{heard}");
+
+    // Neither another poll nor a restart tells it again; the merge it does tell.
+    set_state(&app, "ready");
+    list(&app);
+    app.stop();
+    app.start();
+    // A real agent draws its input box again when agtk comes back.
+    app.request(
+        "session.send_input",
+        json!({"sessionId":id,"text":"redraw"}),
+    );
+    set_state(&app, "ready");
+    write(&prs, json!([]));
+    write(
+        &show,
+        json!({"status":"completed","closedDate":"2026-09-17T10:00:00Z"}),
+    );
+    list(&app);
+    hears(&app, "It was merged into main.");
+    // The terminal starts empty after the restart, so this is all it heard since.
+    let heard = text(&app);
+    assert_eq!(heard.matches("GOT[agtk has news").count(), 1, "{heard}");
+    assert!(!heard.contains("Rename this"), "{heard}");
 }
 
 #[test]

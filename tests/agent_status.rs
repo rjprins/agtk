@@ -488,6 +488,16 @@ fn the_input_box_shows_text_only_after_its_marker() {
 }
 
 #[test]
+fn text_for_an_agent_waits_while_a_dialog_covers_its_input_box() {
+    let claude = rules_for(SessionKind::Claude);
+    assert!(claude.shows_input("● Done\n\n────\n❯\u{a0}\n────\n"));
+    assert!(!claude.shows_input("Settings\n\n ❯ 1. Theme\n   2. Model\n\nEsc to close\n"));
+    assert!(!claude.shows_input(""));
+    // agtk does not know where the others keep theirs.
+    assert!(rules_for(SessionKind::Shell).shows_input("$ ls\n"));
+}
+
+#[test]
 fn an_installed_update_shows_in_the_footer_above_the_input_box() {
     let border = "─".repeat(40);
     let claude = rules_for(SessionKind::Claude);

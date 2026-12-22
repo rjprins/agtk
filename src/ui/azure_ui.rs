@@ -14,21 +14,21 @@ use crate::worktrees::{PorcelainWorktree, WorktreeLayout, WorktreeManager};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
-struct LoadedPrContext {
+pub(super) struct LoadedPrContext {
     root_key: String,
     state: PrProjectState,
-    context: PrContext,
-    changed: Vec<u64>,
-    settled: SettledPrs,
+    pub(super) context: PrContext,
+    pub(super) changed: Vec<u64>,
+    pub(super) settled: SettledPrs,
 }
 
 /// What a poll found out about the PRs that are no longer active, for the
 /// sessions that worked on them.
 #[derive(Debug, Default)]
-struct SettledPrs {
+pub(super) struct SettledPrs {
     /// The linked PRs that left the active list, merged or abandoned. One that
     /// Azure could not describe is missing.
-    linked: Vec<AzurePr>,
+    pub(super) linked: Vec<AzurePr>,
     /// The checkouts still on the branch of a merged PR.
     merged_checkouts: Vec<(PathBuf, AzurePr)>,
 }
@@ -56,10 +56,24 @@ fn pr_comment_class(resolved: bool, sent: bool) -> &'static str {
     }
 }
 
-/// How often PR attention and linked agents look for new activity.
+/// How often agtk looks for new activity on PRs.
 const PR_POLL_INTERVAL: Duration = Duration::from_secs(120);
+/// The same while the user is elsewhere and only agents wait for news. A poll
+/// runs az a few times for each open PR.
+const AWAY_PR_POLL_INTERVAL: Duration = Duration::from_secs(240);
 /// How far back the Updates page lists merged and abandoned PRs.
 const CLOSED_PR_WINDOW_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// How often to poll, or `None` for not at all: nobody would see or hear it.
+const fn pr_poll_interval(focused: bool, has_agents: bool) -> Option<Duration> {
+    if focused {
+        Some(PR_POLL_INTERVAL)
+    } else if has_agents {
+        Some(AWAY_PR_POLL_INTERVAL)
+    } else {
+        None
+    }
+}
 
 /// Widest the PR list grows inside the dialog.
 const PR_CONTENT_WIDTH: i32 = 1400;
@@ -1193,7 +1207,10 @@ impl Workspace {
             .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
 
-    fn remember_sent_pr_comments(&self, keys: impl IntoIterator<Item = (u64, u64, u64)>) {
+    pub(super) fn remember_sent_pr_comments(
+        &self,
+        keys: impl IntoIterator<Item = (u64, u64, u64)>,
+    ) {
         let value = {
             let mut sent = self.sent_pr_comments.borrow_mut();
             let mut added = false;
@@ -1486,7 +1503,9 @@ impl Workspace {
                 }
                 workspace.update_pr_indicator();
                 workspace.cache_pr_context(&loaded.context);
+                let linked_before = workspace.linked_pr_ids();
                 workspace.match_sessions_to_prs(&loaded.context, &loaded.settled);
+                workspace.observe_pr_news(&loaded, &linked_before);
                 workspace.remove_merged_reviews(&loaded.context);
                 if pr_cache_key(Path::new(workspace.prs.root.text().trim()))
                     == pr_cache_key(&loaded.context.project_root)
@@ -2122,18 +2141,22 @@ impl Workspace {
         roots.iter().any(|root| !projects.contains_key(root))
     }
 
-    /// Polls while an agtk window has focus, so the PR state is current when seen.
+    /// Polls while an agtk window has focus, so the PR state is current when
+    /// seen, and less often while agents may wait for news on their PR.
     fn poll_pull_requests_if_due(&self) {
         let focused = self
             .application
             .windows()
             .iter()
             .any(|window| window.is_active());
+        let Some(interval) = pr_poll_interval(focused, self.has_agents_on_azure()) else {
+            return;
+        };
         let due = self
             .pr_polled_at
             .get()
-            .is_none_or(|polled_at| polled_at.elapsed() >= PR_POLL_INTERVAL);
-        if focused && due {
+            .is_none_or(|polled_at| polled_at.elapsed() >= interval);
+        if due {
             self.poll_pull_requests();
         }
     }
@@ -2491,8 +2514,8 @@ fn badge(text: &str, class: &str) -> gtk::Label {
 #[cfg(test)]
 mod tests {
     use super::{
-        SettledPrs, linked_session_pr, merged_checkouts, pr_caption, review_pr_id,
-        session_pr_from_context, worktree_for_branch,
+        AWAY_PR_POLL_INTERVAL, PR_POLL_INTERVAL, SettledPrs, linked_session_pr, merged_checkouts,
+        pr_caption, pr_poll_interval, review_pr_id, session_pr_from_context, worktree_for_branch,
     };
     use crate::azure::{AzurePr, AzureRepoRef, PrContext, PrItem};
     use crate::persist::SessionRecord;
@@ -2544,6 +2567,13 @@ mod tests {
         record.project_root = Some(project.to_owned());
         record.cwd = Some(cwd.to_owned());
         record
+    }
+
+    #[test]
+    fn polls_go_on_without_focus_while_agents_wait_for_news() {
+        assert_eq!(pr_poll_interval(true, false), Some(PR_POLL_INTERVAL));
+        assert_eq!(pr_poll_interval(false, true), Some(AWAY_PR_POLL_INTERVAL));
+        assert_eq!(pr_poll_interval(false, false), None);
     }
 
     #[test]
