@@ -402,18 +402,11 @@ impl Reader {
             .active(HIDE_ACTIVITY.get())
             .build();
         hide_activity.add_css_class("flat");
-        let terminal_button = gtk::Button::builder()
-            .icon_name("utilities-terminal-symbolic")
-            .tooltip_text("Show the terminal")
-            .valign(gtk::Align::End)
-            .build();
-        terminal_button.add_css_class("flat");
         let input_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         input_row.add_css_class("reader-input-row");
         input_row.append(&composer_frame);
         input_row.append(&new_conversation);
         input_row.append(&hide_activity);
-        input_row.append(&terminal_button);
         let queue = gtk::Box::new(gtk::Orientation::Vertical, 6);
         queue.add_css_class("reader-queue");
         queue.set_visible(false);
@@ -486,11 +479,11 @@ impl Reader {
         COMPOSERS.with_borrow_mut(|composers| {
             composers.push((reader.0.stack.downgrade(), reader.0.composer.downgrade()));
         });
-        reader.connect_signals(&empty_terminal, &terminal_button);
+        reader.connect_signals(&empty_terminal);
         reader
     }
 
-    fn connect_signals(&self, empty_terminal: &gtk::Button, terminal_button: &gtk::Button) {
+    fn connect_signals(&self, empty_terminal: &gtk::Button) {
         let weak = Rc::downgrade(&self.0);
         let show_terminal = move || {
             if let Some(inner) = weak.upgrade()
@@ -501,8 +494,6 @@ impl Reader {
         };
         let show = show_terminal.clone();
         empty_terminal.connect_clicked(move |_| show());
-        let show = show_terminal.clone();
-        terminal_button.connect_clicked(move |_| show());
         self.0
             .status_terminal
             .connect_clicked(move |_| show_terminal());
@@ -2440,7 +2431,7 @@ impl Workspace {
         }
     }
 
-    /// Shows the header's reader toggle for a selected Claude session.
+    /// Shows the status bar's reader toggle for a selected Claude session.
     pub(super) fn sync_reader_toggle(&self) {
         let has_reader = self.selected_session_id().is_some_and(|id| {
             self.sessions
@@ -2449,20 +2440,23 @@ impl Workspace {
                 .is_some_and(|session| session.reader.is_some())
         });
         self.reader_toggle_syncing.set(true);
-        self.reader_toggle.set_visible(has_reader);
-        self.reader_toggle.set_active(self.reader_view.get());
+        let toggle = &self.status_bar.reader_toggle;
+        toggle.set_visible(has_reader);
+        toggle.set_active(self.reader_view.get());
         self.reader_toggle_syncing.set(false);
     }
 
     pub(super) fn connect_reader_toggle(&self) {
         let workspace = self.clone();
-        self.reader_toggle.connect_toggled(move |toggle| {
-            if workspace.reader_toggle_syncing.get() {
-                return;
-            }
-            let id = workspace.selected_session_id();
-            workspace.show_reader(id.as_deref(), toggle.is_active());
-        });
+        self.status_bar
+            .reader_toggle
+            .connect_toggled(move |toggle| {
+                if workspace.reader_toggle_syncing.get() {
+                    return;
+                }
+                let id = workspace.selected_session_id();
+                workspace.show_reader(id.as_deref(), toggle.is_active());
+            });
     }
 }
 

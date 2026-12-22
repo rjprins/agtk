@@ -189,6 +189,8 @@ pub(super) struct StatusBar {
     /// Shows the session's effort, and opens a menu of effort levels above it.
     pub effort_button: gtk::MenuButton,
     effort: gtk::Label,
+    /// Switches Claude sessions between their reader and their terminal.
+    pub reader_toggle: gtk::ToggleButton,
     /// Activated with the model the model menu's item names.
     pub model_action: gio::SimpleAction,
     /// Activated with the effort level the effort menu's item names. Its state
@@ -258,6 +260,14 @@ impl StatusBar {
         effort_content.append(&effort);
         let (menu, default_effort_section) = effort_menu();
         let effort_button = chooser_button("session-effort", &effort_content, &menu);
+        let reader_toggle = gtk::ToggleButton::builder()
+            .icon_name("view-paged-symbolic")
+            .tooltip_text("Reader view")
+            .has_frame(false)
+            .visible(false)
+            .build();
+        reader_toggle.set_widget_name("reader-toggle");
+        reader_toggle.update_property(&[gtk::accessible::Property::Label("Reader view")]);
         let model_action = gio::SimpleAction::new("model", Some(glib::VariantTy::STRING));
         let effort_action = gio::SimpleAction::new_stateful(
             "effort",
@@ -283,6 +293,7 @@ impl StatusBar {
         center.append(&session.button);
         center.append(&model_button);
         center.append(&effort_button);
+        center.append(&reader_toggle);
         let system = Segment::new("system-usage", "CPU — · RAM —", "computer-symbolic");
         root.append(&account.button);
         root.append(&center);
@@ -305,6 +316,7 @@ impl StatusBar {
             model,
             effort_button,
             effort,
+            reader_toggle,
             model_action,
             effort_action,
             default_model_action,

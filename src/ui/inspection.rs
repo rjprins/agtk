@@ -973,6 +973,19 @@ impl Workspace {
                     children: Vec::new(),
                 }),
             )
+            .chain(std::iter::once({
+                let toggle = &self.status_bar.reader_toggle;
+                UiNode {
+                    id: "reader-toggle".to_owned(),
+                    role: "button".to_owned(),
+                    label: Some("Reader view".to_owned()),
+                    is_visible: toggle.is_visible(),
+                    is_enabled: toggle.is_sensitive(),
+                    is_selected: toggle.is_active(),
+                    bounds: widget_bounds(toggle, &self.window),
+                    children: Vec::new(),
+                }
+            }))
             .collect(),
         });
         if let Some(prompt) = self.resume_prompt.borrow().as_ref() {

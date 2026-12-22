@@ -495,6 +495,7 @@ impl Workspace {
         self.status_bar.set_model_choosable(selected_is_claude);
         self.status_bar
             .set_compactable(self.compactable_terminal().is_some());
+        self.sync_reader_toggle();
         if !selected_is_claude {
             self.claude_model_window.hide();
         }

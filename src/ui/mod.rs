@@ -189,8 +189,6 @@ struct Workspace {
     sidebar_header: gtk::Box,
     sidebar_controls: gtk::Box,
     sidebar_toggle: gtk::Button,
-    /// Switches Claude sessions between their reader and their terminal.
-    reader_toggle: gtk::ToggleButton,
     /// Set while the toggle follows the selection, so that is no click.
     reader_toggle_syncing: Rc<Cell<bool>>,
     surface_anchors: gtk::Box,
@@ -792,12 +790,6 @@ fn build_window(shared: SharedState) -> Workspace {
 
     let changes = changes_ui::ChangesSidebar::new(&main_pane);
     tabs_bar.pack_end(&changes.toggle);
-    let reader_toggle = gtk::ToggleButton::builder()
-        .icon_name("view-paged-symbolic")
-        .tooltip_text("Reader view")
-        .visible(false)
-        .build();
-    tabs_bar.pack_end(&reader_toggle);
 
     // A plain paned keeps the sidebar drag-resizable; .sidebar-pane gives it the libadwaita look.
     sidebar_panel.add_css_class("sidebar-pane");
@@ -1091,7 +1083,6 @@ fn build_window(shared: SharedState) -> Workspace {
         sidebar_header: sidebar_header.clone(),
         sidebar_controls: sidebar_controls.clone(),
         sidebar_toggle: sidebar_toggle.clone(),
-        reader_toggle,
         reader_toggle_syncing: Rc::default(),
         surface_anchors: surface_anchors.clone(),
         selected_session: Rc::new(RefCell::new(None)),

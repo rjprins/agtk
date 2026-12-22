@@ -213,7 +213,7 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 A Claude session can show its conversation instead of its terminal: Claude's answers as prose in the UI font, your prompts as tinted bubbles, and tool calls folded into one quiet line per run.
 
-- Click the reader button in the header or press `Ctrl+Shift+T` to switch between the reader and the terminal. The choice holds for every Claude session, in every window, and is kept across restarts.
+- Click the reader button in the status bar, next to the model and effort, or press `Ctrl+Shift+T` to switch between the reader and the terminal. The choice holds for every Claude session, in every window, and is kept across restarts.
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
 - Scroll up and the reader stays where you are while Claude writes. The arrow buttons in the right margin take you to your previous or next prompt; past your last prompt, the down arrow goes on to the end. Below them, once you have scrolled away from the end, a third button takes you back to it.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
@@ -290,7 +290,7 @@ A second window shows the same sessions, for example on another monitor.
 ### Status bar
 
 - On the left: the quota left on your Claude and Codex accounts. Click it for reset times and a graph of the week so far, with the rest of the week projected at the current pace.
-- In the middle: the selected session's tokens, a ring that shows how full its context is, and its model and effort. Claude and Codex token usage comes from their local logs. Codex logs report the context size. Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
+- In the middle: the selected session's tokens, a ring that shows how full its context is, and its model and effort. For a Claude session, a button after those switches between the terminal and the [reader](#reader-view). Claude and Codex token usage comes from their local logs. Codex logs report the context size. Claude Code reports it to a silent status line that agtk adds, unless you have a status line of your own.
 - Click the model or the effort of a Claude session to open a menu above it. Pick a model or an effort level under This session, and agtk sends it to Claude and closes the menu. The model menu ends with Presets and other models…, which opens the Claude Model dialog.
 - Below that, New sessions shows the model or effort new Claude sessions start with. Open it to pick another; a mark shows the current one. It changes no running session.
 - On the right: CPU and RAM of the whole machine.
