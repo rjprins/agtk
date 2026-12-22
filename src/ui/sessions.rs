@@ -1715,6 +1715,7 @@ impl Workspace {
                 prompt_log: prompt_log_ui::PromptLogFollower::default(),
                 hook_signal: None,
                 tracker: ScreenTracker::new(Instant::now()),
+                queue_place: Cell::default(),
                 pending_agent_name: None,
                 _pty: pty,
                 control,

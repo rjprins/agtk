@@ -373,6 +373,65 @@ fn hooks_win_except_where_the_screen_sees_more() {
     assert_eq!(state, Some(SessionState::Idle));
 }
 
+/// Polls an unchanged `screen` every second and returns each state it passed through.
+fn states_over(seconds: u64, screen: &str, mut state: SessionState) -> Vec<SessionState> {
+    let rules = rules_for(SessionKind::Claude);
+    let start = Instant::now();
+    let mut tracker = ScreenTracker::new(start);
+    let mut states = vec![state];
+    for second in 0..seconds {
+        let now = start + Duration::from_secs(second);
+        if let Some(next) = tracker.derive(rules, screen, state, None, now)
+            && next != state
+        {
+            state = next;
+            states.push(state);
+        }
+    }
+    states
+}
+
+#[test]
+fn work_in_the_background_keeps_a_still_screen_busy() {
+    let shell = "⏺ ok\n✻ Worked for 28s · done 12:14 PM · 1 shell still running\n────\n❯ \n────\n  ⏵⏵ auto mode on · 1 shell";
+    let agents = "✻ Waiting for 2 background agents to finish\n────\n❯ \n────";
+    for screen in [shell, agents] {
+        assert_eq!(
+            states_over(60, screen, SessionState::Busy),
+            [SessionState::Busy]
+        );
+    }
+}
+
+#[test]
+fn a_spinner_that_stopped_ends_its_turn_once() {
+    let spinner = "⏺ ok\n✻ Brewing… (12s · ↓ 1k tokens)\n────\n❯ \n────";
+    assert_eq!(
+        states_over(60, spinner, SessionState::Busy),
+        [SessionState::Busy, SessionState::Ready]
+    );
+
+    // Also once viewed, and while the user types; a moving spinner is work again.
+    let rules = rules_for(SessionKind::Claude);
+    let start = Instant::now();
+    let mut tracker = ScreenTracker::new(start);
+    for second in 0..20 {
+        let now = start + Duration::from_secs(second);
+        tracker.derive(rules, spinner, SessionState::Busy, None, now);
+    }
+    let later = start + Duration::from_secs(20);
+    let mut poll = |screen: &str| tracker.derive(rules, screen, SessionState::Idle, None, later);
+    assert_eq!(poll(spinner), Some(SessionState::Idle));
+    assert_eq!(
+        poll(&spinner.replace("❯ ", "❯ hello")),
+        Some(SessionState::Idle)
+    );
+    assert_eq!(
+        poll(&spinner.replace("12s", "13s")),
+        Some(SessionState::Busy)
+    );
+}
+
 #[test]
 fn unviewed_ready_survives_an_idle_reading() {
     assert_eq!(

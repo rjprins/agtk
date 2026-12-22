@@ -75,6 +75,11 @@ impl QueueGroup {
         }
     }
 
+    /// The groups an agent moves between by what it does, not by the user's choice.
+    pub(super) const fn follows_agent(self) -> bool {
+        matches!(self, Self::YourTurn | Self::Working | Self::WaitingOnOthers)
+    }
+
     /// The two groups the user can drag a session between.
     pub(super) const fn takes_drops(self) -> bool {
         matches!(self, Self::YourTurn | Self::WaitingOnOthers)
@@ -336,19 +341,6 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
     }
 }
 
-/// The Queue view's order: by group, then the longest waiting first. Parked
-/// sessions wait on nothing, so there the last one parked comes first.
-pub(super) fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {
-    let group = QueueGroup::of(record, facts);
-    let since = queue_since(record, facts);
-    let order = if group == QueueGroup::Parked {
-        u64::MAX - since
-    } else {
-        since
-    };
-    (group, order, record.position)
-}
-
 /// Since when Next takes the user to this session, or `None` when it does not.
 /// An always-on session ends turns all day, so it only counts when it asks.
 fn next_since(record: &SessionRecord, facts: QueueFacts) -> Option<u64> {
@@ -539,6 +531,7 @@ impl Workspace {
     /// without sessions are left out.
     pub(super) fn queue_groups(&self) -> Vec<(QueueGroup, Vec<String>)> {
         let facts = self.queue_facts();
+        self.update_queue_places(&facts);
         let sessions = self.sessions.borrow();
         let mut ranked = sessions
             .values()
@@ -546,7 +539,7 @@ impl Workspace {
             .map(|session| {
                 let facts = facts.get(&session.record.id).copied().unwrap_or_default();
                 (
-                    queue_rank(&session.record, facts),
+                    session.listed_place(facts).rank(session.record.position),
                     session.record.id.clone(),
                 )
             })
@@ -576,7 +569,7 @@ impl Workspace {
 
     /// What agtk knows about whom each session waits on, by session id: the
     /// pull request linked to it and the sessions it started.
-    fn queue_facts(&self) -> HashMap<String, QueueFacts> {
+    pub(super) fn queue_facts(&self) -> HashMap<String, QueueFacts> {
         let sessions = self.sessions.borrow();
         let mut facts = sessions
             .values()
@@ -632,6 +625,8 @@ impl Workspace {
                 pr_id,
                 report: None,
             });
+            // The user moved it, so it goes there without delay.
+            session.queue_place.set(None);
             session.record.clone()
         };
         self.persist_record(record);
@@ -857,20 +852,22 @@ impl Workspace {
             );
             row.project_label.set_text(prefix.as_deref().unwrap_or(""));
             row.project_label.set_visible(prefix.is_some());
-            let group_of = |record: &SessionRecord| {
-                QueueGroup::of(record, facts.get(&record.id).copied().unwrap_or_default())
+            let place_of = |session: &SessionView| {
+                let facts = facts.get(&session.record.id).copied();
+                session.listed_place(facts.unwrap_or_default())
             };
-            let group = group_of(&session.record);
+            let place = place_of(session);
+            let group = place.group;
             let started = (is_queue && group == QueueGroup::AlwaysOn)
                 .then(|| {
                     started_ui::started_summary(
                         sessions
                             .values()
-                            .map(|session| &session.record)
-                            .filter(|record| {
-                                record.started_by.as_deref() == Some(session.record.id.as_str())
+                            .filter(|started| {
+                                started.record.started_by.as_deref()
+                                    == Some(session.record.id.as_str())
                             })
-                            .map(group_of),
+                            .map(|started| place_of(started).group),
                     )
                 })
                 .flatten();
@@ -887,26 +884,21 @@ impl Workspace {
             let shows_age = is_queue && group.shows_age();
             row.age_label.set_visible(shows_age);
             if shows_age {
-                refresh_age_label(&row.age_label, &session.record, facts);
+                refresh_age_label(&row.age_label, place.since);
             }
         }
     }
 
     /// Keeps the shown waiting times current.
     pub(super) fn refresh_age_labels(&self) {
-        let mut facts = None;
         for session in self.sessions.borrow().values() {
-            let rows = session
-                .all_rows()
-                .filter(|row| row.age_label.is_visible())
-                .collect::<Vec<_>>();
-            if rows.is_empty() {
+            let Some(place) = session.queue_place.get() else {
                 continue;
-            }
-            let facts = facts.get_or_insert_with(|| self.queue_facts());
-            let facts = facts.get(&session.record.id).copied().unwrap_or_default();
-            for row in rows {
-                refresh_age_label(&row.age_label, &session.record, facts);
+            };
+            for row in session.all_rows() {
+                if row.age_label.is_visible() {
+                    refresh_age_label(&row.age_label, place.since);
+                }
             }
         }
     }
@@ -1355,8 +1347,8 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     }
 }
 
-fn refresh_age_label(label: &gtk::Label, record: &SessionRecord, facts: QueueFacts) {
-    let text = status_ui::elapsed_since(queue_since(record, facts));
+fn refresh_age_label(label: &gtk::Label, since: u64) {
+    let text = status_ui::elapsed_since(since);
     if label.text() != text {
         label.set_text(&text);
     }
@@ -1368,8 +1360,7 @@ mod tests {
 
     use super::{
         PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, follow_pr, has_news_after,
-        mark_holds, next_since, queue_rank, row_title, standing_report, turn_mark_after,
-        waiting_since_after,
+        mark_holds, next_since, row_title, standing_report, turn_mark_after, waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1377,6 +1368,10 @@ mod tests {
         started_working: false,
         started_done_at: 0,
     };
+
+    fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {
+        QueuePlace::of(record, facts).rank(record.position)
+    }
 
     fn with_pr(pr: PrTurn) -> QueueFacts {
         QueueFacts {
@@ -1387,6 +1382,7 @@ mod tests {
     use crate::azure::AzurePr;
     use crate::persist::{SessionRecord, TurnMark, WaitReport};
     use crate::session::{SessionKind, SessionState};
+    use crate::ui::queue_place::QueuePlace;
     use std::path::PathBuf;
 
     fn agent(id: &str, state: SessionState) -> SessionRecord {

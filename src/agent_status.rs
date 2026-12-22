@@ -256,6 +256,12 @@ impl ToolRules {
         None
     }
 
+    /// Whether the current turn shows a spinner, as opposed to a line about work
+    /// that goes on in the background.
+    fn spins(&self, screen: &str) -> bool {
+        self.match_rules(&self.match_scope(screen)) == Some(Signal::Working)
+    }
+
     fn is_limit(&self, screen: &str) -> bool {
         let Some(limit) = &self.limit_line else {
             return false;
@@ -491,6 +497,9 @@ struct QuietTimer {
     since: Instant,
     stuck: bool,
     screen_hash: u64,
+    /// It ran out. A dead spinner stays on screen, so its timer is kept: only
+    /// the spinner moving is work again, not what changes around it.
+    ended: bool,
 }
 
 /// Per-session memory between polls.
@@ -542,7 +551,9 @@ impl ScreenTracker {
         let classified = rules.classify(screen);
         let matched = classified.is_some();
         let mut signal = classified.unwrap_or(Signal::Idle);
-        let stuck = classified == Some(Signal::Working);
+        // Work in the background shows as a line that stands still, so only a
+        // spinner can tell that its turn died.
+        let stuck = classified == Some(Signal::Working) && rules.spins(screen);
         let previous = self.region_hash;
         self.region_hash = region_hash;
         match region_hash {
@@ -556,21 +567,20 @@ impl ScreenTracker {
                     }
                     self.quiet = None;
                 }
-                Some(_) if in_flight(current) => {
-                    if current != SessionState::Busy {
+                Some(_) if stuck || in_flight(current) => {
+                    if !stuck && current != SessionState::Busy {
                         // Already resting: the turn is over, so end it without delay.
-                        if !stuck {
-                            signal = Signal::Finished;
-                        }
+                        signal = Signal::Finished;
                     } else {
                         let (grace, screen_hash) = if stuck {
                             (STUCK_END_GRACE, hash_text(screen))
                         } else {
                             (QUIET_END_GRACE, 0)
                         };
-                        let timer = match self.quiet {
+                        let mut timer = match self.quiet {
                             Some(timer)
-                                if timer.stuck == stuck && timer.screen_hash == screen_hash =>
+                                if timer.stuck == stuck
+                                    && (timer.ended || timer.screen_hash == screen_hash) =>
                             {
                                 timer
                             }
@@ -578,15 +588,16 @@ impl ScreenTracker {
                                 since: now,
                                 stuck,
                                 screen_hash,
+                                ended: false,
                             },
                         };
-                        self.quiet = Some(timer);
-                        if now.duration_since(timer.since) >= grace {
-                            signal = Signal::Finished;
-                            self.quiet = None;
+                        timer.ended |= now.duration_since(timer.since) >= grace;
+                        signal = if timer.ended {
+                            Signal::Finished
                         } else {
-                            signal = Signal::Working;
-                        }
+                            Signal::Working
+                        };
+                        self.quiet = (stuck || !timer.ended).then_some(timer);
                     }
                 }
                 Some(_) => {}

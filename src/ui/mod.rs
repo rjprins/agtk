@@ -74,6 +74,7 @@ mod preferences_ui;
 mod projects_ui;
 mod prompt_log_ui;
 mod provider_icons;
+mod queue_place;
 mod queue_ui;
 mod quota_chart;
 mod reader_ui;
@@ -509,6 +510,8 @@ struct SessionView {
     /// Last state an agent hook reported; None until the agent sends one.
     hook_signal: Option<crate::agent_status::Signal>,
     tracker: crate::agent_status::ScreenTracker,
+    /// Where the queue lists the session; None until agtk is connected to it.
+    queue_place: Cell<Option<queue_place::QueuePlace>>,
     /// A sidebar rename still to be typed into the agent as `/rename`.
     pending_agent_name: Option<String>,
     _pty: Option<vte::Pty>,

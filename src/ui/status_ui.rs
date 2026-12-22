@@ -29,6 +29,7 @@ impl Workspace {
             workspace.refresh_agent_states();
             workspace.restart_updated_agents();
             workspace.follow_prompt_logs();
+            workspace.settle_queue();
             workspace.refresh_state_labels();
             workspace.refresh_suggestions();
             glib::ControlFlow::Continue
