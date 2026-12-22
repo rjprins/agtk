@@ -27,6 +27,8 @@ const MAX_TEXT_LINES: u32 = 20_000;
 const MAX_VISITS: u32 = 1_000;
 /// A nudge is one glance, not a message to read.
 const MAX_NUDGE_CHARS: usize = 300;
+/// What a session waits for is one line on its row.
+const MAX_WAIT_REASON_CHARS: usize = 120;
 /// More sessions than anyone works on at once, and fewer than a request allows.
 const MAX_FOCUS_SESSIONS: usize = 200;
 
@@ -109,6 +111,8 @@ pub enum ControlCommand {
     /// Resumes a parked agent's conversation in its row.
     SessionUnpark(SessionIdParams),
     SessionSetState(SessionSetStateParams),
+    /// An agent's report that it waits on others, or no longer does.
+    SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
     SessionOpenMagit(SessionIdParams),
     SessionOpenBranchReview(SessionIdParams),
     HistoryList(SessionIdParams),
@@ -380,6 +384,18 @@ pub struct SessionSetStateParams {
     /// The prompt the user just submitted, as the agent's hook reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionSetWaitingOnOthersParams {
+    pub session_id: String,
+    /// False takes the report back.
+    #[serde(default = "default_true")]
+    pub waiting: bool,
+    /// What the session waits for, as one short line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +798,20 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             params.prompt = params.prompt.as_deref().and_then(submitted_prompt);
             ControlCommand::SessionSetState(params)
         }
+        "session.set_waiting_on_others" => {
+            let mut params: SessionSetWaitingOnOthersParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            params.reason = params.reason.as_deref().and_then(one_line);
+            if params.reason.is_some() && !params.waiting {
+                return Err(invalid_params("reason only goes with waiting"));
+            }
+            if let Some(reason) = &params.reason
+                && reason.chars().count() > MAX_WAIT_REASON_CHARS
+            {
+                return Err(invalid_params("reason is longer than 120 characters"));
+            }
+            ControlCommand::SessionSetWaitingOnOthers(params)
+        }
         "session.restart" => ControlCommand::SessionRestart(decode_session_params(wire.params)?),
         "session.fork" => ControlCommand::SessionFork(decode_session_params(wire.params)?),
         "session.park" => ControlCommand::SessionPark(decode_session_params(wire.params)?),
@@ -929,6 +959,7 @@ impl ControlCommand {
             Self::SessionPark(_) => "session.park",
             Self::SessionUnpark(_) => "session.unpark",
             Self::SessionSetState(_) => "session.set_state",
+            Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
             Self::SessionOpenMagit(_) => "session.open_magit",
             Self::SessionOpenBranchReview(_) => "session.open_branch_review",
             Self::HistoryList(_) => "history.list",
@@ -995,6 +1026,10 @@ impl ControlCommand {
             Self::SessionSetState(params) => {
                 Ok(("session.set_state", serde_json::to_value(params)?))
             }
+            Self::SessionSetWaitingOnOthers(params) => Ok((
+                "session.set_waiting_on_others",
+                serde_json::to_value(params)?,
+            )),
             Self::SessionOpenMagit(params) => {
                 Ok(("session.open_magit", serde_json::to_value(params)?))
             }
@@ -1102,6 +1137,12 @@ fn validate_create_session(params: &CreateSessionParams) -> Result<(), ControlEr
         return Err(invalid_params("initialInput exceeds the 64 KiB limit"));
     }
     Ok(())
+}
+
+/// The text as one line, or None when it is blank.
+fn one_line(text: &str) -> Option<String> {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
 }
 
 fn validate_name(name: &str) -> Result<(), ControlError> {

@@ -12,16 +12,17 @@ pub use protocol::{
     FocusEnterParams, GetTextParams, NudgePostParams, PROTOCOL_VERSION, PrAcknowledgeParams,
     PrLaunchReviewParams, PrListParams, PrSetAutoReviewParams, ProjectRemoveParams,
     ProjectSetParams, RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams,
-    SessionSetStateParams, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
-    StateHookSetParams, UiDiffScope, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface,
-    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout, decode_request,
-    decode_response, encode_request, encode_response,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, UiDiffScope, UiOpenDiffParams,
+    UiOpenFileParams, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
+    WorktreeReapParams, control_timeout, decode_request, decode_response, encode_request,
+    encode_response,
 };
 pub use server::{ControlServer, PendingRequest};
 pub use state::{
     AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, FocusSummary,
     ProjectSummary, SessionSummary, ShortcutSummary, TextSnapshot, UiInspection, UiNode,
-    WindowState, WorktreeGroupSummary,
+    WaitingOnOthersSummary, WindowState, WorktreeGroupSummary,
 };
 pub use wait::WaitCondition;
 

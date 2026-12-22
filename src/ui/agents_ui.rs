@@ -897,6 +897,9 @@ impl Workspace {
             ControlCommand::AgentPreview(params) => self.preview_agent(params, pending),
             ControlCommand::AgentRestore(params) => self.restore_agent(params, pending),
             ControlCommand::SessionSetState(params) => self.set_session_state(params, pending),
+            ControlCommand::SessionSetWaitingOnOthers(params) => {
+                self.set_waiting_on_others(params, pending);
+            }
             _ => unreachable!("caller filters agent commands"),
         }
     }
@@ -1251,6 +1254,7 @@ impl Workspace {
             started_by: None,
             replaces: None,
             always_on: false,
+            turn_mark: None,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
     }
@@ -1417,6 +1421,10 @@ impl Workspace {
             started_by: record.started_by.clone(),
             replaces: Some(id.to_owned()),
             always_on: record.always_on,
+            // Another conversation in the row starts afresh.
+            turn_mark: record
+                .turn_mark
+                .filter(|_| conversation_id == record.conversation_id),
         };
         self.stop_session_then(id, pending, move |workspace, pending| {
             workspace.launch_session(params, conversation_id, Some(placement), pending);

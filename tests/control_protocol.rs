@@ -3,9 +3,9 @@ use agtk::control::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ControlCommand, ControlResponse, ErrorCode, PROTOCOL_VERSION, PrListParams,
     ProjectRemoveParams, ProjectSetParams, ResponseBody, SessionIdParams, SessionKind,
-    SessionSetStateParams, SessionVisitsParams, ShortcutSetParams, StateHookSetParams,
-    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout, decode_request,
-    decode_response, encode_request, encode_response,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams, ShortcutSetParams,
+    StateHookSetParams, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    control_timeout, decode_request, decode_response, encode_request, encode_response,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -205,6 +205,11 @@ fn every_core_method_decodes_to_a_typed_command() {
             "session.set_state",
             r#"{"sessionId":"claude-1","state":"ready"}"#,
             "SessionSetState",
+        ),
+        (
+            "session.set_waiting_on_others",
+            r#"{"sessionId":"claude-1","reason":"review of PR 7"}"#,
+            "SessionSetWaitingOnOthers",
         ),
         (
             "session.create",
@@ -851,5 +856,53 @@ fn a_nudge_needs_a_short_text() {
             ErrorCode::InvalidParams,
             "{invalid}"
         );
+    }
+}
+
+#[test]
+fn a_waiting_on_others_report_is_one_short_line_and_can_be_taken_back() {
+    let decode = |params: serde_json::Value| {
+        let request = serde_json::json!({
+            "version": 1,
+            "id": "agent",
+            "method": "session.set_waiting_on_others",
+            "params": params,
+        });
+        decode_request(request.to_string().as_bytes()).map(|request| request.command)
+    };
+    let report = |waiting: bool, reason: Option<&str>| {
+        ControlCommand::SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams {
+            session_id: "claude-1".to_owned(),
+            waiting,
+            reason: reason.map(str::to_owned),
+        })
+    };
+    let cases = [
+        (
+            serde_json::json!({"sessionId":"claude-1"}),
+            report(true, None),
+        ),
+        (
+            serde_json::json!({"sessionId":"claude-1","reason":" review of\n PR 7 "}),
+            report(true, Some("review of PR 7")),
+        ),
+        (
+            serde_json::json!({"sessionId":"claude-1","reason":" "}),
+            report(true, None),
+        ),
+        (
+            serde_json::json!({"sessionId":"claude-1","waiting":false}),
+            report(false, None),
+        ),
+    ];
+    for (params, expected) in cases {
+        assert_eq!(decode(params).unwrap(), expected);
+    }
+    for refused in [
+        serde_json::json!({"sessionId":"claude-1","reason":"x".repeat(121)}),
+        serde_json::json!({"sessionId":"claude-1","waiting":false,"reason":"review"}),
+        serde_json::json!({"reason":"review"}),
+    ] {
+        assert!(decode(refused).is_err());
     }
 }

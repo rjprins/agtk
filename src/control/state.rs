@@ -115,6 +115,17 @@ pub struct SessionSummary {
     pub waiting_since: Option<u64>,
     /// The session whose agent started this one through agtk.
     pub started_by: Option<String>,
+    /// The agent's own report that it waits on others, until it gets new work
+    /// or its pull request has news.
+    pub waiting_on_others: Option<WaitingOnOthersSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingOnOthersSummary {
+    pub since: u64,
+    /// What it waits for, when the agent said so.
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

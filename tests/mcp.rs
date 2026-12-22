@@ -6,7 +6,8 @@ use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams,
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
     NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionVisitsParams, SetSessionWorktreeParams, WorktreeCreateParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
+    WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -101,6 +102,7 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "inspect_ui",
             "capture_ui",
             "set_session_state",
+            "set_waiting_on_others",
         ]
     );
 }
@@ -306,6 +308,40 @@ fn parking_and_unparking_map_to_the_typed_local_control_protocol() {
         [
             ControlCommand::SessionPark(session()),
             ControlCommand::SessionUnpark(session()),
+        ]
+    );
+}
+
+#[test]
+fn reporting_a_wait_on_others_maps_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, arguments) in [
+        (8, json!({"sessionId":"claude-1"})),
+        (9, json!({"sessionId":"claude-1","reason":"review of PR 7"})),
+        (10, json!({"sessionId":"claude-1","waiting":false})),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":"set_waiting_on_others","arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let report = |waiting, reason: Option<&str>| {
+        ControlCommand::SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams {
+            session_id: "claude-1".to_owned(),
+            waiting,
+            reason: reason.map(str::to_owned),
+        })
+    };
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            report(true, None),
+            report(true, Some("review of PR 7")),
+            report(false, None),
         ]
     );
 }

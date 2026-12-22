@@ -191,6 +191,7 @@ impl Workspace {
                 | ControlCommand::AgentPreview(_)
                 | ControlCommand::AgentRestore(_)
                 | ControlCommand::SessionSetState(_)
+                | ControlCommand::SessionSetWaitingOnOthers(_)
         ) {
             self.handle_agent_control(pending);
             return;
@@ -509,6 +510,7 @@ impl Workspace {
             | ControlCommand::AgentPreview(_)
             | ControlCommand::AgentRestore(_)
             | ControlCommand::SessionSetState(_)
+            | ControlCommand::SessionSetWaitingOnOthers(_)
             | ControlCommand::SessionOpenMagit(_)
             | ControlCommand::SessionOpenBranchReview(_) => {
                 unreachable!("asynchronous command handled above")

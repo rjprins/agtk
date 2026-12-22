@@ -2,7 +2,7 @@ use super::sidebar::{
     CHANGES_WIDTH_PREFERENCE, SIDEBAR_WIDTH_PREFERENCE, changes_width, sidebar_width,
 };
 use super::*;
-use crate::persist::now_millis;
+use crate::persist::{TurnMark, now_millis};
 use crate::providers::DiscoveryRoots;
 use crate::session::Attachment;
 use std::ffi::OsString;
@@ -721,6 +721,7 @@ impl Workspace {
             });
         let replaces = placement.as_ref().and_then(|p| p.replaces.clone());
         let always_on = placement.as_ref().is_some_and(|p| p.always_on);
+        let turn_mark = placement.and_then(|p| p.turn_mark);
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
         let paths = self.paths.clone();
         let host_binary = self.host_binary.clone();
@@ -750,6 +751,7 @@ impl Workspace {
                 record.position = position;
                 record.started_by = started_by;
                 record.always_on = always_on;
+                record.turn_mark = turn_mark;
                 record.state = SessionState::Reconnecting;
                 store.save_session(&record)?;
                 let mut hook_args: Vec<OsString> = if record.kind == SessionKind::Claude {
@@ -1309,6 +1311,13 @@ impl Workspace {
         started_label.add_css_class("dim-label");
         started_label.set_visible(false);
         mainline.append(&started_label);
+        let wait_label = gtk::Label::new(None);
+        wait_label.set_xalign(0.0);
+        wait_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        wait_label.add_css_class("caption");
+        wait_label.add_css_class("dim-label");
+        wait_label.set_visible(false);
+        mainline.append(&wait_label);
         content.append(&mainline);
         // The caption carries the PR's author and subject; the number is in the tooltip.
         let pr_label = gtk::Label::new(Some("PR"));
@@ -1450,6 +1459,7 @@ impl Workspace {
             caption_line,
             started_label,
             age_label,
+            wait_label,
             state_label,
             park_button,
             park_menu,
@@ -1975,6 +1985,8 @@ pub(super) struct Placement {
     pub(super) replaces: Option<String>,
     /// The one it replaces was marked always on.
     pub(super) always_on: bool,
+    /// Whose move the one this replaces was: a relaunch in itself changes nothing there.
+    pub(super) turn_mark: Option<TurnMark>,
 }
 
 impl Placement {
@@ -1989,6 +2001,7 @@ impl Placement {
             started_by: None,
             replaces: None,
             always_on: false,
+            turn_mark: None,
         }
     }
 
@@ -2003,6 +2016,7 @@ impl Placement {
             started_by: None,
             replaces: None,
             always_on: false,
+            turn_mark: None,
         }
     }
 }

@@ -11,8 +11,9 @@ use agtk::control::{
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
     RenameSessionParams, SendInputParams, SessionIdParams, SessionKind, SessionSetStateParams,
-    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
-    UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
+    ShortcutSetParams, StateHookSetParams, UiShowParams, UiSurface, WorktreeCreateParams,
+    WorktreeListParams, WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -331,6 +332,24 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
             session_id: "claude-7".to_owned(),
         }),
     );
+    for (arguments, waiting, reason) in [
+        (&["claude-7"][..], true, None),
+        (
+            &["claude-7", "--reason", "review of PR 7"][..],
+            true,
+            Some("review of PR 7".to_owned()),
+        ),
+        (&["claude-7", "--clear"][..], false, None),
+    ] {
+        assert_fixture_command(
+            &[&["session", "waiting-on-others"], arguments].concat(),
+            ControlCommand::SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams {
+                session_id: "claude-7".to_owned(),
+                waiting,
+                reason,
+            }),
+        );
+    }
     assert_fixture_command(
         &["nudge", "Back to the review"],
         ControlCommand::NudgePost(NudgePostParams {

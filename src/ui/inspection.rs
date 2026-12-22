@@ -5,6 +5,7 @@ impl Workspace {
     pub(super) fn app_state(&self) -> AppState {
         let selected_session_id = self.selected_session_id();
         let pinned_session_id = self.pinned_session_id();
+        let mut waiting_on_others = self.waiting_on_others_summaries();
         let mut sessions = self
             .sessions
             .borrow()
@@ -27,6 +28,7 @@ impl Workspace {
                 parked_at: session.record.parked_at,
                 waiting_since: session.record.waiting_since,
                 started_by: session.record.started_by.clone(),
+                waiting_on_others: waiting_on_others.remove(id),
             })
             .collect::<Vec<_>>();
         sessions.sort_by(|left, right| (left.position, &left.id).cmp(&(right.position, &right.id)));
@@ -93,6 +95,7 @@ impl Workspace {
             parked_at: session.record.parked_at,
             waiting_since: session.record.waiting_since,
             started_by: session.record.started_by.clone(),
+            waiting_on_others: self.waiting_on_others_summaries().remove(id),
         })
     }
 

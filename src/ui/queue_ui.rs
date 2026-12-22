@@ -12,7 +12,8 @@ use std::time::Instant;
 
 use super::*;
 use crate::azure::PrAttention;
-use crate::persist::{TurnMark, now_millis};
+use crate::control::{SessionSetWaitingOnOthersParams, WaitingOnOthersSummary};
+use crate::persist::{TurnMark, WaitReport, now_millis};
 use crate::providers::AgentProvider;
 
 pub(super) const QUEUE_VIEW_PREFERENCE: &str = "sidebarQueueView";
@@ -60,7 +61,7 @@ impl QueueGroup {
             SessionState::Busy | SessionState::Running | SessionState::Reconnecting
         ) {
             Self::Working
-        } else if let Some(mark) = record.turn_mark.filter(|mark| mark_holds(mark, facts)) {
+        } else if let Some(mark) = standing_mark(record, facts) {
             if mark.on_others {
                 Self::WaitingOnOthers
             } else {
@@ -137,22 +138,30 @@ pub(super) struct PrTurn {
     pub(super) waits_on_others: bool,
     /// When the PR opened or last saw review activity, in Unix milliseconds.
     pub(super) activity_at: u64,
+    pub(super) approvals: usize,
+    /// Votes that wait for the author or reject the PR.
+    pub(super) objections: usize,
     pub(super) is_own: bool,
 }
 
 impl PrTurn {
     /// `has_unseen_review` is review activity the user has not acknowledged.
     pub(super) fn of(pull_request: &AzurePr, has_unseen_review: bool) -> Self {
+        let approvals = pull_request.approvals();
+        let votes = pull_request.reviewer_votes.iter();
+        let objections = votes.filter(|vote| **vote < 0).count();
         let waits_on_others = pull_request.is_own_author
             && pull_request.status == "active"
             && !pull_request.is_draft
             && !has_unseen_review
-            && pull_request.approvals() == 0
-            && !pull_request.reviewer_votes.iter().any(|vote| *vote < 0);
+            && approvals == 0
+            && objections == 0;
         Self {
             id: pull_request.id,
             waits_on_others,
             activity_at: pull_request.created_at.max(pull_request.latest_review_at),
+            approvals,
+            objections,
             is_own: pull_request.is_own_author,
         }
     }
@@ -215,29 +224,56 @@ impl QueueFacts {
     }
 }
 
-/// Whether the user's mark still says whose move it is: it ends once the PR
-/// it was set with saw review activity after it, or left the session, or a
-/// session this one started finished after it.
+/// Whether the mark still says whose move it is: it ends once the PR it was
+/// set with saw review activity after it, or left the session, or a session
+/// this one started finished after it. A vote also ends what an agent reported.
 pub(super) fn mark_holds(mark: &TurnMark, facts: QueueFacts) -> bool {
+    let has_new_vote = |pr: PrTurn| {
+        mark.report.as_ref().is_some_and(|report| {
+            pr.approvals > report.approvals || pr.objections > report.objections
+        })
+    };
     let pr_holds = match mark.pr_id {
         Some(id) => facts
             .pr
-            .is_some_and(|pr| pr.id == id && pr.activity_at <= mark.at),
+            .is_some_and(|pr| pr.id == id && pr.activity_at <= mark.at && !has_new_vote(pr)),
         None => true,
     };
     pr_holds && facts.started_done_at <= mark.at
 }
 
-/// What the user's mark becomes as a session goes to `next`: work for the
-/// agent, or a turn it ends, settles whose move it is again.
-pub(super) fn turn_mark_after(next: SessionState, mark: Option<TurnMark>) -> Option<TurnMark> {
-    match next {
-        SessionState::Busy
-        | SessionState::Running
-        | SessionState::Ready
-        | SessionState::Waiting => None,
-        _ => mark,
-    }
+/// The session's mark, while it says whose move it is. An agent that asks the
+/// user something waits on them, whatever it reported before.
+fn standing_mark(record: &SessionRecord, facts: QueueFacts) -> Option<&TurnMark> {
+    record.turn_mark.as_ref().filter(|mark| {
+        let asks = mark.report.is_some() && record.state == SessionState::Waiting;
+        !asks && mark_holds(mark, facts)
+    })
+}
+
+/// The agent's own report that it waits on others, while it stands.
+fn standing_report(record: &SessionRecord, facts: QueueFacts) -> Option<(&TurnMark, &WaitReport)> {
+    let mark = standing_mark(record, facts)?;
+    Some((mark, mark.report.as_ref()?))
+}
+
+/// What the mark becomes as a session goes from `previous` to `next`. Work for
+/// the agent, or a turn it ends, settles whose move it is again after the
+/// user's mark. An agent reports from within a turn, so its report outlives the
+/// end of that turn, and a question in it, and ends when a new one starts.
+pub(super) fn turn_mark_after(
+    previous: SessionState,
+    next: SessionState,
+    mark: Option<TurnMark>,
+) -> Option<TurnMark> {
+    let works = matches!(next, SessionState::Busy | SessionState::Running);
+    let ends = match &mark {
+        Some(TurnMark {
+            report: Some(_), ..
+        }) => works && previous != SessionState::Waiting,
+        _ => works || matches!(next, SessionState::Ready | SessionState::Waiting),
+    };
+    mark.filter(|_| !ends)
 }
 
 /// When the session began to wait on the user. Records from before agtk
@@ -254,8 +290,8 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
 pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
     match QueueGroup::of(record, facts) {
         QueueGroup::YourTurn | QueueGroup::WaitingOnOthers => {
-            // A mark the user set starts the wait where they handed the move over.
-            match record.turn_mark.filter(|mark| mark_holds(mark, facts)) {
+            // A mark starts the wait where the move was handed over.
+            match standing_mark(record, facts) {
                 Some(mark) => mark.at,
                 None => turn_waiting_since(record).max(facts.news_at()),
             }
@@ -560,11 +596,162 @@ impl Workspace {
                 on_others: group == QueueGroup::WaitingOnOthers,
                 at: now_millis(),
                 pr_id,
+                report: None,
             });
             session.record.clone()
         };
         self.persist_record(record);
         self.refresh_queue();
+    }
+
+    /// Answers `session.set_waiting_on_others`: the agent's report that others
+    /// have the move, or that they no longer do. The user's own mark gives way
+    /// to a report, and stays when the agent takes one back.
+    pub(super) fn set_waiting_on_others(
+        &self,
+        params: SessionSetWaitingOnOthersParams,
+        pending: PendingRequest,
+    ) {
+        let session_id = params.session_id;
+        let record = self
+            .sessions
+            .borrow()
+            .get(&session_id)
+            .map(|session| session.record.clone());
+        let Some(mut record) = record else {
+            let id = pending.request.id.clone();
+            let _ = pending.respond(session_not_found(id, &session_id));
+            return;
+        };
+        let refusal = if !status_ui::is_agent(record.kind) {
+            Some("only an agent's session can wait on others")
+        } else if record.state == SessionState::Exited {
+            Some("session has exited")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            self.report_failure(
+                Some(pending),
+                ErrorCode::OperationRefused,
+                "Could not set whom the session waits on",
+                reason.to_owned(),
+            );
+            return;
+        }
+        if params.waiting {
+            let pr = self.session_pr_turn(&record);
+            record.turn_mark = Some(TurnMark {
+                on_others: true,
+                at: now_millis(),
+                pr_id: pr.map(|pr| pr.id),
+                report: Some(WaitReport {
+                    reason: params.reason,
+                    approvals: pr.map_or(0, |pr| pr.approvals),
+                    objections: pr.map_or(0, |pr| pr.objections),
+                }),
+            });
+        } else {
+            record.turn_mark = record.turn_mark.filter(|mark| mark.report.is_none());
+        }
+        self.save_turn_mark(record);
+        self.refresh_queue();
+        self.respond_session_summary(pending, session_id, "Could not report the session");
+    }
+
+    /// A prompt is new work, also when it reaches the agent within a turn.
+    pub(super) fn end_wait_report(&self, id: &str) {
+        let record = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|session| session.record.clone());
+        let Some(mut record) = record else {
+            return;
+        };
+        if record
+            .turn_mark
+            .as_ref()
+            .is_some_and(|mark| mark.report.is_some())
+        {
+            record.turn_mark = None;
+            self.save_turn_mark(record);
+            self.refresh_queue();
+        }
+    }
+
+    /// An agent often reports right after it opened its PR, before agtk knows
+    /// of it. News on the PR ends that report too, once the PR is linked.
+    pub(super) fn link_wait_report_to_pr(&self, id: &str, pr_id: u64) {
+        let record = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|session| session.record.clone());
+        let Some(mut record) = record else {
+            return;
+        };
+        if let Some(mark) = &mut record.turn_mark
+            && mark.report.is_some()
+            && mark.pr_id.is_none()
+        {
+            mark.pr_id = Some(pr_id);
+            self.save_turn_mark(record);
+        }
+    }
+
+    fn save_turn_mark(&self, record: SessionRecord) {
+        if let Some(session) = self.sessions.borrow_mut().get_mut(&record.id) {
+            session.record.turn_mark.clone_from(&record.turn_mark);
+        }
+        self.persist_record(record);
+    }
+
+    /// The reports of agents that say they wait on others and still do, by session id.
+    pub(super) fn waiting_on_others_summaries(&self) -> HashMap<String, WaitingOnOthersSummary> {
+        let facts = self.queue_facts();
+        self.sessions
+            .borrow()
+            .values()
+            .filter_map(|session| {
+                let record = &session.record;
+                let facts = facts.get(&record.id).copied().unwrap_or_default();
+                let (mark, report) = standing_report(record, facts)?;
+                let summary = WaitingOnOthersSummary {
+                    since: mark.at,
+                    reason: report.reason.clone(),
+                };
+                Some((record.id.clone(), summary))
+            })
+            .collect()
+    }
+
+    /// Answers with the session as it is now. It queues behind the save, so
+    /// the caller observes a durable change.
+    fn respond_session_summary(
+        &self,
+        pending: PendingRequest,
+        session_id: String,
+        failure: &'static str,
+    ) {
+        self.run_io(
+            || Ok(()),
+            move |workspace, _| {
+                let id = pending.request.id.clone();
+                let response = workspace
+                    .session_summary(&session_id)
+                    .and_then(|summary| serde_json::to_value(summary).map_err(|e| e.to_string()));
+                let _ = pending.respond(match response {
+                    Ok(summary) => ControlResponse::success(id, summary),
+                    Err(error) => ControlResponse::failure(
+                        id,
+                        ErrorCode::InternalError,
+                        failure,
+                        Some(serde_json::json!({ "reason": error })),
+                    ),
+                });
+            },
+        );
     }
 
     /// Lets a group header of the queue take a dragged session.
@@ -655,6 +842,12 @@ impl Workspace {
             row.started_label.set_visible(started.is_some());
             row.caption_line.set_visible(started.is_none());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
+            let reason = standing_report(&session.record, facts)
+                .filter(|_| is_queue && group == QueueGroup::WaitingOnOthers)
+                .and_then(|(_, report)| report.reason.as_deref());
+            row.wait_label.set_text(reason.unwrap_or(""));
+            row.wait_label.set_tooltip_text(reason);
+            row.wait_label.set_visible(reason.is_some());
             let shows_age = is_queue && group.shows_age();
             row.age_label.set_visible(shows_age);
             if shows_age {
@@ -919,25 +1112,7 @@ impl Workspace {
             );
             return;
         }
-        // Queue behind the save, so the caller observes a durable park.
-        self.run_io(
-            || Ok(()),
-            move |workspace, _| {
-                let id = pending.request.id.clone();
-                let response = workspace
-                    .session_summary(&session_id)
-                    .and_then(|summary| serde_json::to_value(summary).map_err(|e| e.to_string()));
-                let _ = pending.respond(match response {
-                    Ok(summary) => ControlResponse::success(id, summary),
-                    Err(error) => ControlResponse::failure(
-                        id,
-                        ErrorCode::InternalError,
-                        "Could not report the parked session",
-                        Some(serde_json::json!({ "reason": error })),
-                    ),
-                });
-            },
-        );
+        self.respond_session_summary(pending, session_id, "Could not report the parked session");
     }
 
     /// Stops the session's agent and keeps its row to pick up later. The mark
@@ -1157,7 +1332,7 @@ mod tests {
 
     use super::{
         PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, mark_holds, next_since,
-        queue_rank, row_title, turn_mark_after, waiting_since_after,
+        queue_rank, row_title, standing_report, turn_mark_after, waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1173,7 +1348,7 @@ mod tests {
         }
     }
     use crate::azure::AzurePr;
-    use crate::persist::{SessionRecord, TurnMark};
+    use crate::persist::{SessionRecord, TurnMark, WaitReport};
     use crate::session::{SessionKind, SessionState};
     use std::path::PathBuf;
 
@@ -1351,6 +1526,7 @@ mod tests {
             on_others: true,
             at: 400,
             pr_id: Some(7),
+            report: None,
         });
         assert_eq!(QueueGroup::of(&session, quiet), QueueGroup::WaitingOnOthers);
         assert_eq!(queue_rank(&session, quiet).1, 400);
@@ -1366,6 +1542,7 @@ mod tests {
             on_others: true,
             at: 400,
             pr_id: None,
+            report: None,
         });
         assert_eq!(
             QueueGroup::of(&colleague, NONE),
@@ -1383,6 +1560,7 @@ mod tests {
             on_others: false,
             at: 400,
             pr_id: Some(7),
+            report: None,
         });
         assert_eq!(QueueGroup::of(&session, waiting), QueueGroup::YourTurn);
     }
@@ -1432,6 +1610,7 @@ mod tests {
             on_others: true,
             at: 400,
             pr_id: None,
+            report: None,
         });
         let mut facts = NONE;
         facts.add_started(&review);
@@ -1444,18 +1623,120 @@ mod tests {
             on_others: true,
             at: 1,
             pr_id: None,
+            report: None,
         });
-        for state in [
-            SessionState::Busy,
-            SessionState::Running,
-            SessionState::Ready,
-            SessionState::Waiting,
+        for (previous, next) in [
+            (SessionState::Idle, SessionState::Busy),
+            (SessionState::Idle, SessionState::Running),
+            (SessionState::Busy, SessionState::Ready),
+            (SessionState::Busy, SessionState::Waiting),
         ] {
-            assert_eq!(turn_mark_after(state, mark), None);
+            assert_eq!(turn_mark_after(previous, next, mark.clone()), None);
         }
         // Looking at the session turns Ready into Idle: that is no move.
-        assert_eq!(turn_mark_after(SessionState::Idle, mark), mark);
-        assert_eq!(turn_mark_after(SessionState::Exited, mark), mark);
+        for next in [SessionState::Idle, SessionState::Exited] {
+            assert_eq!(
+                turn_mark_after(SessionState::Ready, next, mark.clone()),
+                mark
+            );
+        }
+    }
+
+    fn reported(pr_id: Option<u64>) -> TurnMark {
+        TurnMark {
+            on_others: true,
+            at: 400,
+            pr_id,
+            report: Some(WaitReport {
+                reason: Some("review of PR 7".to_owned()),
+                ..WaitReport::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn an_agents_report_outlives_its_turn_and_moves_the_session_right_away() {
+        // It reports while it works: until the turn ends it is still at work.
+        let mut session = agent("a", SessionState::Busy);
+        session.turn_mark = Some(reported(None));
+        assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::Working);
+        // The end of the turn moves it, before the user saw that turn.
+        for next in [SessionState::Ready, SessionState::Idle] {
+            session.turn_mark = turn_mark_after(session.state, next, session.turn_mark.take());
+            session.state = next;
+            assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::WaitingOnOthers);
+        }
+        assert_eq!(queue_rank(&session, NONE).1, 400);
+        assert!(standing_report(&session, NONE).is_some());
+        // New work ends it, and the next turn is the user's to read.
+        for (previous, next) in [
+            (SessionState::Idle, SessionState::Busy),
+            (SessionState::Ready, SessionState::Busy),
+        ] {
+            assert_eq!(
+                turn_mark_after(previous, next, session.turn_mark.clone()),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_in_the_turn_is_the_users_and_leaves_the_report() {
+        let mut session = agent("a", SessionState::Busy);
+        session.turn_mark = Some(reported(None));
+        session.turn_mark = turn_mark_after(
+            SessionState::Busy,
+            SessionState::Waiting,
+            session.turn_mark.take(),
+        );
+        session.state = SessionState::Waiting;
+        assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::YourTurn);
+        assert_eq!(standing_report(&session, NONE), None);
+        // The user allows the tool call, and the same turn goes on to its end.
+        for next in [SessionState::Busy, SessionState::Ready] {
+            session.turn_mark = turn_mark_after(session.state, next, session.turn_mark.take());
+            session.state = next;
+        }
+        assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::WaitingOnOthers);
+    }
+
+    #[test]
+    fn news_on_the_pr_ends_an_agents_report() {
+        let mut session = agent("a", SessionState::Idle);
+        // The reviewer asked for changes before the report: it still waits.
+        session.turn_mark = Some(TurnMark {
+            report: Some(WaitReport {
+                reason: None,
+                approvals: 0,
+                objections: 1,
+            }),
+            ..reported(Some(7))
+        });
+        let group = |pr: &AzurePr| QueueGroup::of(&session, with_pr(PrTurn::of(pr, false)));
+        assert_eq!(group(&own_pr(&[-5])), QueueGroup::WaitingOnOthers);
+        // The reviewer resets that vote: nothing to act on yet.
+        let mut cleared = own_pr(&[0]);
+        cleared.is_draft = true;
+        assert_eq!(group(&cleared), QueueGroup::WaitingOnOthers);
+        // An approval, another vote against it, or a comment is news.
+        assert_eq!(group(&own_pr(&[10])), QueueGroup::YourTurn);
+        assert_eq!(group(&own_pr(&[-5, -10])), QueueGroup::YourTurn);
+        let mut commented = own_pr(&[-5]);
+        commented.latest_review_at = 500;
+        assert_eq!(group(&commented), QueueGroup::YourTurn);
+        // Once closed, the PR leaves the session.
+        assert_eq!(QueueGroup::of(&session, NONE), QueueGroup::YourTurn);
+    }
+
+    #[test]
+    fn a_finished_started_session_ends_an_agents_report() {
+        let mut review = agent("review", SessionState::Ready);
+        review.waiting_since = Some(500);
+        let mut facts = NONE;
+        facts.add_started(&review);
+        let mut lead = agent("lead", SessionState::Idle);
+        lead.turn_mark = Some(reported(None));
+        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::YourTurn);
     }
 
     #[test]

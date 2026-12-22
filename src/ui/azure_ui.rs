@@ -718,6 +718,9 @@ impl Workspace {
             self.save_session_pr_cache();
             pull_request = Some(found);
         }
+        if let Some(pull_request) = &pull_request {
+            self.link_wait_report_to_pr(id, pull_request.id);
+        }
         for row in &rows {
             let (caption, button, dot, approved) = (
                 &row.worktree_label,

@@ -317,6 +317,9 @@ impl<B: ControlBackend> McpServer<B> {
                 return Ok(ToolOutput::Capture { value, data });
             }
             "set_session_state" => ControlCommand::SessionSetState(parse_args(arguments)?),
+            "set_waiting_on_others" => {
+                ControlCommand::SessionSetWaitingOnOthers(parse_args(arguments)?)
+            }
             _ => return Err(format!("unknown agtk tool: {name}")),
         };
         let value = self.backend.call(command)?;
@@ -1151,13 +1154,26 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "set_session_state",
             "Set readiness",
-            "Mark an exact agent session busy, ready, waiting, or idle through the trusted local callback.",
+            "Mark an exact agent session busy, ready, waiting, or idle through the trusted local callback. waiting means waiting for the user; when others have the next step, use set_waiting_on_others.",
             schema(
                 &[
                     ("sessionId", string()),
                     ("state", enum_values(&["busy", "ready", "waiting", "idle"])),
                 ],
                 &["sessionId", "state"],
+            ),
+        ),
+        tool(
+            "set_waiting_on_others",
+            "Report that a session waits on others",
+            "Report that the next step in your session is someone else's: reviewers, another team, another session. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. When the turn ends, the session goes to Waiting on Others in the user's queue right away instead of to Your Turn, so do not use it when your last message has a question or a decision for the user. reason says in a few words what you wait for, at most 120 characters, such as \"review of PR 1234\"; the session's row shows it. The report lasts until the session gets new work, or its pull request has a new comment, approval or vote against it or closes, or an agent it started finishes; report again after a new turn when you still wait. The user can drag the session back. Give waiting false to take the report back. list_sessions gives a report that stands as waitingOnOthers, with since and reason.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    ("waiting", json!({"type":"boolean","default":true})),
+                    ("reason", json!({"type":"string","maxLength":120})),
+                ],
+                &["sessionId"],
             ),
         ),
     ]

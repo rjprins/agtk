@@ -476,6 +476,8 @@ struct SessionRow {
     started_label: gtk::Label,
     /// How long the session has waited, in the Queue view only.
     age_label: gtk::Label,
+    /// What the agent says it waits for, under the caption, in the Queue view only.
+    wait_label: gtk::Label,
     state_label: gtk::Label,
     /// Parks the session, or resumes it once parked; hidden for sessions that cannot be.
     park_button: gtk::Button,

@@ -65,6 +65,10 @@ fn application_state_has_a_stable_machine_readable_shape() {
             parked_at: None,
             waiting_since: None,
             started_by: None,
+            waiting_on_others: Some(agtk::control::WaitingOnOthersSummary {
+                since: 5,
+                reason: Some("review of PR 7".to_owned()),
+            }),
             id: "shell-1".to_owned(),
             name: "Shell 1".to_owned(),
             kind: SessionKind::Shell,
@@ -136,7 +140,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "position": 0,
                 "parkedAt": null,
                 "waitingSince": null,
-                "startedBy": null
+                "startedBy": null,
+                "waitingOnOthers": {"since": 5, "reason": "review of PR 7"}
             }],
             "attention": { "count": 0 }
         })

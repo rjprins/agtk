@@ -54,7 +54,8 @@ pub struct SessionRecord {
     /// session leaves it alone; only new work for the agent moves it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_since: Option<u64>,
-    /// The user's own call, from dragging the session in the queue, on whose move it is.
+    /// Whose move it is, as the user said by dragging the session in the queue
+    /// or its agent reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_mark: Option<TurnMark>,
     /// The session whose agent started this one through agtk, such as a review
@@ -67,19 +68,39 @@ pub struct SessionRecord {
     pub always_on: bool,
 }
 
-/// Whose move a session is, as the user set it by hand. It lasts until the
-/// agent gets work or ends a turn, or until its pull request has news.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Whose move a session is, as the user set it by hand or its agent reported.
+/// The newest of the two counts. The user's lasts until the agent gets work or
+/// ends a turn, the agent's until it gets new work; news on the session's pull
+/// request ends both.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnMark {
-    /// True when the user handed the session to others, false when they took it back.
+    /// True when the session was handed to others, false when the user took it back.
     pub on_others: bool,
-    /// When they did, in Unix milliseconds.
+    /// When that was, in Unix milliseconds.
     pub at: u64,
     /// The pull request linked to the session then: its review activity after
     /// `at`, or its closing, ends the mark.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_id: Option<u64>,
+    /// Set when the session's agent reported this, not the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<WaitReport>,
+}
+
+/// An agent's own report that it waits on others.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitReport {
+    /// What it waits for, in the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The approvals on the pull request at the report. One more is news.
+    #[serde(default)]
+    pub approvals: usize,
+    /// The votes against it at the report. One more is news.
+    #[serde(default)]
+    pub objections: usize,
 }
 
 impl SessionRecord {
