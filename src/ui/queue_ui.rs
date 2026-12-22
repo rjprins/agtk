@@ -241,13 +241,17 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
     }
 }
 
-/// The Queue view's order: by group, then the longest waiting first.
+/// The Queue view's order: by group, then the longest waiting first. Parked
+/// sessions wait on nothing, so there the last one parked comes first.
 pub(super) fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {
-    (
-        QueueGroup::of(record, facts),
-        queue_since(record, facts),
-        record.position,
-    )
+    let group = QueueGroup::of(record, facts);
+    let since = queue_since(record, facts);
+    let order = if group == QueueGroup::Parked {
+        u64::MAX - since
+    } else {
+        since
+    };
+    (group, order, record.position)
 }
 
 /// What `waiting_since` becomes as a session goes from `previous` to `next`.
@@ -1116,6 +1120,21 @@ mod tests {
         ranks.sort();
         let order = ranks.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
         assert_eq!(order, ["old", "recent", "busy"]);
+    }
+
+    #[test]
+    fn the_last_parked_session_comes_first() {
+        let parked = |id: &str, at: u64| SessionRecord {
+            parked_at: Some(at),
+            ..agent(id, SessionState::Exited)
+        };
+        let busy = agent("busy", SessionState::Busy);
+        let mut ranks = [&parked("old", 100), &parked("recent", 200), &busy]
+            .map(|record| (queue_rank(record, NONE), record.id.clone()))
+            .to_vec();
+        ranks.sort();
+        let order = ranks.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
+        assert_eq!(order, ["busy", "recent", "old"]);
     }
 
     fn own_pr(votes: &[i64]) -> AzurePr {
