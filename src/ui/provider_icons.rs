@@ -111,12 +111,12 @@ pub(super) fn brand_icon() -> gtk::Image {
 
 /// The merge sign on the button of a merged PR, in the button's text color.
 pub(super) fn pr_merged_mark() -> gtk::DrawingArea {
-    const SIZE: i32 = 10;
+    // The sign is as wide as it is high; the rest is the gap to the letters.
     let mark = gtk::DrawingArea::builder()
-        .content_width(SIZE)
-        .content_height(SIZE)
+        .content_width(12)
+        .content_height(10)
         .build();
-    mark.set_draw_func(|mark, cr, width, _| {
+    mark.set_draw_func(|mark, cr, _, height| {
         let color = mark.color();
         cr.set_source_rgba(
             color.red().into(),
@@ -125,7 +125,7 @@ pub(super) fn pr_merged_mark() -> gtk::DrawingArea {
             color.alpha().into(),
         );
         // Drawn on a grid of 16: a branch from the top left that joins at the right.
-        let scale = f64::from(width) / 16.0;
+        let scale = f64::from(height) / 16.0;
         cr.scale(scale, scale);
         cr.set_line_width(1.8);
         cr.set_line_cap(gtk::cairo::LineCap::Round);

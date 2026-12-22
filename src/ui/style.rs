@@ -302,7 +302,8 @@ button.brief-action.image-button.success {
   margin-left: -11px;
   color: var(--success-color);
 }
-.pr-merged-mark { margin-left: -12px; }
+/* As far left as it is wide, and up to the middle of the capitals. */
+.pr-merged-mark { margin-left: -12px; margin-bottom: 1px; }
 .pr-update-open {
   padding: 6px;
 }
