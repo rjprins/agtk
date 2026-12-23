@@ -6274,12 +6274,12 @@ fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
     }
 }
 
-/// A TUI that takes the mouse, shows a file path, and writes the mouse reports
-/// it gets to the file in its first argument.
+/// A TUI that takes the mouse, shows a file path and a URL, and writes the mouse
+/// reports and other input it gets to the file in its first argument.
 const MOUSE_REPORTING_TUI: &str = r#"
 import os, sys, tty
 tty.setraw(0)
-os.write(1, b"\x1b[?1000h\x1b[?1002h\x1b[?1006hlinked.rs is the file\r\n__READY__")
+os.write(1, b"\x1b[?1000h\x1b[?1002h\x1b[?1006hlinked.rs is the file\r\nhttps://example.com/a?b=1 is the link\r\n__READY__")
 with open(sys.argv[1], "ab", buffering=0) as received:
     while data := os.read(0, 4096):
         received.write(data)
@@ -6371,12 +6371,13 @@ fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
         );
         thread::sleep(Duration::from_millis(40));
     };
-    // The start of the terminal's first line, where the path is.
+    // Inside the path on the terminal's first line. Not on its first character:
+    // VTE finds no link in the screen's first cell after a hover over an empty line.
     let first_line = || {
         let inspection = app.request("ui.inspect", json!({}));
         let bounds = &find(&inspection["root"], "terminal-pane").unwrap()["bounds"];
         (
-            bounds["x"].as_f64().unwrap() + 14.0,
+            bounds["x"].as_f64().unwrap() + 44.0,
             bounds["y"].as_f64().unwrap() + 14.0,
         )
     };
@@ -6392,7 +6393,12 @@ fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
     // Presses and releases of the left button, from the SGR mouse reports.
     let clicks = || {
         let reports = std::fs::read_to_string(&reports).unwrap_or_default();
-        let reports: Vec<&str> = reports.split("\x1b[<").skip(1).collect();
+        // A report ends at its first M or m; pasted text may follow it.
+        let reports: Vec<&str> = reports
+            .split("\x1b[<")
+            .skip(1)
+            .filter_map(|report| report.split_inclusive(['M', 'm']).next())
+            .collect();
         let count = |end: char| {
             reports
                 .iter()
@@ -6457,6 +6463,53 @@ fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
         "the program saw no drag"
     );
     assert!(!file_tab_open(), "a drag opened the link");
+
+    // A right-click shows a menu instead, which the program does not see. The
+    // copied text comes back when pasted, so the terminal has the keys again.
+    let right_click = || {
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((273_i32, down).to_variant()));
+            thread::sleep(Duration::from_millis(40));
+        }
+        thread::sleep(Duration::from_millis(400));
+    };
+    let tap = |codes: &[u32]| {
+        for code in codes {
+            call("NotifyKeyboardKeycode", Some((*code, true).to_variant()));
+        }
+        for code in codes.iter().rev() {
+            call("NotifyKeyboardKeycode", Some((*code, false).to_variant()));
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    let (ctrl, shift, v) = (29, 42, 47);
+    // The first key only wakes the virtual keyboard.
+    tap(&[shift]);
+    for (line, copied) in [(0.0, "linked.rs"), (19.0, "https://example.com/a?b=1")] {
+        move_to_link();
+        call(
+            "NotifyPointerMotionRelative",
+            Some((0.0_f64, line).to_variant()),
+        );
+        right_click();
+        // Copy is the second entry.
+        call(
+            "NotifyPointerMotionRelative",
+            Some((0.0_f64, 56.0_f64).to_variant()),
+        );
+        button(true);
+        button(false);
+        thread::sleep(Duration::from_millis(400));
+        tap(&[ctrl, shift, v]);
+        let received = std::fs::read_to_string(&reports).unwrap();
+        assert!(received.contains(copied), "no {copied} in {received:?}");
+        assert!(
+            !received.contains("\x1b[<2;"),
+            "the program saw a right-click"
+        );
+    }
+    assert_eq!(clicks(), after(3), "the program saw a click in the menu");
+    assert!(!file_tab_open(), "copying opened the link");
 
     // A plain click, with a little travel as a hand makes, opens the file in
     // agtk, and the program never sees it. Each step above also shows that

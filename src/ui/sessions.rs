@@ -1111,6 +1111,61 @@ impl Workspace {
                 );
             },
         );
+        // A right-click on a link offers to copy it. The terminal never sees that
+        // click, as a program that takes the mouse would act on it too.
+        let menu_click = gtk::GestureClick::new();
+        menu_click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        menu_click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let workspace = self.clone();
+        menu_click.connect_pressed(move |gesture, _, x, y| {
+            let Some(terminal) = gesture.widget().and_downcast::<vte::Terminal>() else {
+                return;
+            };
+            if let Some((text, tag)) = link_at(&terminal, x, y, url_tag, file_tag) {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                workspace.terminal_window(&terminal).show_link_menu(
+                    &terminal,
+                    text,
+                    tag == file_tag,
+                    (x, y),
+                );
+            }
+        });
+        terminal.add_controller(menu_click);
+    }
+
+    /// The menu of a link in terminal output.
+    fn show_link_menu(
+        &self,
+        terminal: &vte::Terminal,
+        text: String,
+        is_file_path: bool,
+        (x, y): (f64, f64),
+    ) {
+        let path = linked_path(&text, is_file_path);
+        // The same words as the menu GTK gives the links in the reader.
+        let (open_label, copy_label) = match path {
+            Some(_) => ("Open File", "Copy Path"),
+            None => ("Open Link", "Copy Link Address"),
+        };
+        let menu = gio::Menu::new();
+        menu.append(Some(open_label), Some("link.open"));
+        menu.append_item(&menus::targeted_item(
+            copy_label,
+            "win.copy-text",
+            path.as_deref().unwrap_or(&text),
+        ));
+        let popover = menus::context_menu(terminal, &menu, x, y);
+        let open = gio::SimpleAction::new("open", None);
+        let workspace = self.clone();
+        let link_terminal = terminal.clone();
+        open.connect_activate(move |_, _| {
+            workspace.open_link(&link_terminal, &text, is_file_path, false);
+        });
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&open);
+        popover.insert_action_group("link", Some(&actions));
+        popover.popup();
     }
 
     /// Opens a link from terminal output; files go to Emacs when `in_emacs` is set,
@@ -1781,6 +1836,19 @@ pub(super) fn terminal_file_bases(
         }
     }
     bases
+}
+
+/// The path that a link to a file names, with its line and column when it has
+/// them. None for a link to anything else.
+fn linked_path(text: &str, is_file_path: bool) -> Option<String> {
+    if is_file_path {
+        let link = crate::file_links::parse_link(text)?;
+        return Some(reader_ui::path_href(&link.path, link.line, link.column));
+    }
+    let path = text
+        .starts_with("file://")
+        .then(|| gio::File::for_uri(text).path())??;
+    Some(path.to_string_lossy().into_owned())
 }
 
 /// The hyperlink or matched link text under a point, with the tag of the pattern that matched.
@@ -2494,6 +2562,16 @@ mod tests {
         assert!(super::is_click((10.0, 10.0), (10.0, 10.0)));
         assert!(super::is_click((10.0, 10.0), (12.0, 13.0)));
         assert!(!super::is_click((10.0, 10.0), (30.0, 10.0)));
+    }
+
+    #[test]
+    fn copying_a_file_link_gives_its_path_and_a_web_link_stays_whole() {
+        let path = |text, is_file_path| super::linked_path(text, is_file_path);
+
+        assert_eq!(path("src/a.rs:3:7", true).unwrap(), "src/a.rs:3:7");
+        assert_eq!(path("a.py\", line 12", true).unwrap(), "a.py:12");
+        assert_eq!(path("file:///r/a%20b.rs", false).unwrap(), "/r/a b.rs");
+        assert_eq!(path("https://x.y/a?b=1", false), None);
     }
 
     #[test]

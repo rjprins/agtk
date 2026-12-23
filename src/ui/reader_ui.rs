@@ -1817,7 +1817,7 @@ fn shell_command(code: &str) -> Option<String> {
 
 /// The href of a link to a file found in the conversation, in the form
 /// `file_links::parse_link` reads back.
-fn path_href(path: &str, line: Option<u32>, column: Option<u32>) -> String {
+pub(super) fn path_href(path: &str, line: Option<u32>, column: Option<u32>) -> String {
     match (line, column) {
         (Some(line), Some(column)) => format!("{path}:{line}:{column}"),
         (Some(line), None) => format!("{path}:{line}"),

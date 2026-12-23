@@ -109,6 +109,24 @@ pub(super) fn targeted_item(label: &str, action: &str, target: &str) -> gio::Men
     item
 }
 
+/// A context menu at a point in `parent`, ready to pop up. It goes away once closed.
+pub(super) fn context_menu(
+    parent: &impl IsA<gtk::Widget>,
+    menu: &gio::Menu,
+    x: f64,
+    y: f64,
+) -> gtk::PopoverMenu {
+    let popover = gtk::PopoverMenu::from_model(Some(menu));
+    popover.set_parent(parent);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|popover| {
+        let popover = popover.clone();
+        glib::idle_add_local_once(move || popover.unparent());
+    });
+    popover
+}
+
 /// Right-clicking `widget` opens the same menu as its overflow button.
 pub(super) fn open_menu_on_right_click(widget: &impl IsA<gtk::Widget>, button: &gtk::MenuButton) {
     let click = gtk::GestureClick::builder()

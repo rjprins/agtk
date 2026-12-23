@@ -259,15 +259,7 @@ impl FileExplorer {
                 "win.copy-text",
                 &node.display_path(),
             ));
-            let popover = gtk::PopoverMenu::from_model(Some(&menu));
-            popover.set_parent(&view);
-            popover.set_has_arrow(false);
-            popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-            popover.connect_closed(|popover| {
-                let popover = popover.clone();
-                glib::idle_add_local_once(move || popover.unparent());
-            });
-            popover.popup();
+            menus::context_menu(&view, &menu, x, y).popup();
         });
         view.add_controller(click);
     }
