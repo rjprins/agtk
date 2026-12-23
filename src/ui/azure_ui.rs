@@ -1789,9 +1789,7 @@ impl Workspace {
         let number = gtk::Button::with_label(&format!("#{}", pull_request.id));
         number.add_css_class("flat");
         number.add_css_class("accent");
-        if !pull_request.is_own_author {
-            number.add_css_class("pr-of-others");
-        }
+        show_pr_owner(&number, pull_request);
         number.set_valign(gtk::Align::Center);
         number.set_tooltip_text(Some(
             "Open in Azure DevOps and mark current attention viewed",
@@ -2480,19 +2478,25 @@ fn settle_linked_prs(
         .collect()
 }
 
-/// Fills a PR button while the PR is out for review, and gives it another
-/// color when someone else wrote the PR.
+/// Fills a PR button while the PR is out for review, in the color of its owner.
 fn show_pr_style(button: &gtk::Button, pull_request: &AzurePr) {
-    for (class, applies) in [
-        ("pr-in-review", pull_request.is_in_review()),
-        ("pr-of-others", !pull_request.is_own_author),
-    ] {
-        if applies {
-            button.add_css_class(class);
-        } else {
-            button.remove_css_class(class);
-        }
+    show_pr_owner(button, pull_request);
+    if pull_request.is_in_review() {
+        button.add_css_class("pr-in-review");
+    } else {
+        button.remove_css_class("pr-in-review");
     }
+}
+
+/// Gives a PR button the color that says whether the user wrote the PR.
+fn show_pr_owner(button: &gtk::Button, pull_request: &AzurePr) {
+    let (class, other) = if pull_request.is_own_author {
+        ("pr-own", "pr-of-others")
+    } else {
+        ("pr-of-others", "pr-own")
+    };
+    button.add_css_class(class);
+    button.remove_css_class(other);
 }
 
 /// The sidebar caption for a session's PR: the subject, led by the author unless it is yours.

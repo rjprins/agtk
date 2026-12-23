@@ -144,13 +144,19 @@ quota-chart.warning { color: var(--warning-color); }
 /* Narrow trailing controls, so the session title gets the room. The PR button keeps
    enough left padding for its approved or merged mark. */
 .session-row > button.session-pr { min-width: 0; min-height: 18px; padding: 2px 11px 2px 13px; }
-/* Someone else's PR is purple, which no theme has as its accent. The text color mixes in
-   the window's, so it reads on light and dark. */
-button.pr-of-others {
-  --accent-bg-color: #9141ac;
+/* The color says whose PR it is: yours is blue, in every theme and whatever the desktop's
+   accent, and someone else's is gray. Green, amber and red are for what a session does. */
+button.pr-own {
+  --accent-bg-color: #1c71d8;
   --accent-fg-color: white;
-  --accent-color: color-mix(in srgb, #9141ac 60%, var(--window-fg-color));
+  --accent-color: oklab(from #1c71d8 var(--standalone-color-oklab));
 }
+button.pr-of-others {
+  --accent-bg-color: color-mix(in srgb, var(--window-fg-color) 16%, transparent);
+  --accent-fg-color: var(--window-fg-color);
+  --accent-color: color-mix(in srgb, var(--window-fg-color) 75%, transparent);
+}
+button.pr-own .attention-dot, button.pr-of-others .attention-dot { background: var(--accent-color); }
 /* A PR that is out for review stands out; a draft or a merged one is plain text. */
 button.pr-in-review { background: var(--accent-bg-color); color: var(--accent-fg-color); }
 button.pr-in-review:hover { background: color-mix(in srgb, var(--accent-bg-color) 85%, var(--accent-fg-color)); }
