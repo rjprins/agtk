@@ -1220,7 +1220,7 @@ impl Workspace {
                     "its agent is still stopping; try again in a moment".to_owned(),
                 );
             } else {
-                self.relaunch_agent(&session_id, record.conversation_id, Some(pending));
+                self.relaunch_agent(&session_id, record.conversation_id, false, Some(pending));
             }
             return;
         }

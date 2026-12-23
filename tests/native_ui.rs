@@ -6456,6 +6456,173 @@ fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn a_session_the_user_resumes_gets_the_keyboard() {
+    use glib::variant::ToVariant;
+
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::new();
+    app.stop();
+    // Maximized, so window coordinates are pointer coordinates.
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference(
+            "windowSize",
+            &json!({"width":1000,"height":700,"maximized":true}),
+        )
+        .unwrap();
+    app.start();
+    let create = |name: &str, kind: &str| {
+        app.request(
+            "session.create",
+            json!({
+                "kind":kind,"command":"/bin/sh","args":["-c","exec sleep 60"],
+                "cwd":app.directory.path(),"name":name
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let main = create("main", "custom");
+    let agent = create("agent", "codex");
+    app.request(
+        "session.set_state",
+        json!({"sessionId":agent,"state":"idle","conversationId":"codex-conv-1"}),
+    );
+    app.request("session.select", json!({"sessionId":main}));
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let pause = |millis: u64| thread::sleep(Duration::from_millis(millis));
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    let click = |(x, y): (f64, f64)| {
+        for motion in [(-10000.0, -10000.0), (x, y)] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+            pause(20);
+        }
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        }
+    };
+    // The agent gets another id each time it starts.
+    let agent_in = |state: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let reply = app.request("app.get_state", json!({}));
+            let sessions = reply["sessions"].as_array().unwrap();
+            if let Some(session) = sessions
+                .iter()
+                .find(|session| session["name"] == "agent" && session["state"] == state)
+            {
+                return session["id"].as_str().unwrap().to_owned();
+            }
+            assert!(Instant::now() < deadline, "no {state} agent: {reply}");
+            pause(30);
+        }
+    };
+    let selected = || app.request("app.get_state", json!({}))["selectedSessionId"].clone();
+    const SHIFT: u32 = 42;
+    const ENTER: u32 = 28;
+    const A: u32 = 30;
+    const B: u32 = 48;
+
+    // The first click only activates the window, and the first key is lost.
+    pause(500);
+    click((700.0, 400.0));
+    pause(300);
+    tap(SHIFT);
+
+    // The play button on the row of a session that is not selected.
+    app.request("session.park", json!({"sessionId":agent}));
+    let parked = agent_in("exited");
+    assert_eq!(selected(), main.as_str());
+    pause(300);
+    let inspection = app.request("ui.inspect", json!({}));
+    let play = &find(&inspection["root"], &format!("session-park-{parked}")).unwrap()["bounds"];
+    let bound = |name: &str| play[name].as_f64().unwrap();
+    click((
+        bound("x") + bound("width") / 2.0,
+        bound("y") + bound("height") / 2.0,
+    ));
+    let resumed = agent_in("idle");
+    app.wait_text(&resumed, "__RESTORE_ARGS_resume_codex-conv-1__");
+    assert_eq!(selected(), resumed.as_str());
+    tap(A);
+    tap(ENTER);
+    app.wait_text(&resumed, "__INPUT_a__");
+
+    // Enter in the terminal of the selected session.
+    app.request("session.park", json!({"sessionId":resumed}));
+    app.wait_text(&agent_in("exited"), "Press Enter to resume");
+    tap(ENTER);
+    let resumed = agent_in("idle");
+    app.wait_text(&resumed, "__RESTORE_ARGS_resume_codex-conv-1__");
+    assert_eq!(selected(), resumed.as_str());
+    tap(B);
+    tap(ENTER);
+    app.wait_text(&resumed, "__INPUT_b__");
+
+    // A script that resumes it leaves the user where they are.
+    app.request("session.park", json!({"sessionId":resumed}));
+    let parked = agent_in("exited");
+    app.request("session.select", json!({"sessionId":main}));
+    app.request("session.unpark", json!({"sessionId":parked}));
+    let resumed = agent_in("idle");
+    assert_eq!(selected(), main.as_str());
+
+    call("Stop", None);
+    for id in [&main, &resumed] {
+        app.request("session.close", json!({"sessionId":id}));
+    }
+}
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
     use glib::variant::ToVariant;
 

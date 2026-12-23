@@ -694,6 +694,7 @@ impl Workspace {
             });
         // A relaunched pinned session goes back to its panel, not to the main area.
         let pin = placement.as_ref().is_some_and(|p| p.pin);
+        let focus_pinned = pin && placement.as_ref().is_some_and(|p| p.select);
         // In focus mode a new session shows; one that replaces a hidden one stays hidden.
         let join_focus = !placement.as_ref().is_some_and(|p| p.hidden);
         // A background launch still fills an empty view, so the first row shows.
@@ -904,6 +905,9 @@ impl Workspace {
                         Ok(()) => {
                             if pin {
                                 workspace.pin_session(&id, false);
+                            }
+                            if focus_pinned {
+                                workspace.focus_pinned_session();
                             }
                             let terminal = workspace
                                 .sessions
@@ -1599,7 +1603,9 @@ impl Workspace {
                 && matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
                 && !modifiers.intersects(gtk::accelerator_get_default_mod_mask())
             {
-                resume_workspace.resume_exited_session(&resume_id);
+                resume_workspace
+                    .session_window(&resume_id)
+                    .resume_exited_session(&resume_id);
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -1978,6 +1984,7 @@ fn wheel_events(
 pub(super) struct Placement {
     /// `None` appends the row after the last one.
     pub(super) position: Option<i64>,
+    /// Takes the selection and the keyboard, in its panel when it is pinned.
     pub(super) select: bool,
     /// Takes over the right sidebar's panel from the pinned session it replaces.
     pub(super) pin: bool,

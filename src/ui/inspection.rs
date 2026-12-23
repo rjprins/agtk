@@ -142,6 +142,16 @@ impl Workspace {
                             children: Vec::new(),
                         },
                         UiNode {
+                            id: format!("session-park-{id}"),
+                            role: "button".to_owned(),
+                            label: row.park_button.tooltip_text().map(String::from),
+                            is_visible: row.park_button.is_visible(),
+                            is_enabled: row.park_button.is_sensitive(),
+                            is_selected: false,
+                            bounds: widget_bounds(&row.park_button, &self.window),
+                            children: Vec::new(),
+                        },
+                        UiNode {
                             id: format!("session-pr-{id}"),
                             role: "button".to_owned(),
                             label: self

@@ -981,7 +981,8 @@ impl Workspace {
             .collect()
     }
 
-    /// Starts an exited agent's conversation again in place of its row.
+    /// Starts an exited agent's conversation again in place of its row, and
+    /// goes to it: the user asked for this one to work with it.
     pub(super) fn resume_exited_session(&self, id: &str) {
         let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
             return;
@@ -999,7 +1000,7 @@ impl Workspace {
             );
             return;
         };
-        self.relaunch_agent(id, Some(conversation_id), None);
+        self.relaunch_agent(id, Some(conversation_id), true, None);
     }
 
     /// Restarts an agent in its row, so an updated CLI takes over. A working
@@ -1370,7 +1371,7 @@ impl Workspace {
                         if only_idle && !idle {
                             continue;
                         }
-                        workspace.relaunch_agent(&id, conversation_id, pending.take());
+                        workspace.relaunch_agent(&id, conversation_id, false, pending.take());
                     }
                     if let Some(pending) = pending {
                         respond_failure(
@@ -1392,11 +1393,14 @@ impl Workspace {
     }
 
     /// Stops an agent and starts it again in its row with the same name, place
-    /// and launch flags, resuming `conversation_id` when there is one.
+    /// and launch flags, resuming `conversation_id` when there is one. With
+    /// `take_focus` it gets the selection and the keyboard; without, it only
+    /// keeps the selection it had.
     pub(super) fn relaunch_agent(
         &self,
         id: &str,
         conversation_id: Option<String>,
+        take_focus: bool,
         pending: Option<PendingRequest>,
     ) {
         let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
@@ -1426,7 +1430,7 @@ impl Workspace {
         };
         let placement = super::sessions::Placement {
             position: Some(record.position),
-            select: self.selected_session_id().as_deref() == Some(id),
+            select: take_focus || self.selected_session_id().as_deref() == Some(id),
             pin: self.is_pinned(id),
             hidden: self.focus_hides(id),
             unattended: false,
