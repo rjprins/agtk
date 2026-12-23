@@ -28,10 +28,10 @@ pub(super) const AUTO_ADVANCE_PREFERENCE: &str = "autoAdvance";
 /// Where a session falls in the Queue view, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum QueueGroup {
-    /// Sessions the user keeps going, such as an assistant: never finished.
-    AlwaysOn,
     /// Agents that finished, ask something, or have not been given work yet.
     YourTurn,
+    /// Sessions the user keeps going, such as an assistant: never finished.
+    AlwaysOn,
     /// Agents at work.
     Working,
     /// Agents whose own pull request waits on its reviewers.
@@ -43,8 +43,8 @@ pub(super) enum QueueGroup {
 
 impl QueueGroup {
     pub(super) const ALL: [Self; 6] = [
-        Self::AlwaysOn,
         Self::YourTurn,
+        Self::AlwaysOn,
         Self::Working,
         Self::WaitingOnOthers,
         Self::Terminals,
