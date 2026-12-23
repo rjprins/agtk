@@ -69,6 +69,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
             waiting_on_others: Some(agtk::control::WaitingOnOthersSummary {
                 since: 5,
                 reason: Some("review of PR 7".to_owned()),
+                until: None,
+                awaited_session_id: None,
             }),
             open_question: None,
             done_at: None,
@@ -144,7 +146,9 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "parkedAt": null,
                 "waitingSince": null,
                 "startedBy": null,
-                "waitingOnOthers": {"since": 5, "reason": "review of PR 7"},
+                "waitingOnOthers": {
+                    "since": 5, "reason": "review of PR 7", "until": null, "awaitedSessionId": null
+                },
                 "openQuestion": null,
                 "doneAt": null,
                 "notifiesWhenDone": ["claude-2"]

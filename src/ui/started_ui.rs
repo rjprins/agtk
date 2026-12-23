@@ -95,17 +95,22 @@ impl Workspace {
     }
 }
 
-/// Points the record at its starter's current id. Returns whether that changed it.
+/// Points the record at the current id of its starter, and of the session it
+/// waits for. Returns whether that changed it.
 fn relink(record: &mut SessionRecord, relaunched: &HashMap<String, String>) -> bool {
-    let Some(started_by) = record.started_by.as_deref() else {
-        return false;
-    };
-    let current = current_starter(started_by, relaunched);
-    if current == started_by {
-        return false;
-    }
-    record.started_by = Some(current.to_owned());
-    true
+    let awaited = record
+        .turn_mark
+        .as_mut()
+        .and_then(|mark| mark.report.as_mut()?.session_id.as_mut());
+    [record.started_by.as_mut(), awaited]
+        .into_iter()
+        .flatten()
+        .fold(false, |changed, id| {
+            let current = current_starter(id, relaunched).to_owned();
+            let is_new = current != *id;
+            *id = current;
+            changed || is_new
+        })
 }
 
 #[cfg(test)]
@@ -123,6 +128,27 @@ mod tests {
             started_by: started_by.map(str::to_owned),
             ..SessionRecord::discovered(id, PathBuf::from("/unused"))
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_session_follows_it_through_a_restart() {
+        let mut record = agent("task", "/flex", None);
+        record.turn_mark = Some(crate::persist::TurnMark {
+            on_others: true,
+            at: 1,
+            pr_id: None,
+            report: Some(crate::persist::WaitReport {
+                session_id: Some("lead".to_owned()),
+                ..crate::persist::WaitReport::default()
+            }),
+            reason: None,
+        });
+        let relaunched = HashMap::from([("lead".to_owned(), "lead-2".to_owned())]);
+        assert!(relink(&mut record, &relaunched));
+        assert!(!relink(&mut record, &relaunched));
+        let report = record.turn_mark.unwrap().report.unwrap();
+        assert_eq!(report.session_id.as_deref(), Some("lead-2"));
+        assert_eq!(record.started_by, None);
     }
 
     #[test]

@@ -373,6 +373,8 @@ fn reporting_a_wait_on_others_maps_to_the_typed_local_control_protocol() {
             session_id: "claude-1".to_owned(),
             waiting,
             reason: reason.map(str::to_owned),
+            until: None,
+            awaited_session_id: None,
         })
     };
     assert_eq!(

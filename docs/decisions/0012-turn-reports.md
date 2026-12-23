@@ -54,6 +54,21 @@ Text in a comment does not count there.
    [suggested replies](0010-suggested-replies.md). A guess shows only under the
    session, as "Looks done", and does nothing else.
 
+## Waits that nothing ends
+
+A session in Waiting on Others is out of sight, so something has to bring it back.
+A pull request and an agent it started do. A timer that a restart lost, or a
+manager that was parked, does not, and then nobody would notice. So an agent can
+say what ends its wait, and agtk brings the session to Your Turn when:
+
+- the time it gave passed five minutes ago and no turn came of it;
+- the session it waits for is closed, parked or exited;
+- it gave neither, agtk has nothing to watch, and three days have passed. This
+  one also counts for a session the user dragged there.
+
+agtk does not wake the agent itself. Whether the wait is really over is for the
+user or the agent to say, and a wake-up costs a turn.
+
 ## How good the guess is
 
 Tried on 2026-12-23 with `qwen3:4b` on the last messages of real conversations,

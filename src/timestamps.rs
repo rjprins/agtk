@@ -1,5 +1,19 @@
 //! UTC timestamps written by agent logs and Azure DevOps.
 
+/// Parses a time an agent or the user gives, such as `2026-12-24T11:05`, into
+/// Unix milliseconds. Without an offset it is local time, and a date alone is
+/// the start of that day.
+pub fn parse_local_millis(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let full = match value.len() {
+        10 => format!("{value}T00:00:00"),
+        16 => format!("{value}:00"),
+        _ => value.to_owned(),
+    };
+    let time = glib::DateTime::from_iso8601(&full, Some(&glib::TimeZone::local())).ok()?;
+    u64::try_from(time.to_unix()).ok()?.checked_mul(1_000)
+}
+
 /// Parses an ISO UTC timestamp into Unix milliseconds, accepting Z or +00:00.
 pub(crate) fn parse_utc_millis(value: &[u8]) -> Option<u64> {
     let value = value
@@ -65,7 +79,19 @@ fn digits(bytes: &[u8]) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_utc_millis;
+    use super::{parse_local_millis, parse_utc_millis};
+
+    #[test]
+    fn a_time_without_an_offset_is_local() {
+        let at = |value| parse_local_millis(value);
+        assert_eq!(at("2026-12-24T11:05:00Z"), Some(1_798_110_300_000));
+        assert_eq!(at("2026-12-24T12:05:00+01:00"), at("2026-12-24T11:05:00Z"));
+        assert_eq!(at("2026-12-24T11:05"), at("2026-12-24T11:05:00"));
+        assert_eq!(at("2026-12-24"), at("2026-12-24T00:00"));
+        for refused in ["", "tomorrow", "2026-13-40", "11:05"] {
+            assert_eq!(at(refused), None, "{refused}");
+        }
+    }
 
     #[test]
     fn utc_suffixes_and_fractions_agree_to_millisecond_precision() {

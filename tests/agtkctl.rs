@@ -348,6 +348,8 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
                 session_id: "claude-7".to_owned(),
                 waiting,
                 reason,
+                until: None,
+                awaited_session_id: None,
             }),
         );
     }

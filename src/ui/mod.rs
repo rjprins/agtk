@@ -101,6 +101,7 @@ mod terminal_comments_ui;
 mod terminal_link_clicks;
 mod turn_end_ui;
 mod visits_ui;
+mod wait_over;
 mod window_size;
 mod windows_ui;
 mod workspace_tabs_ui;

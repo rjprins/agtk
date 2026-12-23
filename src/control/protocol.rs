@@ -409,6 +409,13 @@ pub struct SessionSetWaitingOnOthersParams {
     /// What the session waits for, as one short line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// When the wait should be over, such as `2026-12-24T11:05`, local time
+    /// unless it has an offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// The session it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaited_session_id: Option<String>,
 }
 
 /// How an agent's turn ended. That others have the next step is
@@ -855,8 +862,22 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             let mut params: SessionSetWaitingOnOthersParams = decode_params(wire.params)?;
             validate_session_id(&params.session_id)?;
             params.reason = params.reason.as_deref().and_then(one_line);
-            if params.reason.is_some() && !params.waiting {
-                return Err(invalid_params("reason only goes with waiting"));
+            let has_details = params.reason.is_some()
+                || params.until.is_some()
+                || params.awaited_session_id.is_some();
+            if has_details && !params.waiting {
+                return Err(invalid_params(
+                    "reason, until and awaitedSessionId only go with waiting",
+                ));
+            }
+            if let Some(until) = &params.until {
+                validate_local_time(until, "until")?;
+            }
+            if let Some(awaited) = &params.awaited_session_id {
+                validate_session_id(awaited)?;
+                if *awaited == params.session_id {
+                    return Err(invalid_params("a session cannot wait for itself"));
+                }
             }
             if let Some(reason) = &params.reason
                 && reason.chars().count() > MAX_WAIT_REASON_CHARS
@@ -1435,6 +1456,15 @@ fn validate_agent_restore(params: &AgentRestoreParams) -> Result<(), ControlErro
         validate_name(name)?;
     }
     Ok(())
+}
+
+fn validate_local_time(value: &str, label: &str) -> Result<(), ControlError> {
+    match crate::timestamps::parse_local_millis(value) {
+        Some(_) => Ok(()),
+        None => Err(invalid_params(&format!(
+            "{label} is not a time such as 2026-12-24T11:05"
+        ))),
+    }
 }
 
 fn validate_provider_session_id(value: &str) -> Result<(), ControlError> {

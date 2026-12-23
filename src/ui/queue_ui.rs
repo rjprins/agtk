@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::turn_end_ui::standing_question;
+use super::wait_over::WaitOver;
 use super::*;
 use crate::azure::PrAttention;
 use crate::control::{
@@ -19,6 +20,7 @@ use crate::control::{
 use crate::persist::{OpenQuestion, TurnMark, WaitReport, now_millis};
 use crate::providers::AgentProvider;
 use crate::text::strip_control_characters;
+use crate::timestamps::parse_local_millis;
 
 pub(super) const QUEUE_VIEW_PREFERENCE: &str = "sidebarQueueView";
 pub(super) const COLLAPSED_GROUPS_PREFERENCE: &str = "queueCollapsedGroups";
@@ -68,7 +70,7 @@ impl QueueGroup {
         ) {
             Self::Working
         } else if let Some(mark) = standing_mark(record, facts) {
-            if mark.on_others {
+            if mark.on_others && facts.wait_over.is_none() {
                 Self::WaitingOnOthers
             } else {
                 Self::YourTurn
@@ -198,6 +200,8 @@ pub(super) struct QueueFacts {
     pub(super) started_working: bool,
     /// When a session this one started last stopped work, in Unix milliseconds.
     pub(super) started_done_at: u64,
+    /// Nothing will end the session's wait on others any more.
+    pub(super) wait_over: Option<WaitOver>,
 }
 
 impl QueueFacts {
@@ -623,6 +627,21 @@ impl Workspace {
                 starter_facts.add_started(&session.record);
             }
         }
+        let now = now_millis();
+        for session in sessions.values() {
+            let Some(mark) = &session.record.turn_mark else {
+                continue;
+            };
+            let awaited = mark
+                .report
+                .as_ref()
+                .and_then(|report| sessions.get(report.session_id.as_deref()?))
+                .map(|awaited| &awaited.record);
+            if let Some(facts) = facts.get_mut(&session.record.id) {
+                let is_watched = facts.started_working || facts.pr.is_some_and(|pr| pr.is_open);
+                facts.wait_over = WaitOver::of(mark, awaited, is_watched, now);
+            }
+        }
         facts
     }
 
@@ -783,10 +802,19 @@ impl Workspace {
             let _ = pending.respond(session_not_found(id, &session_id));
             return;
         };
+        let until = params.until.as_deref().and_then(parse_local_millis);
         let refusal = if !status_ui::is_agent(record.kind) {
             Some("only an agent's session can wait on others")
         } else if record.state == SessionState::Exited {
             Some("session has exited")
+        } else if until.is_some_and(|until| until <= now_millis()) {
+            Some("until has passed already")
+        } else if params
+            .awaited_session_id
+            .as_ref()
+            .is_some_and(|awaited| !self.sessions.borrow().contains_key(awaited))
+        {
+            Some("the session it waits for does not exist")
         } else {
             None
         };
@@ -812,6 +840,8 @@ impl Workspace {
                 pr_id: pr.map(|pr| pr.id),
                 report: Some(WaitReport {
                     reason: params.reason,
+                    until,
+                    session_id: params.awaited_session_id,
                     approvals: pr.map_or(0, |pr| pr.approvals),
                     objections: pr.map_or(0, |pr| pr.objections),
                 }),
@@ -895,6 +925,8 @@ impl Workspace {
                 let summary = WaitingOnOthersSummary {
                     since: mark.at,
                     reason: report.reason.clone(),
+                    until: report.until,
+                    awaited_session_id: report.session_id.clone(),
                 };
                 Some((record.id.clone(), summary))
             })
@@ -1021,14 +1053,18 @@ impl Workspace {
             // Under the caption: what the agent asks, or what it waits for.
             let reason = match group {
                 _ if !is_queue => None,
-                QueueGroup::YourTurn => {
-                    standing_question(&session.record, facts).map(|question| question.text.as_str())
-                }
-                QueueGroup::WaitingOnOthers => {
-                    standing_mark(&session.record, facts).and_then(TurnMark::wait_reason)
-                }
+                QueueGroup::YourTurn => standing_question(&session.record, facts)
+                    .map(|question| question.text.clone())
+                    .or_else(|| {
+                        let mark = standing_mark(&session.record, facts)?;
+                        Some(facts.wait_over?.describe(mark.wait_reason()))
+                    }),
+                QueueGroup::WaitingOnOthers => standing_mark(&session.record, facts)
+                    .and_then(TurnMark::wait_reason)
+                    .map(str::to_owned),
                 _ => None,
             };
+            let reason = reason.as_deref();
             // A question the user has to answer is worth a second line.
             let is_question = group == QueueGroup::YourTurn;
             row.wait_label.set_wrap(is_question);
@@ -1526,6 +1562,7 @@ mod tests {
         pr: None,
         started_working: false,
         started_done_at: 0,
+        wait_over: None,
     };
 
     fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {
@@ -1542,6 +1579,7 @@ mod tests {
     use crate::persist::{SessionRecord, TurnMark, WaitReport};
     use crate::session::{SessionKind, SessionState};
     use crate::ui::queue_place::QueuePlace;
+    use crate::ui::wait_over::WaitOver;
     use std::path::PathBuf;
 
     fn agent(id: &str, state: SessionState) -> SessionRecord {
@@ -1916,6 +1954,24 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_that_nothing_will_end_comes_back_to_the_user() {
+        let mut session = agent("a", SessionState::Idle);
+        session.turn_mark = Some(reported(None));
+        let group = |wait_over| {
+            let facts = QueueFacts { wait_over, ..NONE };
+            QueueGroup::of(&session, facts)
+        };
+        assert_eq!(group(None), QueueGroup::WaitingOnOthers);
+        assert_eq!(group(Some(WaitOver::TimePassed)), QueueGroup::YourTurn);
+        session.state = SessionState::Busy;
+        let facts = QueueFacts {
+            wait_over: Some(WaitOver::Quiet),
+            ..NONE
+        };
+        assert_eq!(QueueGroup::of(&session, facts), QueueGroup::Working);
+    }
+
+    #[test]
     fn news_names_the_report_it_ends() {
         let mut report = WaitReport {
             reason: Some("review of PR 7".to_owned()),
@@ -1964,6 +2020,7 @@ mod tests {
                 reason: None,
                 approvals: 0,
                 objections: 1,
+                ..WaitReport::default()
             }),
             ..reported(Some(7))
         });

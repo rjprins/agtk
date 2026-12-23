@@ -959,6 +959,8 @@ fn a_waiting_on_others_report_is_one_short_line_and_can_be_taken_back() {
             session_id: "claude-1".to_owned(),
             waiting,
             reason: reason.map(str::to_owned),
+            until: None,
+            awaited_session_id: None,
         })
     };
     let cases = [

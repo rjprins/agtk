@@ -132,6 +132,9 @@ pub struct WaitingOnOthersSummary {
     pub since: u64,
     /// What it waits for, when the agent said so.
     pub reason: Option<String>,
+    /// When the wait should be over.
+    pub until: Option<u64>,
+    pub awaited_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

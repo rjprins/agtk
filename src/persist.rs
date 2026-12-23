@@ -133,6 +133,12 @@ pub struct WaitReport {
     /// The votes against it at the report. One more is news.
     #[serde(default)]
     pub objections: usize,
+    /// When the wait should be over, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+    /// The session it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 impl SessionRecord {
