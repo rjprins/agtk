@@ -158,6 +158,9 @@ impl Workspace {
             if session.hook_signal.is_some() {
                 session.hook_signal = Some(Signal::Working);
             }
+            let screen = screen_text(&session.terminal);
+            let rules = agent_status::rules_for(session.record.kind);
+            session.tracker.start_turn(rules, &screen, Instant::now());
         }
         self.transition_session(session_id, SessionState::Busy);
     }

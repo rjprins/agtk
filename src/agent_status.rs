@@ -419,6 +419,18 @@ impl ToolRules {
             .then_some(Signal::Finished)
     }
 
+    /// The line that ended the newest turn, while nothing has come after it. An
+    /// interrupted turn has none.
+    fn resting_turn_end<'a>(&self, screen: &'a str) -> Option<&'a str> {
+        let lines = self
+            .activity_region(screen)?
+            .split('\n')
+            .collect::<Vec<_>>();
+        let last_end = self.last_turn_end_index(&lines)?;
+        self.settled_below(&lines[last_end + 1..], false)
+            .then(|| trim_row(lines[last_end]))
+    }
+
     /// Whether only blanks, chrome and trailing notes follow a marker.
     fn settled_below(&self, after: &[&str], mut skip_turn_end: bool) -> bool {
         let mut in_note = false;
@@ -531,6 +543,21 @@ struct QuietTimer {
     ended: bool,
 }
 
+/// The end of the turn before, which a prompt just sent leaves on screen until
+/// the agent draws again.
+#[derive(Debug, Clone)]
+struct OldTurnEnd {
+    line: String,
+    since: Instant,
+}
+
+/// How long an agent can take to draw a turn it started. One with a long
+/// conversation takes seconds.
+const TURN_DRAW_GRACE: Duration = Duration::from_secs(30);
+/// How long after agtk connects a session's saved state can be out of date: an
+/// agent at work shows it by then with a hook or a spinner.
+const CONNECT_GRACE: Duration = Duration::from_secs(30);
+
 /// Per-session memory between polls.
 #[derive(Debug, Clone)]
 pub struct ScreenTracker {
@@ -538,6 +565,7 @@ pub struct ScreenTracker {
     booted: bool,
     region_hash: Option<u64>,
     quiet: Option<QuietTimer>,
+    old_end: Option<OldTurnEnd>,
 }
 
 impl ScreenTracker {
@@ -547,7 +575,35 @@ impl ScreenTracker {
             booted: false,
             region_hash: None,
             quiet: None,
+            old_end: None,
         }
+    }
+
+    /// A prompt was sent. The end of the last turn that still shows says nothing
+    /// about the one that starts now.
+    pub fn start_turn(&mut self, rules: &ToolRules, screen: &str, now: Instant) {
+        self.old_end = rules.resting_turn_end(screen).map(|line| OldTurnEnd {
+            line: line.to_owned(),
+            since: now,
+        });
+    }
+
+    /// Whether the session's state is known, and not only what was saved before
+    /// agtk connected to it. `hook` is what the agent reported since.
+    pub fn is_settled(&self, hook: Option<Signal>, now: Instant) -> bool {
+        hook.is_some() || now.duration_since(self.started) >= CONNECT_GRACE
+    }
+
+    /// Whether the screen still shows the turn before the one that started.
+    fn shows_old_turn(&mut self, rules: &ToolRules, screen: &str, now: Instant) -> bool {
+        let is_old = self.old_end.as_ref().is_some_and(|old| {
+            now.duration_since(old.since) < TURN_DRAW_GRACE
+                && rules.resting_turn_end(screen) == Some(old.line.as_str())
+        });
+        if !is_old {
+            self.old_end = None;
+        }
+        is_old
     }
 
     /// The session's next state, or None while the agent is still starting.
@@ -561,6 +617,9 @@ impl ScreenTracker {
     ) -> Option<SessionState> {
         if let Some(hook) = hook {
             self.booted = true;
+            if hook == Signal::Working && self.shows_old_turn(rules, screen, now) {
+                return Some(SessionState::Busy);
+            }
             return Some(resolve(current, apply_hook(rules, screen, hook)));
         }
         let region = rules.activity_region(screen);

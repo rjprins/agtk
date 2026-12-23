@@ -373,6 +373,50 @@ fn hooks_win_except_where_the_screen_sees_more() {
     assert_eq!(state, Some(SessionState::Idle));
 }
 
+#[test]
+fn the_end_of_the_last_turn_says_nothing_about_a_prompt_just_sent() {
+    let rules = rules_for(SessionKind::Claude);
+    let old = "⏺ ok\n✻ Worked for 13s · done 6:57 PM\n────\n❯ Go on\n────";
+    let working = "⏺ ok\n✻ Worked for 13s · done 6:57 PM\n❯ Go on\n✽ Onioning…\n────\n❯ \n────";
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut tracker = ScreenTracker::new(start);
+    let derive = |tracker: &mut ScreenTracker, screen, hook, seconds| {
+        tracker
+            .derive(rules, screen, SessionState::Busy, Some(hook), at(seconds))
+            .unwrap()
+    };
+    tracker.start_turn(rules, old, at(0));
+    assert_eq!(
+        derive(&mut tracker, old, Signal::Working, 8),
+        SessionState::Busy
+    );
+    // An agent that never draws a turn started none.
+    let mut idle = tracker.clone();
+    assert_eq!(
+        derive(&mut idle, old, Signal::Working, 30),
+        SessionState::Ready
+    );
+    // Once it drew the turn, the same line can end this one: Esc fires no Stop.
+    assert_eq!(
+        derive(&mut tracker, working, Signal::Working, 9),
+        SessionState::Busy
+    );
+    assert_eq!(
+        derive(&mut tracker, old, Signal::Working, 10),
+        SessionState::Ready
+    );
+}
+
+#[test]
+fn a_saved_state_counts_once_the_agent_had_time_to_show_another() {
+    let start = Instant::now();
+    let tracker = ScreenTracker::new(start);
+    assert!(!tracker.is_settled(None, start + Duration::from_secs(29)));
+    assert!(tracker.is_settled(None, start + Duration::from_secs(30)));
+    assert!(tracker.is_settled(Some(Signal::Finished), start));
+}
+
 /// A real capture: the turn is over and a shell it started still runs.
 const SHELL_RUNNING: &str = "  once #250576 says DEV is free.\n\n✻ Worked for 28s · done 12:14 PM · 1 shell still running\n\n※ recap: the switch is merged, but not yet live in DEV. (turn off recaps in\n  /config)\n\n────\n❯ \n────\n  ⏵⏵ auto mode on · 1 shell · ↓ to manage";
 
