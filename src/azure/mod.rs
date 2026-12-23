@@ -54,7 +54,10 @@ pub struct AzurePr {
     pub source_branch: String,
     pub target_branch: String,
     pub created_at: u64,
+    /// The last activity of any kind: a push, a vote, a comment, or a thread
+    /// that was resolved. The creation time until the threads are fetched.
     pub updated_at: u64,
+    /// The last comment someone wrote; 0 when there is none.
     pub latest_review_at: u64,
     pub head_sha: Option<String>,
     pub merge_status: String,
@@ -307,7 +310,7 @@ pub struct PrContext {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize::{normalize_linked_pbis, normalize_thread_summary};
+    use super::normalize::{latest_activity, normalize_linked_pbis, normalize_thread_summary};
     use super::parse_azure_remote;
     use serde_json::json;
 
@@ -360,6 +363,20 @@ mod tests {
         assert_eq!(summary.resolved_threads, 0);
         assert_eq!(summary.total_threads, 0);
         assert_eq!(summary.latest_review_at, 0);
+    }
+
+    #[test]
+    fn pushes_votes_and_resolved_threads_count_as_activity() {
+        let push = json!({"publishedDate": "2026-09-30T10:00:00Z", "lastUpdatedDate": "2026-09-30T10:00:00Z", "comments": [{"commentType": "system", "content": "Branch updated"}]});
+        // Written before the push, and resolved after it.
+        let resolved = json!({"status": "fixed", "publishedDate": "2026-09-30T09:00:00Z", "lastUpdatedDate": "2026-09-30T11:00:00Z", "comments": [{"commentType": "text", "content": "Fix", "publishedDate": "2026-09-30T09:00:00Z"}]});
+
+        assert_eq!(latest_activity(&json!({"value": []})), 0);
+        assert_eq!(
+            latest_activity(&json!({"value": [push]})),
+            1_790_762_400_000
+        );
+        assert_eq!(latest_activity(&json!([resolved, push])), 1_790_766_000_000);
     }
 
     #[test]

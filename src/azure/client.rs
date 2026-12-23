@@ -9,8 +9,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::normalize::{
-    normalize_active_prs, normalize_failed_builds, normalize_linked_pbis, normalize_status,
-    normalize_status_events, normalize_threads, normalize_votes, summarize_threads,
+    latest_activity, normalize_active_prs, normalize_failed_builds, normalize_linked_pbis,
+    normalize_status, normalize_status_events, normalize_threads, normalize_votes,
+    summarize_threads,
 };
 use super::remote::parse_azure_remote;
 use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, FailedBuild, LinkedPbi, PrThread};
@@ -261,7 +262,10 @@ impl AzureClient {
                     pull_request.resolved_threads = summary.resolved_threads;
                     pull_request.total_threads = Some(summary.total_threads);
                     pull_request.latest_review_at = summary.latest_review_at;
-                    pull_request.updated_at = pull_request.updated_at.max(summary.latest_review_at);
+                    pull_request.updated_at = pull_request
+                        .updated_at
+                        .max(summary.latest_review_at)
+                        .max(latest_activity(&raw));
                 }
                 if let Some(linked_pbis) = linked_pbis {
                     pull_request.linked_pbis = linked_pbis;

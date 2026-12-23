@@ -76,13 +76,15 @@ const fn pr_poll_interval(focused: bool, has_agents: bool) -> Option<Duration> {
 }
 
 /// Widest the PR list grows inside the dialog.
-const PR_CONTENT_WIDTH: i32 = 1400;
+const PR_CONTENT_WIDTH: i32 = 1660;
 
 /// Keep the header and every PR aligned, including rows with status badges.
 struct PrColumns {
     number: gtk::SizeGroup,
     pbis: gtk::SizeGroup,
     author: gtk::SizeGroup,
+    created: gtk::SizeGroup,
+    updated: gtk::SizeGroup,
     comments: gtk::SizeGroup,
     actions: gtk::SizeGroup,
 }
@@ -93,6 +95,8 @@ impl PrColumns {
             number: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             pbis: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             author: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
+            created: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
+            updated: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             comments: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
             actions: gtk::SizeGroup::new(gtk::SizeGroupMode::Horizontal),
         }
@@ -106,6 +110,8 @@ impl PrColumns {
         row.add_prefix(&number);
         row.add_suffix(&Self::label("PBI", &self.pbis, 0.5));
         row.add_suffix(&Self::label("Author", &self.author, 0.0));
+        row.add_suffix(&Self::label("Created", &self.created, 0.0));
+        row.add_suffix(&Self::label("Updated", &self.updated, 0.0));
         row.add_suffix(&Self::label(
             "Comments\nresolved/total",
             &self.comments,
@@ -127,6 +133,47 @@ impl PrColumns {
             .build();
         group.add_widget(&label);
         label
+    }
+
+    /// A cell with a date, and the full date and age in its tooltip.
+    fn date(name: &str, at: Option<u64>, group: &gtk::SizeGroup) -> gtk::Label {
+        let now = agents_ui::local_time(now_millis());
+        let date = at.and_then(|at| Some((at, agents_ui::local_time(at)?)));
+        let (text, description) = match (date, now) {
+            (Some((at, then)), Some(now)) => (
+                pr_date(&now, &then),
+                format!(
+                    "{name} {} ({})",
+                    agents_ui::format_time(&then, "%A, %B %-d, %Y at %H:%M"),
+                    ago(at)
+                ),
+            ),
+            _ => ("—".to_owned(), format!("{name}: date unavailable")),
+        };
+        let label = Self::label(&text, group, 0.0);
+        label.add_css_class("numeric");
+        label.set_tooltip_text(Some(&description));
+        label.update_property(&[gtk::accessible::Property::Label(&description)]);
+        label
+    }
+}
+
+/// A date in the PR list. The time matters for a recent one, the year for an
+/// old one.
+fn pr_date(now: &glib::DateTime, then: &glib::DateTime) -> String {
+    let format = if then.year() == now.year() {
+        "%b %-d, %H:%M"
+    } else {
+        "%b %-d, %Y"
+    };
+    agents_ui::format_time(then, format)
+}
+
+/// How long ago something happened, such as "3h ago".
+fn ago(at: u64) -> String {
+    match status_ui::elapsed_since(at) {
+        elapsed if elapsed == "now" => elapsed,
+        elapsed => format!("{elapsed} ago"),
     }
 }
 
@@ -198,7 +245,7 @@ impl PrDialog {
             .icon_name("emblem-system-symbolic")
             .tooltip_text("PR review settings")
             .build();
-        let modal = modal::Modal::new(parent, "Pull Requests", 1200, 720, &page);
+        let modal = modal::Modal::new(parent, "Pull Requests", 1460, 720, &page);
         modal.header().pack_end(&settings);
         modal.header().pack_start(&refresh);
         Self {
@@ -1043,12 +1090,7 @@ impl Workspace {
                 author.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 top.append(&author);
                 if comment.updated_at > 0 {
-                    let elapsed = status_ui::elapsed_since(comment.updated_at);
-                    let age = gtk::Label::new(Some(&if elapsed == "now" {
-                        elapsed
-                    } else {
-                        format!("{elapsed} ago")
-                    }));
+                    let age = gtk::Label::new(Some(&ago(comment.updated_at)));
                     age.add_css_class("caption");
                     age.add_css_class("dim-label");
                     top.append(&age);
@@ -1829,6 +1871,17 @@ impl Workspace {
         author.set_ellipsize(gtk::pango::EllipsizeMode::End);
         author.set_tooltip_text(Some(&pull_request.author));
         row.add_suffix(&author);
+        row.add_suffix(&PrColumns::date(
+            "Created",
+            Some(pull_request.created_at),
+            &columns.created,
+        ));
+        // Without its threads, a PR's last activity is not known.
+        let updated_at = pull_request
+            .total_threads
+            .is_some()
+            .then_some(pull_request.updated_at);
+        row.add_suffix(&PrColumns::date("Updated", updated_at, &columns.updated));
         let (count, description) = match pull_request.total_threads {
             Some(total) => (
                 format!("{}/{total}", pull_request.resolved_threads),
@@ -2528,7 +2581,8 @@ fn badge(text: &str, class: &str) -> gtk::Label {
 mod tests {
     use super::{
         AWAY_PR_POLL_INTERVAL, PR_POLL_INTERVAL, SettledPrs, linked_session_pr, merged_checkouts,
-        pr_caption, pr_poll_interval, review_pr_id, session_pr_from_context, worktree_for_branch,
+        pr_caption, pr_date, pr_poll_interval, review_pr_id, session_pr_from_context,
+        worktree_for_branch,
     };
     use crate::azure::{AzurePr, AzureRepoRef, PrContext, PrItem};
     use crate::persist::SessionRecord;
@@ -2594,6 +2648,16 @@ mod tests {
         assert_eq!(review_pr_id("review: PR #42"), Some(42));
         assert_eq!(review_pr_id("review: PR #x"), None);
         assert_eq!(review_pr_id("PR #42"), None);
+    }
+
+    #[test]
+    fn a_pr_date_has_the_time_this_year_and_the_year_before_that() {
+        let time =
+            |year, month, day| glib::DateTime::from_local(year, month, day, 9, 5, 0.0).unwrap();
+        let now = time(2026, 12, 23);
+
+        assert!(pr_date(&now, &time(2026, 1, 2)).ends_with(" 2, 09:05"));
+        assert!(pr_date(&now, &time(2025, 12, 30)).ends_with(" 30, 2025"));
     }
 
     #[test]

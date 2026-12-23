@@ -236,11 +236,11 @@ fn days_between(then: &glib::DateTime, now: &glib::DateTime) -> i64 {
     ((midnight(now) - midnight(then)) as f64 / 86_400.0).round() as i64
 }
 
-fn local_time(millis: u64) -> Option<glib::DateTime> {
+pub(super) fn local_time(millis: u64) -> Option<glib::DateTime> {
     glib::DateTime::from_unix_local((millis / 1_000) as i64).ok()
 }
 
-fn format_time(time: &glib::DateTime, format: &str) -> String {
+pub(super) fn format_time(time: &glib::DateTime, format: &str) -> String {
     time.format(format).map(String::from).unwrap_or_default()
 }
 

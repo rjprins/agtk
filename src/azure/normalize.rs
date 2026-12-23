@@ -420,6 +420,25 @@ pub fn normalize_status_events(value: &Value) -> Vec<PrStatusEvent> {
         .collect()
 }
 
+/// When anything last happened on a PR, in Unix milliseconds; 0 when Azure
+/// DevOps sent no threads. Pushes, votes and status changes have system
+/// threads of their own, and resolving a thread moves its update time.
+pub(super) fn latest_activity(value: &Value) -> u64 {
+    value
+        .get("value")
+        .and_then(Value::as_array)
+        .or_else(|| value.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|thread| {
+            ["lastUpdatedDate", "publishedDate"]
+                .into_iter()
+                .find_map(|key| parse_timestamp(nonempty(thread.get(key)?)?))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 pub(super) fn normalize_thread_summary(value: &Value) -> ThreadSummary {
     summarize_threads(&normalize_threads(value))

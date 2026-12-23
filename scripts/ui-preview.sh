@@ -117,7 +117,10 @@ cat > "$work/azure-prs.json" <<JSON
 [{"pullRequestId":4217,"title":"Use cursor pagination for the orders endpoint","sourceRefName":"refs/heads/pagination-cursor","targetRefName":"refs/heads/main","creationDate":"2026-09-22T10:00:00Z","isDraft":false,"createdBy":{"displayName":"A Colleague","uniqueName":"colleague@example.com"},"lastMergeSourceCommit":{"commitId":"0123456789abcdef"},"mergeStatus":"succeeded","reviewers":[]},
  {"pullRequestId":4230,"title":"Retry transient queue failures with backoff","sourceRefName":"refs/heads/retry-backoff","targetRefName":"refs/heads/main","creationDate":"2026-09-23T08:00:00Z","isDraft":true,"createdBy":{"displayName":"Another Colleague","uniqueName":"other@example.com"},"lastMergeSourceCommit":{"commitId":"fedcba9876543210"},"mergeStatus":"succeeded","reviewers":[]}]
 JSON
-echo '{"value":[]}' > "$work/azure-threads.json"
+# A push, so the PRs were updated after they were created.
+cat > "$work/azure-threads.json" <<'JSON'
+{"value":[{"id":1,"publishedDate":"2026-09-24T09:30:00Z","lastUpdatedDate":"2026-09-24T09:30:00Z","properties":{"CodeReviewThreadType":{"$value":"RefUpdate"}},"comments":[{"id":1,"commentType":"system","content":"Branch updated","publishedDate":"2026-09-24T09:30:00Z"}]}]}
+JSON
 
 # Recent provider conversations for the restore dialog.
 day=$(date +%Y/%m/%d)
