@@ -86,6 +86,20 @@ pub struct TurnMark {
     /// Set when the session's agent reported this, not the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<WaitReport>,
+    /// What the session waits for, when the user said so with their own mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl TurnMark {
+    /// What the session waits for, in the words of whoever set the mark.
+    pub fn wait_reason(&self) -> Option<&str> {
+        let reported = self
+            .report
+            .as_ref()
+            .and_then(|report| report.reason.as_deref());
+        reported.or(self.reason.as_deref())
+    }
 }
 
 /// An agent's own report that it waits on others.

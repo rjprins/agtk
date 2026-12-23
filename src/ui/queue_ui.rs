@@ -12,7 +12,9 @@ use std::time::Instant;
 
 use super::*;
 use crate::azure::PrAttention;
-use crate::control::{SessionSetWaitingOnOthersParams, WaitingOnOthersSummary};
+use crate::control::{
+    MAX_WAIT_REASON_CHARS, SessionSetWaitingOnOthersParams, WaitingOnOthersSummary, one_line,
+};
 use crate::persist::{TurnMark, WaitReport, now_millis};
 use crate::providers::AgentProvider;
 
@@ -605,28 +607,53 @@ impl Workspace {
             .is_some_and(|from| from.takes_drops() && group.takes_drops() && from != group)
     }
 
-    /// Puts the session in `group` by the user's own call, until something
-    /// happens to it; see `TurnMark`.
-    pub(super) fn move_to_queue_group(&self, id: &str, group: QueueGroup) {
-        if !self.can_move_to_queue_group(id, group) {
-            return;
-        }
-        let record = {
-            let mut sessions = self.sessions.borrow_mut();
-            let Some(session) = sessions.get_mut(id) else {
+    /// Moves a session dropped at `at` on `row` to `group`, and asks there
+    /// what it waits for when it went to others.
+    pub(super) fn drop_in_queue_group(
+        &self,
+        id: String,
+        group: QueueGroup,
+        row: &impl IsA<gtk::Widget>,
+        at: (f64, f64),
+    ) {
+        let point = gtk::graphene::Point::new(at.0 as f32, at.1 as f32);
+        let dropped_at = row.compute_point(&self.sidebar_panel, &point);
+        // The move rebuilds the sidebar, which can remove this row mid-drop.
+        let workspace = self.clone();
+        glib::idle_add_local_once(move || {
+            let Some(marked_at) = workspace.move_to_queue_group(&id, group) else {
                 return;
             };
+            if group == QueueGroup::WaitingOnOthers
+                && let Some(point) = dropped_at
+            {
+                workspace.ask_wait_reason(id, marked_at, &point);
+            }
+        });
+    }
+
+    /// Puts the session in `group` by the user's own call, until something
+    /// happens to it; see `TurnMark`. Returns when, or `None` if it stayed.
+    fn move_to_queue_group(&self, id: &str, group: QueueGroup) -> Option<u64> {
+        if !self.can_move_to_queue_group(id, group) {
+            return None;
+        }
+        let marked_at = now_millis();
+        let record = {
+            let mut sessions = self.sessions.borrow_mut();
+            let session = sessions.get_mut(id)?;
             let pr_id = self
                 .session_pr_cache
                 .borrow()
                 .get(id)
-                .filter(|pull_request| has_news_after(pull_request, now_millis()))
+                .filter(|pull_request| has_news_after(pull_request, marked_at))
                 .map(|pull_request| pull_request.id);
             session.record.turn_mark = Some(TurnMark {
                 on_others: group == QueueGroup::WaitingOnOthers,
-                at: now_millis(),
+                at: marked_at,
                 pr_id,
                 report: None,
+                reason: None,
             });
             // The user moved it, so it goes there without delay.
             session.queue_place.set(None);
@@ -634,6 +661,81 @@ impl Workspace {
         };
         self.persist_record(record);
         self.refresh_queue();
+        Some(marked_at)
+    }
+
+    /// Asks what the session the user just moved waits for, at the point in
+    /// the sidebar where it was dropped. The session has moved already, so
+    /// Escape or an empty answer only leaves out the reason.
+    fn ask_wait_reason(&self, id: String, marked_at: u64, point: &gtk::graphene::Point) {
+        let entry = gtk::Entry::builder()
+            .placeholder_text("What is it waiting for?")
+            .tooltip_text("Enter saves the reason, Escape leaves it out")
+            .max_length(MAX_WAIT_REASON_CHARS as i32)
+            .width_chars(30)
+            .build();
+        entry.update_property(&[gtk::accessible::Property::Label("What is it waiting for?")]);
+        // The panel stays when a rebuild of the sidebar replaces the rows.
+        let popover = gtk::Popover::builder().child(&entry).build();
+        popover.set_parent(&self.sidebar_panel);
+        let (x, y) = (point.x() as i32, point.y() as i32);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x, y, 1, 1)));
+
+        let closing = popover.downgrade();
+        entry.connect_activate(move |_| {
+            if let Some(popover) = closing.upgrade() {
+                popover.popdown();
+            }
+        });
+        // On the entry, so this runs before the popover closes itself.
+        let escape = gtk::EventControllerKey::new();
+        let discarded = entry.downgrade();
+        escape.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && let Some(entry) = discarded.upgrade()
+            {
+                entry.set_text("");
+            }
+            glib::Propagation::Proceed
+        });
+        entry.add_controller(escape);
+
+        let workspace = self.clone();
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        popover.connect_closed(move |popover| {
+            // A click elsewhere closes it too, and keeps what was typed.
+            workspace.set_wait_reason(&id, marked_at, &entry.text());
+            if let Some(focus) = &focus {
+                focus.grab_focus();
+            }
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
+    }
+
+    /// Adds what the session waits for to the mark the user set at
+    /// `marked_at`, unless something ended that mark by now.
+    fn set_wait_reason(&self, id: &str, marked_at: u64, reason: &str) {
+        let Some(reason) = one_line(reason) else {
+            return;
+        };
+        let record = self
+            .sessions
+            .borrow()
+            .get(id)
+            .map(|session| session.record.clone());
+        let Some(mut record) = record else {
+            return;
+        };
+        if let Some(mark) = &mut record.turn_mark
+            && mark.at == marked_at
+            && mark.report.is_none()
+        {
+            mark.reason = Some(reason);
+            self.save_turn_mark(record);
+            self.refresh_queue();
+        }
     }
 
     /// Answers `session.set_waiting_on_others`: the agent's report that others
@@ -687,6 +789,7 @@ impl Workspace {
                     approvals: pr.map_or(0, |pr| pr.approvals),
                     objections: pr.map_or(0, |pr| pr.objections),
                 }),
+                reason: None,
             });
         } else {
             record.turn_mark = record.turn_mark.filter(|mark| mark.report.is_none());
@@ -814,19 +917,18 @@ impl Workspace {
             }
         });
         let drop_workspace = self.clone();
-        target.connect_drop(move |target, value, _, _| {
-            if let Some(row) = target.widget() {
-                row.remove_css_class("drop-into");
-            }
+        target.connect_drop(move |target, value, x, y| {
+            let Some(row) = target.widget() else {
+                return false;
+            };
+            row.remove_css_class("drop-into");
             let Ok(dragged) = value.get::<String>() else {
                 return false;
             };
             if !drop_workspace.can_move_to_queue_group(&dragged, group) {
                 return false;
             }
-            // The move rebuilds the sidebar, which can remove this row mid-drop.
-            let workspace = drop_workspace.clone();
-            glib::idle_add_local_once(move || workspace.move_to_queue_group(&dragged, group));
+            drop_workspace.drop_in_queue_group(dragged, group, &row, (x, y));
             true
         });
         row.add_controller(target);
@@ -878,9 +980,9 @@ impl Workspace {
             row.started_label.set_visible(started.is_some());
             row.caption_line.set_visible(started.is_none());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
-            let reason = standing_report(&session.record, facts)
+            let reason = standing_mark(&session.record, facts)
                 .filter(|_| is_queue && group == QueueGroup::WaitingOnOthers)
-                .and_then(|(_, report)| report.reason.as_deref());
+                .and_then(TurnMark::wait_reason);
             row.wait_label.set_text(reason.unwrap_or(""));
             row.wait_label.set_tooltip_text(reason);
             row.wait_label.set_visible(reason.is_some());
@@ -1563,6 +1665,7 @@ mod tests {
             at: 400,
             pr_id: Some(7),
             report: None,
+            reason: None,
         });
         assert_eq!(QueueGroup::of(&session, quiet), QueueGroup::WaitingOnOthers);
         assert_eq!(queue_rank(&session, quiet).1, 400);
@@ -1586,6 +1689,7 @@ mod tests {
             at: 400,
             pr_id: None,
             report: None,
+            reason: None,
         });
         assert_eq!(
             QueueGroup::of(&colleague, NONE),
@@ -1615,6 +1719,7 @@ mod tests {
             at: 400,
             pr_id: Some(7),
             report: None,
+            reason: None,
         });
         assert_eq!(QueueGroup::of(&session, waiting), QueueGroup::YourTurn);
     }
@@ -1665,6 +1770,7 @@ mod tests {
             at: 400,
             pr_id: None,
             report: None,
+            reason: None,
         });
         let mut facts = NONE;
         facts.add_started(&review);
@@ -1678,6 +1784,7 @@ mod tests {
             at: 1,
             pr_id: None,
             report: None,
+            reason: None,
         });
         for (previous, next) in [
             (SessionState::Idle, SessionState::Busy),
@@ -1705,7 +1812,27 @@ mod tests {
                 reason: Some("review of PR 7".to_owned()),
                 ..WaitReport::default()
             }),
+            reason: None,
         }
+    }
+
+    #[test]
+    fn a_mark_says_what_it_waits_for_in_the_words_of_who_set_it() {
+        let mut mark = reported(None);
+        assert_eq!(mark.wait_reason(), Some("review of PR 7"));
+        mark.report = None;
+        assert_eq!(mark.wait_reason(), None);
+        mark.reason = Some("answer from Sanne".to_owned());
+        assert_eq!(mark.wait_reason(), Some("answer from Sanne"));
+        // It is saved with the session, and a mark from before it still loads.
+        let saved = serde_json::to_value(&mark).unwrap();
+        assert_eq!(saved["reason"], "answer from Sanne");
+        assert_eq!(serde_json::from_value::<TurnMark>(saved).unwrap(), mark);
+        let old = serde_json::json!({"onOthers": true, "at": 400});
+        assert_eq!(
+            serde_json::from_value::<TurnMark>(old).unwrap().reason,
+            None
+        );
     }
 
     #[test]

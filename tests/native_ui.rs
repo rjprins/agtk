@@ -6405,3 +6405,225 @@ fn a_click_on_a_terminal_link_opens_it_without_the_program_seeing_the_click() {
     call("Stop", None);
     app.request("session.close", json!({"sessionId":id}));
 }
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
+    use glib::variant::ToVariant;
+
+    fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+        (node["id"] == id).then_some(node).or_else(|| {
+            node["children"]
+                .as_array()?
+                .iter()
+                .find_map(|child| find(child, id))
+        })
+    }
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::new();
+    app.stop();
+    let store = Store::open(&app.paths.database()).unwrap();
+    store
+        .set_preference("sidebarQueueView", &json!(true))
+        .unwrap();
+    // Maximized, so window coordinates are pointer coordinates.
+    store
+        .set_preference(
+            "windowSize",
+            &json!({"width":1000,"height":700,"maximized":true}),
+        )
+        .unwrap();
+    app.start();
+    let input = app.directory.path().join("main-input");
+    let create = |name: &str, kind: &str, args: Value| {
+        app.request(
+            "session.create",
+            json!({
+                "kind":kind,"command":"/bin/sh","args":args,
+                "cwd":app.directory.path(),"name":name
+            }),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // The shown session writes the keys it gets to a file.
+    let main = create(
+        "main",
+        "custom",
+        json!([
+            "-c",
+            "stty raw -echo; printf '__READY__'; cat > \"$1\"",
+            "main",
+            input
+        ]),
+    );
+    app.wait_text(&main, "__READY__");
+    let agent = |name: &str| {
+        let id = create(name, "codex", json!(["-c", "exec sleep 60"]));
+        app.request("session.set_state", json!({"sessionId":id,"state":"idle"}));
+        id
+    };
+    let first = agent("first");
+    let second = agent("second");
+    app.request("session.select", json!({"sessionId":main}));
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let pause = |millis: u64| thread::sleep(Duration::from_millis(millis));
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    let button = |down: bool| call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+    let nudge = |x: f64, y: f64| {
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+        pause(20);
+    };
+    let move_to = |(x, y): (f64, f64)| {
+        nudge(-10000.0, -10000.0);
+        nudge(x, y);
+    };
+    let bounds_of = |id: &str| {
+        let inspection = app.request("ui.inspect", json!({}));
+        let row = find(&inspection["root"], &format!("session-{id}")).unwrap();
+        let bound = |name: &str| row["bounds"][name].as_f64().unwrap();
+        (bound("x"), bound("y"), bound("width"), bound("height"))
+    };
+    let middle_of = |id: &str| {
+        let (x, y, width, height) = bounds_of(id);
+        (x + width / 2.0, y + height / 2.0)
+    };
+    let drag = |from: (f64, f64), to: (f64, f64)| {
+        move_to(from);
+        button(true);
+        pause(50);
+        for _ in 0..20 {
+            nudge((to.0 - from.0) / 20.0, (to.1 - from.1) / 20.0);
+        }
+        pause(200);
+        button(false);
+        pause(700);
+    };
+    let mark_of = |id: &str| {
+        let sessions = store.sessions().unwrap();
+        let record = sessions.into_iter().find(|record| record.id == id);
+        record.unwrap().turn_mark
+    };
+    let wait_for = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {:?} {:?}",
+                mark_of(&first),
+                mark_of(&second)
+            );
+            pause(30);
+        }
+    };
+    let on_others = |id: &str| mark_of(id).is_some_and(|mark| mark.on_others);
+    let reason = |id: &str| mark_of(id).and_then(|mark| mark.reason);
+    let typed = || std::fs::read_to_string(&input).unwrap_or_default();
+    const ENTER: u32 = 28;
+    const ESCAPE: u32 = 1;
+    const SHIFT: u32 = 42;
+    const A: u32 = 30;
+    const B: u32 = 48;
+    const X: u32 = 45;
+
+    // The first click only activates the window, and the first key is lost.
+    pause(500);
+    move_to((700.0, 400.0));
+    button(true);
+    button(false);
+    pause(300);
+    tap(SHIFT);
+
+    // On the group's header, which comes right after the last of Your Turn.
+    let below = [&first, &second]
+        .map(|id| bounds_of(id))
+        .map(|(_, y, _, height)| y + height)
+        .into_iter()
+        .fold(0.0, f64::max);
+    let from = middle_of(&first);
+    drag(from, (from.0, below + 18.0));
+    wait_for("the drop did not move the session", &|| on_others(&first));
+    assert_eq!(reason(&first), None, "it moves before the answer");
+    tap(X);
+    tap(A);
+    tap(ENTER);
+    wait_for("Enter did not save the reason", &|| {
+        reason(&first).as_deref() == Some("xa")
+    });
+    pause(300);
+
+    // On a session in the group; Escape leaves out what was typed.
+    drag(middle_of(&second), middle_of(&first));
+    wait_for("the drop did not move the session", &|| on_others(&second));
+    tap(X);
+    tap(ESCAPE);
+    pause(500);
+    assert!(on_others(&second));
+    assert_eq!(reason(&second), None);
+
+    // The keyboard is back in the terminal, which saw nothing of the answers.
+    tap(A);
+    wait_for("the terminal did not get the keyboard back", &|| {
+        typed() == "a"
+    });
+
+    // Back to Your Turn asks nothing.
+    let (x, y, width, _) = [&first, &second]
+        .map(|id| bounds_of(id))
+        .into_iter()
+        .min_by(|left, right| left.1.total_cmp(&right.1))
+        .unwrap();
+    // Your Turn is empty now: its header is right above that of Waiting on Others.
+    drag(middle_of(&first), (x + width / 2.0, y - 50.0));
+    wait_for("the drop did not move the session back", &|| {
+        !on_others(&first)
+    });
+    assert_eq!(reason(&first), None);
+    tap(B);
+    wait_for("the terminal lost the keyboard", &|| typed() == "ab");
+
+    call("Stop", None);
+    for id in [&main, &first, &second] {
+        app.request("session.close", json!({"sessionId":id}));
+    }
+}

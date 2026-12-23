@@ -1540,7 +1540,7 @@ impl Workspace {
         });
         let drop_workspace = self.clone();
         let drop_id = id.to_owned();
-        target.connect_drop(move |target, value, _, y| {
+        target.connect_drop(move |target, value, x, y| {
             let Some(row) = target.widget().and_downcast::<gtk::ListBoxRow>() else {
                 return false;
             };
@@ -1555,9 +1555,7 @@ impl Workspace {
                 else {
                     return false;
                 };
-                // The move rebuilds the sidebar, which can remove this row mid-drop.
-                let workspace = drop_workspace.clone();
-                glib::idle_add_local_once(move || workspace.move_to_queue_group(&dragged, group));
+                drop_workspace.drop_in_queue_group(dragged, group, &row, (x, y));
                 return true;
             }
             drop_workspace.move_session(&dragged, &drop_id, drop_before(&row, y))

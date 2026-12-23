@@ -28,7 +28,7 @@ const MAX_VISITS: u32 = 1_000;
 /// A nudge is one glance, not a message to read.
 const MAX_NUDGE_CHARS: usize = 300;
 /// What a session waits for is one line on its row.
-const MAX_WAIT_REASON_CHARS: usize = 120;
+pub const MAX_WAIT_REASON_CHARS: usize = 120;
 /// A message to a manager is a report or a question, not a document.
 const MAX_MANAGER_MESSAGE_CHARS: usize = 4_000;
 /// More sessions than anyone works on at once, and fewer than a request allows.
@@ -1179,7 +1179,7 @@ fn validate_create_session(params: &CreateSessionParams) -> Result<(), ControlEr
 }
 
 /// The text as one line, or None when it is blank.
-fn one_line(text: &str) -> Option<String> {
+pub fn one_line(text: &str) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!line.is_empty()).then_some(line)
 }

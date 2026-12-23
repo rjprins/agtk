@@ -314,6 +314,7 @@ mod tests {
                 reason: Some("deploy".to_owned()),
                 ..WaitReport::default()
             }),
+            reason: None,
         });
         assert_eq!(
             stop(&record),
