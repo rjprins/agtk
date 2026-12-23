@@ -172,7 +172,8 @@ impl Workspace {
             let Some(message) = self.pr_news.borrow().message(&id) else {
                 continue;
             };
-            if !self.send_agent_prompt(&id, &message.prompt) {
+            let prompt = self.with_ended_report(&id, &message.prompt);
+            if !self.send_agent_prompt(&id, &prompt) {
                 continue;
             }
             self.pr_news.borrow_mut().mark_heard(&message);

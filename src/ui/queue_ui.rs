@@ -17,6 +17,7 @@ use crate::control::{
 };
 use crate::persist::{TurnMark, WaitReport, now_millis};
 use crate::providers::AgentProvider;
+use crate::text::strip_control_characters;
 
 pub(super) const QUEUE_VIEW_PREFERENCE: &str = "sidebarQueueView";
 pub(super) const COLLAPSED_GROUPS_PREFERENCE: &str = "queueCollapsedGroups";
@@ -317,6 +318,21 @@ pub(super) fn turn_mark_after(
         _ => works || matches!(next, SessionState::Ready | SessionState::Waiting),
     };
     mark.filter(|_| !ends)
+}
+
+/// What agtk adds to news it sends an agent that reported it waits on others:
+/// the prompt ends that report, and only the agent knows if it still waits.
+fn ended_report_note(report: &WaitReport) -> String {
+    let reason = report
+        .reason
+        .as_ref()
+        .map_or_else(String::new, |reason| format!(" (\"{reason}\")"));
+    strip_control_characters(&format!(
+        "This message ended your report that you wait on others{reason}. If the next step is \
+         still not the user's, call set_waiting_on_others again as the last thing you do, also \
+         when nothing needs work. Don't do that if you have a question or decision for the user, \
+         or if your work is done."
+    ))
 }
 
 /// When the session began to wait on the user. Records from before agtk
@@ -805,6 +821,19 @@ impl Workspace {
             record.turn_mark = None;
             self.save_turn_mark(record);
             self.refresh_queue();
+        }
+    }
+
+    /// The prompt agtk sends the session on its own, which tells the agent when
+    /// it ends its report. A report that news on the PR already ended counts too.
+    pub(super) fn with_ended_report(&self, id: &str, prompt: &str) -> String {
+        let sessions = self.sessions.borrow();
+        let report = sessions
+            .get(id)
+            .and_then(|session| session.record.turn_mark.as_ref()?.report.as_ref());
+        match report {
+            Some(report) => format!("{prompt}\n\n{}", ended_report_note(report)),
+            None => prompt.to_owned(),
         }
     }
 
@@ -1452,8 +1481,9 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{
-        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, follow_pr, has_news_after,
-        mark_holds, next_since, row_title, standing_report, turn_mark_after, waiting_since_after,
+        PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, ended_report_note, follow_pr,
+        has_news_after, mark_holds, next_since, row_title, standing_report, turn_mark_after,
+        waiting_since_after,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1847,6 +1877,26 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn news_names_the_report_it_ends() {
+        let mut report = WaitReport {
+            reason: Some("review of PR 7".to_owned()),
+            ..WaitReport::default()
+        };
+        let note = ended_report_note(&report);
+        assert!(
+            note.starts_with(
+                "This message ended your report that you wait on others (\"review of PR 7\"). If"
+            ),
+            "{note}"
+        );
+        report.reason = Some("deploy\u{1b}[201~".to_owned());
+        assert!(!ended_report_note(&report).contains('\u{1b}'));
+        report.reason = None;
+        let note = ended_report_note(&report);
+        assert!(note.contains("that you wait on others. If"), "{note}");
     }
 
     #[test]

@@ -2000,16 +2000,16 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
         std::fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
     };
     // The signed-in user of the fake az wrote it.
-    write(
-        &prs,
+    let open_pr = |reviewers: Value| {
         json!([{
             "pullRequestId":42, "title":"First change", "status":"active",
             "sourceRefName":"refs/heads/feature", "targetRefName":"refs/heads/main",
             "creationDate":"2026-09-15T10:00:00Z", "isDraft":false, "mergeStatus":"succeeded",
             "createdBy":{"displayName":"Reviewer","uniqueName":"reviewer@example.com"},
-            "reviewers":[]
-        }]),
-    );
+            "reviewers":reviewers
+        }])
+    };
+    write(&prs, open_pr(json!([])));
     let failed = |build: u64| {
         json!([{
             "status":"rejected",
@@ -2059,16 +2059,31 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     set_state(&app, "idle");
     list(&app);
 
-    // A new failed build and a comment, while the agent is at work.
+    // A new failed build and a comment, while the agent is at work. It reports
+    // that it waits on others, and an approval ends that before it hears anything.
     set_state(&app, "busy");
+    let reported = app.request(
+        "session.set_waiting_on_others",
+        json!({"sessionId":id,"reason":"review of PR 42"}),
+    );
+    assert_eq!(reported["waitingOnOthers"]["reason"], "review of PR 42");
+    write(
+        &prs,
+        open_pr(json!([{"uniqueName":"jane@example.com","vote":10}])),
+    );
     write(&policies, failed(2));
     write(&threads, comments(&["Old remark", "Rename this"]));
     list(&app);
     thread::sleep(Duration::from_millis(1_500));
     assert!(!text(&app).contains("agtk has news"), "{}", text(&app));
-    set_state(&app, "ready");
-    hears(&app, "GOT[> Rename this]");
+    let rests = app.request("session.set_state", json!({"sessionId":id,"state":"ready"}));
+    assert_eq!(rests["waitingOnOthers"], Value::Null);
+    hears(
+        &app,
+        "GOT[This message ended your report that you wait on others (\"review of PR 42\").",
+    );
     let heard = text(&app);
+    assert!(heard.contains("GOT[> Rename this]"), "{heard}");
     assert!(heard.contains("Quality gate failed"), "{heard}");
     assert!(heard.contains("buildId=2"), "{heard}");
     assert!(!heard.contains("Old remark"), "{heard}");
@@ -2096,6 +2111,8 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     let heard = text(&app);
     assert_eq!(heard.matches("GOT[agtk has news").count(), 1, "{heard}");
     assert!(!heard.contains("Rename this"), "{heard}");
+    // It did not report again, so there was nothing to end.
+    assert!(!heard.contains("ended your report"), "{heard}");
 }
 
 #[test]
@@ -2234,6 +2251,7 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     let text = heard(&app);
     assert!(text.contains(&ended), "{text}");
     assert_eq!(text.matches("GOT[agtk has news").count(), 1, "{text}");
+    assert!(!text.contains("ended your report"), "{text}");
 
     // It is told once, also after a restart, and stays on for the next turn.
     set_state(&app, &manager, "ready");
@@ -2248,11 +2266,22 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     set_state(&app, &worker, "ready");
     thread::sleep(Duration::from_secs(8));
     assert!(!heard(&app).contains("agtk has news"), "{}", heard(&app));
+    // The next stop ends the manager's report that it waits on others.
+    from(
+        &app,
+        &manager,
+        "session.set_waiting_on_others",
+        json!({"sessionId":manager}),
+    );
     set_state(&app, &worker, "busy");
     set_state(&app, &worker, "waiting");
     hears(
         &app,
         &format!("GOT[- \"worker\" ({worker}) asks something and waits for an answer.]"),
+    );
+    hears(
+        &app,
+        "GOT[This message ended your report that you wait on others. If",
     );
 
     // The manager turns it off again.

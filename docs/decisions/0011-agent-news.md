@@ -44,3 +44,5 @@ wants to hear about; agtk only carries the news.
    the next one without end.
 8. The prompt says that a message comes from an agent and gives no permission on
    the user's behalf. An agent can pass on text it read elsewhere.
+9. When the reader had reported that it waits on others, the prompt says that it
+   ended that report; see [PR news](0004-pr-agent-notifications.md#news-ends-a-report-that-the-agent-waits-on-others).

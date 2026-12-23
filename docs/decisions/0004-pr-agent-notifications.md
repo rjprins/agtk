@@ -47,6 +47,33 @@ A failed build is a build policy whose last run is `rejected` and not expired, a
 but not the build's id and name in the evaluation's `context`; those follow from
 what it returns. A pipeline that is no build policy is not seen.
 
+## News ends a report that the agent waits on others
+
+An agent reports with `set_waiting_on_others` that the next step is not the
+user's. News starts a new turn, and a new turn ends the report. An agent that
+answered "nothing to do" and did not report again then stood in Your Turn, with
+nothing for the user to do.
+
+agtk does not keep the report through a turn it started itself. It cannot tell
+from an answer in plain text whether the agent now needs the user or is done. A
+failed build, a conflict or a message from another agent does not end a report by
+itself, so a question about one of those would stay hidden in Waiting on Others.
+Missing that is worse than one session too many in Your Turn.
+
+So the prompt says which report it ended, and asks the agent to report again
+unless it needs the user or is done. That sentence is only there when there was a
+report, also one that the news itself, such as an approval, had already ended.
+
+Later: a check for agents that still forget it, by the local model that writes the
+[suggested replies](0010-suggested-replies.md). It would only read an answer to
+agtk's own news, without a report and without a closing question, and put the old
+report back when the model says that others have the next step. In any other case,
+also without Ollama, the session goes to Your Turn. In a trial on 2026-12-23 with
+six examples in the prompt, `qwen3:4b` missed none of 16 answers that needed the
+user, of which 12 were written for the trial, and recognised 9 of 12 answers to
+news that did not. Its mistakes were all on the safe side, but two of the three
+prompts without examples called nearly every answer the user's.
+
 ## The comments popover
 
 The unresolved thread count in the PR bar above a session opens a popover with
