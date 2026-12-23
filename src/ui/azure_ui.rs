@@ -788,7 +788,7 @@ impl Workspace {
                     dot.set_visible(has_new_comments);
                     approved.set_visible(approvals > 0 && !is_merged);
                     merged.set_visible(is_merged);
-                    show_in_review(button, pull_request);
+                    show_pr_style(button, pull_request);
                     button.set_visible(true);
                 }
                 None => {
@@ -839,7 +839,7 @@ impl Workspace {
         } else {
             format!("PR #{}", pull_request.id)
         });
-        show_in_review(&self.context_pr_number, pull_request);
+        show_pr_style(&self.context_pr_number, pull_request);
         while let Some(child) = self.context_pr_pbis.first_child() {
             self.context_pr_pbis.remove(&child);
         }
@@ -1789,6 +1789,9 @@ impl Workspace {
         let number = gtk::Button::with_label(&format!("#{}", pull_request.id));
         number.add_css_class("flat");
         number.add_css_class("accent");
+        if !pull_request.is_own_author {
+            number.add_css_class("pr-of-others");
+        }
         number.set_valign(gtk::Align::Center);
         number.set_tooltip_text(Some(
             "Open in Azure DevOps and mark current attention viewed",
@@ -2477,12 +2480,18 @@ fn settle_linked_prs(
         .collect()
 }
 
-/// Fills a PR button while the PR is out for review.
-fn show_in_review(button: &gtk::Button, pull_request: &AzurePr) {
-    if pull_request.is_in_review() {
-        button.add_css_class("pr-in-review");
-    } else {
-        button.remove_css_class("pr-in-review");
+/// Fills a PR button while the PR is out for review, and gives it another
+/// color when someone else wrote the PR.
+fn show_pr_style(button: &gtk::Button, pull_request: &AzurePr) {
+    for (class, applies) in [
+        ("pr-in-review", pull_request.is_in_review()),
+        ("pr-of-others", !pull_request.is_own_author),
+    ] {
+        if applies {
+            button.add_css_class(class);
+        } else {
+            button.remove_css_class(class);
+        }
     }
 }
 

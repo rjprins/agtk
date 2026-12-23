@@ -144,6 +144,13 @@ quota-chart.warning { color: var(--warning-color); }
 /* Narrow trailing controls, so the session title gets the room. The PR button keeps
    enough left padding for its approved or merged mark. */
 .session-row > button.session-pr { min-width: 0; min-height: 18px; padding: 2px 11px 2px 13px; }
+/* Someone else's PR is purple, which no theme has as its accent. The text color mixes in
+   the window's, so it reads on light and dark. */
+button.pr-of-others {
+  --accent-bg-color: #9141ac;
+  --accent-fg-color: white;
+  --accent-color: color-mix(in srgb, #9141ac 60%, var(--window-fg-color));
+}
 /* A PR that is out for review stands out; a draft or a merged one is plain text. */
 button.pr-in-review { background: var(--accent-bg-color); color: var(--accent-fg-color); }
 button.pr-in-review:hover { background: color-mix(in srgb, var(--accent-bg-color) 85%, var(--accent-fg-color)); }
