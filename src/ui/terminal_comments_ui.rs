@@ -6,6 +6,7 @@
 //! clipboard to a file in the project's `rut-notes` folder and gives the
 //! session its path with the comment.
 
+use super::turn_end_ui::PromptSender;
 use super::*;
 
 const BOX_WIDTH: i32 = 420;
@@ -577,7 +578,10 @@ impl Workspace {
                 &text,
             )
         };
-        if self.send_session_input(id, &message, true).is_none() {
+        if self
+            .send_session_input(id, &message, true, PromptSender::User)
+            .is_none()
+        {
             comment.status.set_text("This session no longer runs");
             return;
         }

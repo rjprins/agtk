@@ -15,6 +15,7 @@ use serde_json::Value;
 use vte::prelude::*;
 
 use super::rewind_ui::{Edited, ResendError};
+use super::turn_end_ui::PromptSender;
 use super::{SessionState, Workspace, emacs_keys};
 use crate::control::{CreateSessionParams, SessionKind};
 use crate::file_links::{self, FileLink};
@@ -2290,7 +2291,7 @@ impl Workspace {
             })),
             submit: Some(Box::new(move |text| {
                 if submit_workspace
-                    .send_session_input(&submit_id, text, true)
+                    .send_session_input(&submit_id, text, true, PromptSender::User)
                     .is_none()
                 {
                     submit_workspace

@@ -83,6 +83,7 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
         is_draft,
         status: status(raw).unwrap_or_else(|| "active".to_owned()),
         closed_at: closed_at(raw),
+        auto_completes: raw.get("autoCompleteSetBy").is_some_and(Value::is_object),
         source_branch,
         target_branch,
         created_at,

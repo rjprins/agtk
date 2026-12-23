@@ -1,4 +1,5 @@
 use super::model_picker::ModelPicker;
+use super::turn_end_ui::PromptSender;
 use super::*;
 use crate::agent_models::AgentModels;
 use crate::azure::{
@@ -2240,11 +2241,13 @@ impl Workspace {
         self.note_own_prompt(session_id);
         self.mark_agent_busy(session_id);
         let separator = if has_text { "\n\n" } else { "" };
-        terminal.paste_text(&format!("{separator}{prompt}"));
-        terminal.feed_child(b"\r");
-        let submitted = tracker.borrow_mut().push("\r");
+        let submitted = self.send_as(session_id, PromptSender::Agtk, || {
+            terminal.paste_text(&format!("{separator}{prompt}"));
+            terminal.feed_child(b"\r");
+            tracker.borrow_mut().push("\r")
+        });
         if let Some(input) = submitted {
-            self.record_typed_input(session_id, input);
+            self.record_typed_input(session_id, input, PromptSender::Agtk);
         }
         true
     }

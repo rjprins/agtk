@@ -2,12 +2,14 @@
 //! to the agent that started a session. See docs/decisions/0011-agent-news.md.
 
 use super::pr_news_ui::{has_rested, takes_news};
-use super::queue_ui::{QueueFacts, standing_report};
+use super::queue_ui::{QueueFacts, standing_report, turn_waiting_since};
 use super::turn_end_ui::{is_done, standing_question};
 use super::*;
-use crate::agent_news::{FollowRefusal, SeenSession, Stop};
+use crate::agent_news::{FollowRefusal, SeenSession, Stop, Wait};
+use crate::agent_status;
 use crate::control::{SessionMessageManagerParams, SessionNotifyWhenDoneParams};
 use crate::persist::now_millis;
+use std::time::Instant;
 
 pub(super) const AGENT_NEWS_PREFERENCE: &str = "agentNews";
 
@@ -28,7 +30,11 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
             Some(if let Some(question) = standing_question(record, facts) {
                 Stop::AsksUser(question.text.clone())
             } else if let Some((_, report)) = standing_report(record, facts) {
-                Stop::WaitsOnOthers(report.reason.clone())
+                Stop::WaitsOnOthers(Wait {
+                    reason: report.reason.clone(),
+                    session: report.session_id.clone(),
+                    names_user: report.reason.as_deref().is_some_and(names_user),
+                })
             } else if is_done(record, facts) {
                 Stop::Done
             } else {
@@ -37,6 +43,27 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
         }
         SessionState::Busy | SessionState::Running | SessionState::Reconnecting => None,
     }
+}
+
+/// Whether a reason to wait names the user, as an agent that waits for their
+/// approval writes it.
+fn names_user(reason: &str) -> bool {
+    let login = glib::user_name().to_string_lossy().to_lowercase();
+    let real_name = glib::real_name().to_string_lossy().to_lowercase();
+    let first_name = real_name.split_whitespace().next().unwrap_or_default();
+    has_word(reason, &["user", &login, first_name])
+}
+
+fn has_word(text: &str, wanted: &[&str]) -> bool {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| !word.is_empty() && wanted.contains(&word))
+}
+
+/// Whether the session's agent left work running that goes on without it.
+fn has_background_work(session: &SessionView) -> bool {
+    agent_status::rules_for(session.record.kind)
+        .has_background_work(&status_ui::screen_text(&session.terminal))
 }
 
 impl Workspace {
@@ -181,11 +208,20 @@ impl Workspace {
         let changed = {
             let sessions = self.sessions.borrow();
             self.agent_news.borrow_mut().observe(now, |id| {
-                let record = &sessions.get(id)?.record;
+                let session = sessions.get(id)?;
+                let record = &session.record;
                 let facts = facts.get(id).copied().unwrap_or_default();
+                let stop = stop_of(record, facts, now).filter(|_| {
+                    session
+                        .tracker
+                        .is_settled(session.hook_signal, Instant::now())
+                });
                 Some(SeenSession {
                     name: record.name.clone(),
-                    stop: stop_of(record, facts, now),
+                    has_background_work: stop == Some(Stop::TurnEnded)
+                        && has_background_work(session),
+                    stop,
+                    rests_since: turn_waiting_since(record),
                 })
             })
         };
@@ -207,7 +243,7 @@ impl Workspace {
             let Some(message) = self.agent_news.borrow().message(&id) else {
                 continue;
             };
-            let prompt = self.with_ended_report(&id, &message.prompt);
+            let prompt = self.with_turn_notes(&id, &message.prompt);
             if !self.send_agent_prompt(&id, &prompt) {
                 continue;
             }
@@ -230,7 +266,21 @@ impl Workspace {
 
     /// The session's agent got to work, so its next stop is news.
     pub(super) fn note_agent_work(&self, id: &str) {
-        let changed = self.agent_news.borrow_mut().note_work(id);
+        let by_user = self
+            .sessions
+            .borrow()
+            .get(id)
+            .is_some_and(|session| session.prompt_watch.is_by_user());
+        let changed = self.agent_news.borrow_mut().note_work(id, by_user);
+        if changed {
+            self.save_agent_news();
+        }
+    }
+
+    /// Another agent typed into the session, so what it does is no longer only
+    /// the user's.
+    pub(super) fn note_agent_input(&self, id: &str) {
+        let changed = self.agent_news.borrow_mut().note_input(id);
         if changed {
             self.save_agent_news();
         }
@@ -256,7 +306,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Stop, stop_of};
+    use super::{Stop, Wait, has_word, stop_of};
     use crate::persist::{SessionRecord, TurnMark, WaitReport};
     use crate::session::{SessionKind, SessionState};
     use crate::ui::queue_ui::QueueFacts;
@@ -313,6 +363,15 @@ mod tests {
     }
 
     #[test]
+    fn a_reason_names_the_user_only_as_a_word_of_its_own() {
+        let names = |reason: &str| has_word(reason, &["user", "sam", ""]);
+        assert!(names("Sam's approval for the PR"));
+        assert!(names("a decision of the user"));
+        assert!(!names("the same deploy, for all users"));
+        assert!(!names(""));
+    }
+
+    #[test]
     fn a_report_that_it_waits_on_others_goes_along() {
         let mut record = agent(SessionState::Ready);
         record.turn_mark = Some(TurnMark {
@@ -327,7 +386,10 @@ mod tests {
         });
         assert_eq!(
             stop(&record),
-            Some(Stop::WaitsOnOthers(Some("deploy".to_owned())))
+            Some(Stop::WaitsOnOthers(Wait {
+                reason: Some("deploy".to_owned()),
+                ..Wait::default()
+            }))
         );
     }
 }

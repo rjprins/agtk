@@ -2103,7 +2103,8 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     write(&prs, json!([]));
     write(
         &show,
-        json!({"status":"completed","closedDate":"2026-09-17T10:00:00Z"}),
+        // After its last turn, so it cannot know.
+        json!({"status":"completed","closedDate":"2099-09-17T10:00:00Z"}),
     );
     list(&app);
     hears(&app, "It was merged into main.");
@@ -2284,6 +2285,32 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
         "GOT[This message ended your report that you wait on others. If",
     );
 
+    // A wait for something else starts no turn of the manager, and goes along
+    // with the next thing it hears.
+    set_state(&app, &manager, "ready");
+    set_state(&app, &worker, "busy");
+    from(
+        &app,
+        &worker,
+        "session.set_waiting_on_others",
+        json!({"sessionId":worker,"reason":"deploy to DEV"}),
+    );
+    set_state(&app, &worker, "ready");
+    thread::sleep(Duration::from_secs(8));
+    assert!(!heard(&app).contains("deploy to DEV"), "{}", heard(&app));
+    from(
+        &app,
+        &worker,
+        "session.message_manager",
+        json!({"text":"PR 8 is up"}),
+    );
+    hears(&app, "GOT[> PR 8 is up]");
+    assert!(
+        heard(&app).contains("ended its turn and waits on others: deploy to DEV"),
+        "{}",
+        heard(&app)
+    );
+
     // The manager turns it off again.
     set_state(&app, &manager, "ready");
     let unfollowed = from(
@@ -2297,6 +2324,144 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     set_state(&app, &worker, "ready");
     thread::sleep(Duration::from_secs(8));
     assert!(!heard(&app).contains(&ended), "{}", heard(&app));
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn what_the_user_types_into_an_agent_does_not_wake_its_manager() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let from = |origin: &str, method: &str, params: Value| match app.request_body_from(
+        Some(origin),
+        method,
+        params,
+    ) {
+        ResponseBody::Success(result) => result,
+        body => panic!("{method}: {body:?}"),
+    };
+    let id_of = |session: Value| session["id"].as_str().unwrap().to_owned();
+    let manager = id_of(app.request("session.create", json!({"kind":"claude","name":"manager"})));
+    let worker = id_of(from(
+        &manager,
+        "session.create",
+        json!({"kind":"claude","name":"worker"}),
+    ));
+    let text = |id: &str| {
+        app.request("session.get_text", json!({"sessionId":id,"lines":400}))["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let wait_text = |id: &str, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !text(id).contains(needle) {
+            assert!(Instant::now() < deadline, "no {needle} in {}", text(id));
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // As the agent's hooks report a turn.
+    let takes_turn = || {
+        app.request(
+            "session.set_state",
+            json!({"sessionId":worker,"state":"busy","prompt":"hi"}),
+        );
+        app.request(
+            "session.set_state",
+            json!({"sessionId":worker,"state":"ready"}),
+        );
+    };
+    for id in [&manager, &worker] {
+        app.request("session.set_state", json!({"sessionId":id,"state":"idle"}));
+    }
+    from(
+        &manager,
+        "session.notify_when_done",
+        json!({"sessionId":worker}),
+    );
+    app.request("session.select", json!({"sessionId":worker}));
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let send = |path: &str, interface: &str, method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            path,
+            interface,
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap()
+    };
+    let remote = send(
+        "/org/gnome/Mutter/RemoteDesktop",
+        destination,
+        "CreateSession",
+        None,
+    );
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        send(
+            &remote_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters,
+        );
+    };
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    call("Start", None);
+    thread::sleep(Duration::from_millis(300));
+    // Activate the window in the private compositor, with a click in the terminal.
+    for (x, y) in [(-10000.0_f64, -10000.0_f64), (500.0, 350.0)] {
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+    }
+    for down in [true, false] {
+        call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+    }
+    thread::sleep(Duration::from_millis(300));
+    // The first key can get lost, so there are two before Enter.
+    for code in [35, 23, 28] {
+        tap(code);
+    }
+    wait_text(&worker, "i]");
+    takes_turn();
+    thread::sleep(Duration::from_secs(8));
+    assert!(
+        !text(&manager).contains("agtk has news"),
+        "{}",
+        text(&manager)
+    );
+
+    // The next turn is the manager's own work again.
+    from(
+        &manager,
+        "session.send_input",
+        json!({"sessionId":worker,"text":"go on","appendEnter":true}),
+    );
+    takes_turn();
+    wait_text(
+        &manager,
+        &format!("GOT[- \"worker\" ({worker}) ended its turn.]"),
+    );
 }
 
 #[test]

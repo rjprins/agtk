@@ -290,6 +290,9 @@ impl Workspace {
                 turn_end_ui::done_after(previous, next, session.record.done_at);
             session.record.state = next;
             session.record.state_changed_at = now;
+            if turn_end_ui::ends_turn(previous, next) {
+                session.prompt_watch.note_turn_end(now);
+            }
             (session.record.clone(), previous)
         };
         if next == SessionState::Busy {

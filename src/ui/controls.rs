@@ -1,3 +1,4 @@
+use super::turn_end_ui::PromptSender;
 use super::*;
 
 impl Workspace {
@@ -33,6 +34,7 @@ impl Workspace {
         session_id: &str,
         text: &str,
         append_enter: bool,
+        sender: PromptSender,
     ) -> Option<usize> {
         let (terminal, is_agent, tracker) = self
             .sessions
@@ -48,8 +50,12 @@ impl Workspace {
             })?;
         // VTE sends these bytes directly to the attached child PTY.
         // Source: https://gnome.pages.gitlab.gnome.org/vte/gtk4/method.Terminal.feed_child.html
-        let mut bytes_written = text.len();
-        if append_enter {
+        let submitted = self.send_as(session_id, sender, || {
+            if !append_enter {
+                let submitted = tracker.borrow_mut().push(text);
+                terminal.feed_child(text.as_bytes());
+                return submitted;
+            }
             // Agents only submit on a carriage return, and only keep a
             // multi-line message together when it arrives as a paste.
             if is_agent && !text.is_empty() {
@@ -59,20 +65,15 @@ impl Workspace {
                 terminal.feed_child(text.as_bytes());
             }
             terminal.feed_child(b"\r");
-            let submitted = tracker.borrow_mut().push("\r");
-            if let Some(input) = submitted {
-                self.record_typed_input(session_id, input);
-            }
-            bytes_written += 1;
-            self.mark_agent_busy(session_id);
-        } else {
-            let submitted = tracker.borrow_mut().push(text);
-            if let Some(input) = submitted {
-                self.record_typed_input(session_id, input);
-            }
-            terminal.feed_child(text.as_bytes());
+            tracker.borrow_mut().push("\r")
+        });
+        if let Some(input) = submitted {
+            self.record_typed_input(session_id, input, sender);
         }
-        Some(bytes_written)
+        if append_enter {
+            self.mark_agent_busy(session_id);
+        }
+        Some(text.len() + usize::from(append_enter))
     }
 
     pub(super) fn handle_control_request(&self, pending: PendingRequest) {
@@ -443,8 +444,12 @@ impl Workspace {
                 }
             }
             ControlCommand::SessionSendInput(params) => {
-                match self.send_session_input(&params.session_id, &params.text, params.append_enter)
-                {
+                match self.send_session_input(
+                    &params.session_id,
+                    &params.text,
+                    params.append_enter,
+                    PromptSender::Control,
+                ) {
                     Some(bytes_written) => ControlResponse::success(
                         id,
                         serde_json::json!({ "bytesWritten": bytes_written }),

@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-22.
+Accepted on 2026-12-22. Stops that ask nothing of the manager are held back since
+2026-12-23.
 
 ## What it is for
 
@@ -44,5 +45,49 @@ wants to hear about; agtk only carries the news.
    the next one without end.
 8. The prompt says that a message comes from an agent and gives no permission on
    the user's behalf. An agent can pass on text it read elsewhere.
-9. When the reader had reported that it waits on others, the prompt says that it
+9. A stop that asks nothing of the manager starts no turn of its own; see below.
+10. When the reader had reported that it waits on others, the prompt says that it
    ended that report; see [PR news](0004-pr-agent-notifications.md#news-ends-a-report-that-the-agent-waits-on-others).
+
+## Stops that are held back
+
+On its first day this woke one manager with nine agents 73 times in seven hours.
+In 21 of those turns it did something. Each turn reads the manager's whole
+conversation again, which had grown to 610,000 tokens by the evening.
+
+A held stop goes along with the next news for that manager. Without any, it is
+told once the agent has rested for 30 minutes, so that a stuck agent is still
+noticed. Held back are:
+
+- the end of a turn, or a question, in work that only the user gave the agent, in
+  its own session: they were there. agtk knows this from what is typed in its own
+  terminal or reader. A prompt from another device counts as someone else's;
+- a wait for something other than the manager or the user, such as a deploy or
+  reviewers. Agents write the reason in their own words, so one that names the
+  user, the manager's session or "manager" is told at once, and so is a wait
+  without a reason;
+- the same wait on the manager or the user as it heard last, when no agent has
+  typed into the session since;
+- the end of a turn that left a shell or agents running in the background. Those
+  mostly start the next turn. This one is told after 10 minutes, because the shell
+  can also be a server that never ends, with the agent done.
+
+A message, a permission, a report of finished work, an exit and a close are never
+held back. A stop that mattered and was not told yet still goes out at once when
+the user types in the session after it.
+
+Replaying that day with these rules left about 40 of the 73 turns. In the turns
+that fell away the manager did nothing for the agent it heard about that this
+agent did not already know.
+
+## Stops that were none
+
+Twice that day the manager heard that a turn had ended seconds after it began.
+
+- agtk restarted while an agent worked, and took the state it had saved for the
+  agent's state now. Until the agent's hook reports, or 30 seconds have passed, a
+  session that agtk just connected to has not stopped.
+- Claude reported a new turn, but its screen still showed the "Worked for" line of
+  the turn before, which goes before the hook because Esc fires none. That line
+  now counts only once the screen has changed after the prompt, or after 30
+  seconds.

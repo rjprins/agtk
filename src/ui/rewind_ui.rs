@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use vte::prelude::*;
 
+use super::turn_end_ui::PromptSender;
 use super::{Workspace, status_ui};
 use crate::reader::rewind::{Screen, Target, read_screen};
 use crate::reader::transcript::Image;
@@ -57,7 +58,7 @@ impl Workspace {
         paste_images(&terminal, &edited.images)
             .await
             .map_err(|message| failed(true, message))?;
-        self.send_session_input(id, &edited.text, true)
+        self.send_session_input(id, &edited.text, true, PromptSender::User)
             .map(|_| ())
             .ok_or_else(|| failed(true, "The session is not running"))
     }

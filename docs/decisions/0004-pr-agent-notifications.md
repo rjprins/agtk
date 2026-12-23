@@ -27,6 +27,11 @@ Sending everything to every linked agent is what went wrong before. So:
   the last poll: a build can fail before agtk first sees the PR.
 - Votes and builds have their own ids, so a new approval after a reset, or a
   build that fails again, is news. A conflict is news again once it was solved.
+- A merge is no news when the agent ended a turn after it. Someone completed the PR
+  by hand, mostly the agent itself or its manager, who tells it. On 22 and 23
+  December, 7 of 9 agents that heard of a merge already knew. A PR that was set to
+  complete by itself is always told. agtk remembers that from before the merge, as
+  Azure DevOps clears the field.
 - The user's own comments are left out. The agent writes under the same name, so
   sending them would make it answer itself.
 
@@ -35,7 +40,9 @@ box on screen. Text in the box holds it back only when the user typed it: a
 suggested prompt looks the same on screen, and counting that as a draft once kept
 news from arriving at all. Comments are quoted as untrusted input, long ones are
 cut, and names cannot start a line of their own. The prompt says that agtk sent
-it, and asks the agent to repeat a question that was still open.
+it. An open question that agtk shows on the session's row need not be asked again,
+and the prompt says so; without one it asks the agent to repeat a question agtk may
+have missed.
 
 PR polling goes on without window focus while an agent runs in an Azure DevOps
 project, every four minutes instead of two, because each poll runs az a few times

@@ -362,6 +362,30 @@ fn open_question_note(question: &OpenQuestion) -> String {
     ))
 }
 
+/// What agtk adds to news for an agent without a question it knows of. It may
+/// have missed one, such as a decision asked for without a question mark.
+const MISSED_QUESTION_NOTE: &str = "If your last message asked the user something that is still \
+                                    open, ask it again at the end.";
+
+/// The news with what the agent has to know about its own reports. A question
+/// agtk knows of stays on the session's row, so the agent need not ask it again.
+fn with_notes(news: &str, report: Option<&WaitReport>, question: Option<&OpenQuestion>) -> String {
+    let mut prompt = news.to_owned();
+    if question.is_none() {
+        prompt.push(' ');
+        prompt.push_str(MISSED_QUESTION_NOTE);
+    }
+    let notes = [
+        report.map(ended_report_note),
+        question.map(open_question_note),
+    ];
+    for note in notes.into_iter().flatten() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&note);
+    }
+    prompt
+}
+
 /// When the session began to wait on the user. Records from before agtk
 /// tracked that fall back to their last state change.
 pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
@@ -905,22 +929,15 @@ impl Workspace {
         }
     }
 
-    /// The prompt agtk sends the session on its own, which tells the agent when
-    /// it ends its report. A report that news on the PR already ended counts too.
-    pub(super) fn with_ended_report(&self, id: &str, prompt: &str) -> String {
+    /// The prompt agtk sends the session on its own, with what becomes of the
+    /// agent's own reports: the prompt ends one that it waits on others, also one
+    /// that news on the PR already ended, and leaves its open question standing.
+    pub(super) fn with_turn_notes(&self, id: &str, prompt: &str) -> String {
         let sessions = self.sessions.borrow();
         let record = sessions.get(id).map(|session| &session.record);
         let report = record.and_then(|record| record.turn_mark.as_ref()?.report.as_ref());
         let question = record.and_then(|record| record.open_question.as_ref());
-        [
-            report.map(ended_report_note),
-            question.map(open_question_note),
-        ]
-        .into_iter()
-        .flatten()
-        .fold(prompt.to_owned(), |prompt, note| {
-            format!("{prompt}\n\n{note}")
-        })
+        with_notes(prompt, report, question)
     }
 
     /// Keeps the session's report up to date with its PR; see `follow_pr`.
@@ -1616,7 +1633,7 @@ mod tests {
     use super::{
         PrTurn, QueueFacts, QueueGroup, can_park, collapsed_groups, ended_report_note, follow_pr,
         has_news_after, mark_holds, next_since, row_title, standing_report, turn_mark_after,
-        waiting_since_after,
+        waiting_since_after, with_notes,
     };
 
     const NONE: QueueFacts = QueueFacts {
@@ -1638,7 +1655,7 @@ mod tests {
         }
     }
     use crate::azure::AzurePr;
-    use crate::persist::{SessionRecord, TurnMark, WaitReport};
+    use crate::persist::{OpenQuestion, SessionRecord, TurnMark, WaitReport};
     use crate::session::{SessionKind, SessionState};
     use crate::ui::queue_place::QueuePlace;
     use crate::ui::wait_over::WaitOver;
@@ -2051,6 +2068,29 @@ mod tests {
         report.reason = None;
         let note = ended_report_note(&report);
         assert!(note.contains("that you wait on others. If"), "{note}");
+    }
+
+    #[test]
+    fn news_asks_an_agent_to_repeat_only_a_question_agtk_does_not_show() {
+        let question = OpenQuestion {
+            text: "Merge it?".to_owned(),
+            at: 1,
+        };
+        let known = with_notes("News.", None, Some(&question));
+        assert!(
+            known.contains("do not ask it again: \"Merge it?\""),
+            "{known}"
+        );
+        assert!(!known.contains("ask it again at the end"), "{known}");
+        let unknown = with_notes("News.", Some(&WaitReport::default()), None);
+        assert!(
+            unknown.starts_with("News. If your last message asked the user something"),
+            "{unknown}"
+        );
+        assert!(
+            unknown.contains("\n\nThis message ended your report"),
+            "{unknown}"
+        );
     }
 
     #[test]

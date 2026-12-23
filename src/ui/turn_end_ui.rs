@@ -10,6 +10,7 @@ use crate::persist::{OpenQuestion, TurnMark, now_millis};
 use crate::providers::{AgentProvider, PromptOrigin};
 use crate::reply_suggestions::closing_question;
 use crate::text::truncate_chars;
+use std::time::Instant;
 
 /// How often to look in the log for a prompt, once a second. Claude writes it
 /// a moment after its hook reports it.
@@ -170,9 +171,32 @@ fn can_answer(input: &str, state: SessionState) -> bool {
     !input.starts_with(['/', '!']) && state != SessionState::Waiting
 }
 
-/// The prompts of a session whose sender agtk still has to find out.
+/// Who sent an agent a prompt through agtk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptSender {
+    /// The user, in the session itself.
+    User,
+    /// Another agent, or a script, over the control socket.
+    Control,
+    /// agtk on its own.
+    Agtk,
+}
+
+/// How long after the user typed a prompt its hook can report it.
+const TYPED_REPORT_WAIT: Duration = Duration::from_secs(10);
+
+/// Who sent a session its prompts, as far as agtk knows.
 #[derive(Default)]
 pub(super) struct PromptWatch {
+    /// The user started the turn that runs or ended last, by typing in agtk.
+    by_user: Cell<bool>,
+    /// Who is sending the agent a prompt right now, when it is not the user. The
+    /// terminal reports what agtk feeds it as if it was typed.
+    sending: Cell<Option<PromptSender>>,
+    /// When the user typed a prompt that the agent's hook has yet to report.
+    typed_at: Cell<Option<Instant>>,
+    /// When the agent last ended a turn, as far as this run of agtk saw.
+    turn_ended_at: Cell<Option<u64>>,
     /// agtk sent the agent a prompt on its own, which its hook will report.
     sent_by_agtk: Cell<bool>,
     unknown: RefCell<Option<UnknownPrompt>>,
@@ -183,6 +207,53 @@ struct UnknownPrompt {
     id: String,
     lookups: u8,
     is_busy: bool,
+}
+
+impl PromptWatch {
+    /// Whether the user started the turn, and nobody else gave it work since.
+    pub(super) fn is_by_user(&self) -> bool {
+        self.by_user.get()
+    }
+
+    /// Who sends what the terminal reports now.
+    pub(super) fn sender(&self) -> PromptSender {
+        self.sending.get().unwrap_or(PromptSender::User)
+    }
+
+    pub(super) fn turn_ended_at(&self) -> Option<u64> {
+        self.turn_ended_at.get()
+    }
+
+    pub(super) fn note_turn_end(&self, at: u64) {
+        self.turn_ended_at.set(Some(at));
+    }
+
+    /// A prompt went in while the agent was at work or not. What the user adds
+    /// to someone else's turn does not make it theirs.
+    fn note_sent(&self, sender: PromptSender, works: bool) {
+        match sender {
+            PromptSender::User => {
+                self.typed_at.set(Some(Instant::now()));
+                self.by_user.set(self.by_user.get() || !works);
+            }
+            PromptSender::Control | PromptSender::Agtk => {
+                self.typed_at.set(None);
+                self.by_user.set(false);
+            }
+        }
+    }
+
+    /// The agent's hook reported a prompt: one the user did not type in agtk
+    /// comes from a timer, a background task or another device.
+    fn note_reported(&self) {
+        let is_typed = self
+            .typed_at
+            .take()
+            .is_some_and(|at| at.elapsed() < TYPED_REPORT_WAIT);
+        if !is_typed {
+            self.by_user.set(false);
+        }
+    }
 }
 
 impl Workspace {
@@ -320,10 +391,38 @@ impl Workspace {
         }
     }
 
+    /// Runs `send`, which feeds the session's terminal a prompt from `sender`.
+    pub(super) fn send_as<T>(&self, id: &str, sender: PromptSender, send: impl FnOnce() -> T) -> T {
+        let set = |sender| {
+            if let Some(session) = self.sessions.borrow().get(id) {
+                session.prompt_watch.sending.set(sender);
+            }
+        };
+        set(Some(sender));
+        let result = send();
+        set(None);
+        result
+    }
+
+    /// Someone sent the agent a prompt through agtk.
+    pub(super) fn note_prompt_sender(&self, id: &str, sender: PromptSender) {
+        if let Some(session) = self.sessions.borrow().get(id) {
+            let works = matches!(
+                session.record.state,
+                SessionState::Busy | SessionState::Running | SessionState::Waiting
+            );
+            session.prompt_watch.note_sent(sender, works);
+        }
+        if sender == PromptSender::Control {
+            self.note_agent_input(id);
+        }
+    }
+
     /// agtk is about to send the agent a prompt, which answers nothing.
     pub(super) fn note_own_prompt(&self, id: &str) {
         if let Some(session) = self.sessions.borrow().get(id) {
             session.prompt_watch.sent_by_agtk.set(true);
+            session.prompt_watch.note_sent(PromptSender::Agtk, true);
         }
     }
 
@@ -336,6 +435,7 @@ impl Workspace {
             return;
         };
         let watch = &session.prompt_watch;
+        watch.note_reported();
         if watch.sent_by_agtk.take() || session.record.open_question.is_none() {
             return;
         }
@@ -456,6 +556,28 @@ mod tests {
             state,
             state_changed_at,
             ..SessionRecord::discovered("claude-1", PathBuf::from("/unused"))
+        }
+    }
+
+    #[test]
+    fn only_what_the_user_typed_into_a_resting_agent_starts_their_turn() {
+        let watch = PromptWatch::default();
+        // Its hook reports the same prompt a moment later.
+        watch.note_sent(PromptSender::User, false);
+        watch.note_reported();
+        assert!(watch.is_by_user());
+        // Then a background task ends and starts a turn.
+        watch.note_reported();
+        assert!(!watch.is_by_user());
+        for sender in [PromptSender::Control, PromptSender::Agtk] {
+            watch.note_sent(PromptSender::User, false);
+            watch.note_sent(sender, true);
+            watch.note_reported();
+            assert!(!watch.is_by_user(), "{sender:?}");
+            // What the user adds to it leaves it someone else's.
+            watch.note_sent(PromptSender::User, true);
+            watch.note_reported();
+            assert!(!watch.is_by_user(), "{sender:?}");
         }
     }
 

@@ -42,6 +42,7 @@ fn azure_remotes_and_active_pr_payloads_are_strictly_normalized() {
                 "createdBy":{"displayName":"Ada","uniqueName":"ada@example.com"},
                 "lastMergeSourceCommit":{"commitId":"abcdef"},
                 "mergeStatus":"succeeded",
+                "autoCompleteSetBy":{"displayName":"Ada"},
                 "reviewers":[{"vote":10,"isContainer":false},{"vote":-10,"isContainer":true}]
             },
             {"pullRequestId":"bad","title":"ignored"}
@@ -58,6 +59,7 @@ fn azure_remotes_and_active_pr_payloads_are_strictly_normalized() {
     mixed.reviewer_votes = vec![0, -5, -10];
     assert_eq!(mixed.approvals(), 0);
     assert!(prs[0].url.contains("pullrequest/42"));
+    assert!(prs[0].auto_completes);
 
     // An author voting on their own PR is no approval, as Azure reports it.
     let voted = |created_by: &str, reviewer: &str| {
@@ -424,6 +426,7 @@ fn pr(id: u64, is_draft: bool, unresolved_threads: u32, updated_at: u64) -> Azur
         is_draft,
         status: "active".to_owned(),
         closed_at: None,
+        auto_completes: false,
         source_branch: format!("branch-{id}"),
         target_branch: "main".to_owned(),
         created_at: 100,

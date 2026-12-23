@@ -169,10 +169,20 @@ impl Workspace {
                 .collect::<Vec<_>>()
         };
         for (id, name) in ready {
+            let turn_ended_at = self
+                .sessions
+                .borrow()
+                .get(&id)
+                .and_then(|session| session.prompt_watch.turn_ended_at());
+            if let Some(ended_at) = turn_ended_at
+                && self.pr_news.borrow_mut().skip_known_merges(&id, ended_at)
+            {
+                self.save_pr_news();
+            }
             let Some(message) = self.pr_news.borrow().message(&id) else {
                 continue;
             };
-            let prompt = self.with_ended_report(&id, &message.prompt);
+            let prompt = self.with_turn_notes(&id, &message.prompt);
             if !self.send_agent_prompt(&id, &prompt) {
                 continue;
             }

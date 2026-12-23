@@ -1,10 +1,12 @@
 //! The last prompt sent to a session, shown under its name in the header.
 
+use super::turn_end_ui::PromptSender;
 use super::*;
 
 impl Workspace {
-    /// A line the user typed into the terminal, reconstructed from keystrokes.
-    pub(super) fn record_typed_input(&self, id: &str, input: String) {
+    /// A line typed into the terminal, reconstructed from keystrokes.
+    pub(super) fn record_typed_input(&self, id: &str, input: String, sender: PromptSender) {
+        self.note_prompt_sender(id, sender);
         let hooked = self.sessions.borrow().get(id).is_some_and(|session| {
             // Images pasted in the reader went with this line.
             if let Some(reader) = &session.reader {

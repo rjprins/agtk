@@ -1,6 +1,7 @@
 //! Comments on text selected in the code viewer, sent with that text to an
 //! agent session in the same worktree.
 
+use super::turn_end_ui::PromptSender;
 use super::*;
 use crate::workspace_tabs::WorkspaceTabId;
 
@@ -96,7 +97,7 @@ impl Workspace {
             comment.text.as_deref(),
             &comment.comment,
         );
-        self.send_session_input(&comment.session_id, &message, true)
+        self.send_session_input(&comment.session_id, &message, true, PromptSender::User)
             .ok_or_else(|| "That session no longer runs".to_owned())?;
         self.show_session_beside(&comment.session_id);
         Ok(())

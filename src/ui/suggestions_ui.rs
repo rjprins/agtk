@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use super::turn_end_ui::DoneMark;
+use super::turn_end_ui::{DoneMark, PromptSender};
 use super::*;
 use crate::providers::AgentProvider;
 use crate::reply_suggestions::{self, REPLY_COUNT};
@@ -320,7 +320,7 @@ impl Workspace {
             return;
         };
         if !edit {
-            self.send_session_input(id, &reply, true);
+            self.send_session_input(id, &reply, true, PromptSender::User);
             return;
         }
         match reader_ui::visible_composer(&terminal) {

@@ -51,6 +51,10 @@ pub struct AzurePr {
     /// When it was completed or abandoned, in Unix milliseconds.
     #[serde(default)]
     pub closed_at: Option<u64>,
+    /// It completes by itself once its policies pass. Azure DevOps clears this
+    /// when it does.
+    #[serde(default)]
+    pub auto_completes: bool,
     pub source_branch: String,
     pub target_branch: String,
     pub created_at: u64,

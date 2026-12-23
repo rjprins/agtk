@@ -1,3 +1,4 @@
+use super::turn_end_ui::PromptSender;
 use super::*;
 use crate::agent_models::{self, CLAUDE_OWN_DEFAULT};
 use crate::claude_defaults::{self, ClaudeDefaults};
@@ -291,6 +292,8 @@ impl Workspace {
         for command in commands {
             terminal.feed_child(command.as_bytes());
         }
+        // A command is no work that anyone else waits for.
+        self.note_prompt_sender(session_id, PromptSender::User);
         self.mark_agent_busy(session_id);
         true
     }
@@ -320,6 +323,7 @@ impl Workspace {
             return;
         };
         terminal.feed_child(b"/compact\r");
+        self.note_prompt_sender(&id, PromptSender::User);
         self.mark_agent_busy(&id);
     }
 

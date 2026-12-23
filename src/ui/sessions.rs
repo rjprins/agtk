@@ -1,6 +1,7 @@
 use super::sidebar::{
     CHANGES_WIDTH_PREFERENCE, SIDEBAR_WIDTH_PREFERENCE, changes_width, sidebar_width,
 };
+use super::turn_end_ui::PromptSender;
 use super::*;
 use crate::persist::now_millis;
 use crate::providers::DiscoveryRoots;
@@ -916,8 +917,14 @@ impl Workspace {
                                 .get(&id)
                                 .map(|s| s.terminal.clone());
                             if let (Some(input), Some(terminal)) = (initial_input, terminal) {
-                                terminal.feed_child(input.as_bytes());
-                                terminal.feed_child(b"\r");
+                                let sender = match &pending {
+                                    Some(_) => PromptSender::Control,
+                                    None => PromptSender::User,
+                                };
+                                workspace.send_as(&id, sender, || {
+                                    terminal.feed_child(input.as_bytes());
+                                    terminal.feed_child(b"\r");
+                                });
                             }
                             // Queue behind selection persistence before acknowledging durable creation.
                             let summary = workspace
@@ -1715,7 +1722,12 @@ impl Workspace {
         terminal.connect_commit(move |_, text, _| {
             let submitted = tracker.borrow_mut().push(text);
             if let Some(input) = submitted {
-                input_workspace.record_typed_input(&input_id, input);
+                let sender = input_workspace
+                    .sessions
+                    .borrow()
+                    .get(&input_id)
+                    .map_or(PromptSender::User, |session| session.prompt_watch.sender());
+                input_workspace.record_typed_input(&input_id, input, sender);
                 input_workspace.advance_after_input(&input_id);
             }
         });
