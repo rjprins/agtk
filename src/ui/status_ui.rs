@@ -292,6 +292,9 @@ impl Workspace {
         if next == SessionState::Busy {
             self.note_agent_work(id);
         }
+        if turn_end_ui::ends_turn(previous, next) {
+            self.look_for_question(id, 1);
+        }
         self.apply_session_state(id);
         self.refresh_queue();
         self.run_state_hook(StateChange {

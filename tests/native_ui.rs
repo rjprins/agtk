@@ -7106,18 +7106,20 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
     let conversation = "3f0c2f0e-0000-4000-8000-000000000001";
     let logs = app.directory.path().join("claude/projects/asking");
     std::fs::create_dir_all(&logs).unwrap();
-    let log = |prompt_id: &str, origin: &str| {
+    let write_entry = |entry: Value| {
         use std::io::Write;
-        let entry = json!({
-            "type":"user","promptId":prompt_id,"turnOrigin":origin,
-            "message":{"role":"user","content":"Go on"}
-        });
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(logs.join(format!("{conversation}.jsonl")))
             .unwrap();
         writeln!(file, "{entry}").unwrap();
+    };
+    let log = |prompt_id: &str, origin: &str| {
+        write_entry(json!({
+            "type":"user","promptId":prompt_id,"turnOrigin":origin,
+            "message":{"role":"user","content":"Go on"}
+        }));
     };
     let set_state = |app: &App, state: &str| {
         app.request(
@@ -7204,7 +7206,21 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
     ));
     set_state(&app, "ready");
     assert!(session(&app)["doneAt"].is_u64());
+    log("phone-2", "human");
     prompted(&app, "phone-2");
-    set_state(&app, "ready");
     assert_eq!(session(&app)["doneAt"], Value::Null);
+
+    // An agent that forgets to report its question: the log has it.
+    write_entry(json!({
+        "type":"assistant",
+        "message":{"role":"assistant","content":[
+            {"type":"text","text":"It is merged. Shall I remove the branch?"}
+        ]}
+    }));
+    set_state(&app, "ready");
+    settle();
+    assert_eq!(
+        session(&app)["openQuestion"]["text"],
+        "Shall I remove the branch?"
+    );
 }

@@ -38,14 +38,19 @@ Text in a comment does not count there.
    the log does not tell within fifteen seconds the question stays open: showing
    one that was answered is better than losing one. The fields come from Claude
    Code's logs and are not documented.
-6. Finished work has no group of its own. The session stays in Your Turn, because
+6. Agents forget to report. In the first try with a real agent it asked its
+   question, reported nothing, and its timer buried the question. So when a turn
+   ends without any report, agtk looks for a question near the end of the message
+   in the log, as it does for the suggested replies, and keeps that one. It never
+   replaces a question that already stands: that is the one a new message hides.
+7. Finished work has no group of its own. The session stays in Your Turn, because
    the user still has the result to read, with a mark on its row and a Close
    button under it.
-7. agtk checks a report of finished work against what it knows: an open question,
+8. agtk checks a report of finished work against what it knows: an open question,
    the session's own open pull request, or an agent it started that still works.
    The refusal says what to report instead. The same check runs later, so the mark
    goes away when such a thing comes up.
-8. Without a report agtk can still guess, with the model that writes the
+9. Without a report agtk can still guess, with the model that writes the
    [suggested replies](0010-suggested-replies.md). A guess shows only under the
    session, as "Looks done", and does nothing else.
 

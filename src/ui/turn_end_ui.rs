@@ -4,9 +4,12 @@
 
 use super::queue_ui::{QueueFacts, standing_mark};
 use super::*;
+use crate::control::MAX_QUESTION_CHARS;
 use crate::control::{OpenQuestionSummary, SessionReportTurnEndParams, TurnOutcome};
 use crate::persist::{OpenQuestion, TurnMark, now_millis};
-use crate::providers::PromptOrigin;
+use crate::providers::{AgentProvider, PromptOrigin};
+use crate::reply_suggestions::closing_question;
+use crate::text::truncate_chars;
 
 /// How often to look in the log for a prompt, once a second. Claude writes it
 /// a moment after its hook reports it.
@@ -132,6 +135,35 @@ pub(super) fn done_after(
     done_at.filter(|_| !starts)
 }
 
+/// How often to read the log for the message that ended a turn: the agent can
+/// come to rest a moment before it is there.
+const MAX_MESSAGE_READS: u8 = 4;
+
+/// A question from an agent's message, without its bold and code marks.
+fn plain_question(text: &str) -> String {
+    truncate_chars(&text.replace("**", "").replace('`', ""), MAX_QUESTION_CHARS)
+}
+
+pub(super) fn ends_turn(previous: SessionState, next: SessionState) -> bool {
+    previous == SessionState::Busy && matches!(next, SessionState::Ready | SessionState::Idle)
+}
+
+/// Whether a question found in the message that ended the turn stands. What the
+/// agent reported itself goes before it. So does a question from before, which
+/// this message would hide; the new one is in plain sight.
+fn takes_found_question(record: &SessionRecord, turn_ended_at: u64) -> bool {
+    let reported = record.done_at.is_some()
+        || record.open_question.is_some()
+        || record
+            .turn_mark
+            .as_ref()
+            .is_some_and(|mark| mark.report.is_some());
+    !reported
+        && !record.is_parked()
+        && record.waiting_since == Some(turn_ended_at)
+        && matches!(record.state, SessionState::Ready | SessionState::Idle)
+}
+
 /// Whether a line typed into the agent can be the answer to its question. A
 /// command is not, and in a menu it is a choice there.
 fn can_answer(input: &str, state: SessionState) -> bool {
@@ -200,6 +232,64 @@ impl Workspace {
         self.save_turn(record);
         self.refresh_queue();
         self.respond_session_summary(pending, session_id, "Could not report the session");
+    }
+
+    /// Agents forget to report a question. So when one ends its turn without a
+    /// report, the question near the end of its message counts as reported.
+    pub(super) fn look_for_question(&self, id: &str, read: u8) {
+        let target = self.sessions.borrow().get(id).and_then(|session| {
+            let record = &session.record;
+            let ended_at = record.waiting_since?;
+            takes_found_question(record, ended_at).then_some(())?;
+            Some((
+                AgentProvider::from_kind(record.kind)?,
+                record.conversation_id.clone()?,
+                ended_at,
+            ))
+        });
+        let Some((provider, conversation, ended_at)) = target else {
+            return;
+        };
+        let discovery = self.provider_discovery();
+        let work = gio::spawn_blocking(move || {
+            let turn = discovery.last_turn(provider, &conversation).ok()??;
+            Some(closing_question(&turn.answer).map(plain_question))
+        });
+        let workspace = self.clone();
+        let id = id.to_owned();
+        glib::spawn_future_local(async move {
+            match work.await.ok().flatten() {
+                // The log still ends with the prompt.
+                None if read < MAX_MESSAGE_READS => {
+                    glib::timeout_future(Duration::from_secs(1)).await;
+                    let is_same_turn = workspace
+                        .sessions
+                        .borrow()
+                        .get(&id)
+                        .is_some_and(|session| session.record.waiting_since == Some(ended_at));
+                    if is_same_turn {
+                        workspace.look_for_question(&id, read + 1);
+                    }
+                }
+                Some(Some(text)) => workspace.keep_found_question(&id, text, ended_at),
+                None | Some(None) => {}
+            }
+        });
+    }
+
+    fn keep_found_question(&self, id: &str, text: String, ended_at: u64) {
+        let record = self
+            .sessions
+            .borrow()
+            .get(id)
+            .filter(|session| takes_found_question(&session.record, ended_at))
+            .map(|session| session.record.clone());
+        if let Some(mut record) = record {
+            record.open_question = Some(OpenQuestion { text, at: ended_at });
+            self.save_turn(record);
+            self.show_park_state(id);
+            self.refresh_queue();
+        }
     }
 
     /// The user, or an agent that supervises this one, typed a line into it.
@@ -311,10 +401,13 @@ impl Workspace {
         }
     }
 
-    /// When the agent reported its work done, while that holds.
+    /// When the agent reported its work done, while nothing speaks against it.
+    /// It reports from within a turn, so it can still be at work.
     pub(super) fn standing_done_at(&self, record: &SessionRecord) -> Option<u64> {
         let facts = self.queue_facts().remove(&record.id).unwrap_or_default();
-        record.done_at.filter(|_| is_done(record, facts))
+        record
+            .done_at
+            .filter(|_| done_refusal(record, facts).is_none())
     }
 
     /// Marks the sessions whose work is done, on their rows and under their pages.
@@ -505,6 +598,54 @@ mod tests {
         ] {
             assert_eq!(done_after(previous, next, Some(5)).is_some(), kept);
         }
+    }
+
+    #[test]
+    fn a_question_in_the_message_counts_when_the_agent_reported_nothing() {
+        let quiet = SessionRecord {
+            waiting_since: Some(60),
+            ..agent(SessionState::Ready, 60)
+        };
+        assert!(takes_found_question(&quiet, 60));
+        // The agent has ended another turn since, or works again.
+        assert!(!takes_found_question(&quiet, 50));
+        assert!(!takes_found_question(
+            &SessionRecord {
+                state: SessionState::Busy,
+                waiting_since: None,
+                ..quiet.clone()
+            },
+            60
+        ));
+        let done = SessionRecord {
+            done_at: Some(55),
+            ..quiet.clone()
+        };
+        let asked_before = SessionRecord {
+            open_question: asks(SessionState::Ready, 60).open_question,
+            ..quiet.clone()
+        };
+        let waits = SessionRecord {
+            turn_mark: Some(TurnMark {
+                on_others: true,
+                at: 55,
+                pr_id: None,
+                report: Some(crate::persist::WaitReport::default()),
+                reason: None,
+            }),
+            ..quiet
+        };
+        for reported in [done, asked_before, waits] {
+            assert!(!takes_found_question(&reported, 60));
+        }
+    }
+
+    #[test]
+    fn a_question_from_a_message_loses_its_marks() {
+        assert_eq!(
+            plain_question("Is it **red.txt** or `blue_2.txt`?"),
+            "Is it red.txt or blue_2.txt?"
+        );
     }
 
     #[test]

@@ -304,7 +304,7 @@ fn shorten(answer: &str) -> String {
 }
 
 /// The last question near the end of an agent's message.
-fn closing_question(answer: &str) -> Option<&str> {
+pub fn closing_question(answer: &str) -> Option<&str> {
     tail(answer, QUESTION_TAIL_CHARS)
         .lines()
         .rev()
