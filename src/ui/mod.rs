@@ -71,6 +71,7 @@ mod model_picker;
 mod pinned_ui;
 mod pr_news_ui;
 mod preferences_ui;
+mod project_menu;
 mod projects_ui;
 mod prompt_log_ui;
 mod provider_icons;

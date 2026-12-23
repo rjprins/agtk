@@ -175,7 +175,7 @@ button.pr-in-review .attention-dot { background: currentColor; }
 .session-list row .session-row > button.session-park:focus-visible { opacity: 0.6; }
 .session-list row .session-row > button.session-park:hover { opacity: 1; }
 .session-list row.session-parked .session-title { opacity: 0.7; }
-/* The view switch and Next above the session list. */
+/* The view switch and the Start menu above the session list. */
 .queue-bar { padding: 0 8px 6px 8px; }
 /* The fold arrow lines up with the session icons, the count with the menus. */
 .session-list row.queue-group > button { padding: 4px 6px 4px 0; }

@@ -659,15 +659,6 @@ impl Workspace {
             collapse_workspace.set_project_collapsed(collapse_root.clone(), !settings.is_collapsed);
         });
         content.append(&collapse);
-        let launch = gtk::Button::builder()
-            .icon_name("list-add-symbolic")
-            .build();
-        launch.add_css_class("flat");
-        launch.set_tooltip_text(Some("Launch in this project"));
-        let launch_workspace = self.clone();
-        let launch_root = root.to_owned();
-        launch.connect_clicked(move |_| launch_workspace.open_launch_for_project(&launch_root));
-        let quick = self.quick_claude_button(root);
         let menu = gio::Menu::new();
         let surfaces = gio::Menu::new();
         surfaces.append_item(&menus::targeted_item(
@@ -713,13 +704,12 @@ impl Workspace {
             .tooltip_text("Project actions")
             .build();
         more.add_css_class("flat");
-        launch.set_valign(gtk::Align::Center);
         if let Some(attention) = pr_attention {
             content.append(&self.project_pr_button(root, attention));
         }
         content.append(&self.project_repository_link(root));
-        content.append(&quick);
-        content.append(&launch);
+        content.append(&self.quick_claude_button(root));
+        content.append(&self.launch_button(root));
         content.append(&more);
         menus::open_menu_on_right_click(&collapse, &more);
         row.set_child(Some(&content));
@@ -849,15 +839,6 @@ impl Workspace {
         let workspace = self.clone();
         let open_root = root.to_owned();
         open.connect_clicked(move |_| workspace.open_launch_for_project(&open_root));
-        let resume = gtk::Button::builder()
-            .icon_name("document-open-recent-symbolic")
-            .valign(gtk::Align::Center)
-            .tooltip_text("Resume recent session")
-            .build();
-        resume.add_css_class("flat");
-        let workspace = self.clone();
-        let resume_root = root.to_owned();
-        resume.connect_clicked(move |_| workspace.open_agent_for_project(&resume_root));
         let pin = gtk::Button::builder()
             .icon_name("non-starred-symbolic")
             .valign(gtk::Align::Center)
@@ -881,7 +862,7 @@ impl Workspace {
         content.append(&open);
         content.append(&self.project_repository_link(root));
         content.append(&self.quick_claude_button(root));
-        content.append(&resume);
+        content.append(&self.resume_button(root));
         content.append(&pin);
         content.append(&remove);
         row.set_child(Some(&content));
@@ -889,8 +870,36 @@ impl Workspace {
         row
     }
 
+    /// Opens the launch dialog on the project.
+    pub(super) fn launch_button(&self, root: &str) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .icon_name("list-add-symbolic")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Launch in this project")
+            .build();
+        button.add_css_class("flat");
+        let workspace = self.clone();
+        let root = root.to_owned();
+        button.connect_clicked(move |_| workspace.open_launch_for_project(&root));
+        button
+    }
+
+    /// Opens the resume dialog on the project's recent sessions.
+    pub(super) fn resume_button(&self, root: &str) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .icon_name("document-open-recent-symbolic")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Resume recent session")
+            .build();
+        button.add_css_class("flat");
+        let workspace = self.clone();
+        let root = root.to_owned();
+        button.connect_clicked(move |_| workspace.open_agent_for_project(&root));
+        button
+    }
+
     /// Starts Claude in the project root with no extra flags, skipping the launch dialog.
-    fn quick_claude_button(&self, root: &str) -> gtk::Button {
+    pub(super) fn quick_claude_button(&self, root: &str) -> gtk::Button {
         let button = gtk::Button::builder()
             .child(&provider_icons::session_icon(
                 SessionKind::Claude,

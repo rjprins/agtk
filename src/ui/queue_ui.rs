@@ -346,7 +346,7 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
     }
 }
 
-/// Since when Next takes the user to this session, or `None` when it does not.
+/// Since when the shortcut for the next waiting session counts this one, or `None` when it does not.
 /// An always-on session ends turns all day, so it only counts when it asks.
 fn next_since(record: &SessionRecord, facts: QueueFacts) -> Option<u64> {
     match QueueGroup::of(record, facts) {
@@ -420,7 +420,7 @@ pub(super) struct QueueSidebar {
     collapsed: Rc<RefCell<BTreeSet<QueueGroup>>>,
     pub(super) bar: gtk::Box,
     view: adw::ToggleGroup,
-    next: gtk::Button,
+    pub(super) projects: project_menu::ProjectMenu,
 }
 
 impl QueueSidebar {
@@ -442,26 +442,17 @@ impl QueueSidebar {
         );
         view.set_active_name(Some("projects"));
         view.set_hexpand(true);
-        let next = gtk::Button::builder()
-            .child(
-                &adw::ButtonContent::builder()
-                    .icon_name("go-next-symbolic")
-                    .label("Next")
-                    .build(),
-            )
-            .tooltip_text("Go to the session that has waited on you longest")
-            .build();
-        next.add_css_class("flat");
+        let projects = project_menu::ProjectMenu::new();
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         bar.add_css_class("queue-bar");
         bar.append(&view);
-        bar.append(&next);
+        bar.append(&projects.button);
         Self {
             is_queue: Rc::default(),
             collapsed: Rc::default(),
             bar,
             view,
-            next,
+            projects,
         }
     }
 }
@@ -472,10 +463,7 @@ impl Workspace {
         self.queue.view.connect_active_name_notify(move |view| {
             workspace.set_queue_view(view.active_name().as_deref() == Some("queue"));
         });
-        let workspace = self.clone();
-        self.queue
-            .next
-            .connect_clicked(move |_| workspace.select_next_waiting_session());
+        self.install_project_menu();
     }
 
     pub(super) fn load_queue_view(&self, is_queue: bool, collapsed: BTreeSet<QueueGroup>) {
