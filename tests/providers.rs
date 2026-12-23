@@ -3,7 +3,8 @@ use std::fs;
 
 use agtk::control::SessionKind;
 use agtk::providers::{
-    AgentProvider, DiscoveryRoots, ProviderDiscovery, RestoreTarget, recent_mutated_paths,
+    AgentProvider, DiscoveryRoots, PromptOrigin, ProviderDiscovery, RestoreTarget,
+    recent_mutated_paths,
 };
 
 #[test]
@@ -609,4 +610,51 @@ fn the_last_turn_pairs_the_answer_with_its_prompt() {
     assert_eq!(last_turn("asked"), None);
     assert_eq!(last_turn("failed"), None);
     assert_eq!(last_turn("missing"), None);
+}
+
+#[test]
+fn the_log_tells_who_sent_a_prompt() {
+    let fixture = tempfile::tempdir().unwrap();
+    let claude = fixture.path().join("claude");
+    fs::create_dir_all(claude.join("projects/demo")).unwrap();
+    let prompt = |id: &str, extra: serde_json::Value| {
+        let mut entry = serde_json::json!({
+            "type":"user","promptId":id,"message":{"role":"user","content":"Go on"}
+        });
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        format!("{entry}\n")
+    };
+    let lines = [
+        prompt("typed", serde_json::json!({"turnOrigin":"human"})),
+        // The skill it runs is logged under the same id.
+        prompt("typed", serde_json::json!({"isMeta":true})),
+        prompt(
+            "timer",
+            serde_json::json!({"turnOrigin":"scheduled","isMeta":true}),
+        ),
+        // From before Claude logged the origin.
+        prompt("old", serde_json::json!({})),
+        prompt("old-timer", serde_json::json!({"isMeta":true})),
+        "{\"type\":\"assistant\",\"promptId\":\"answer\"}\n".to_owned(),
+    ];
+    fs::write(claude.join("projects/demo/talk.jsonl"), lines.concat()).unwrap();
+    let discovery = ProviderDiscovery::new(
+        DiscoveryRoots {
+            claude_config_dir: claude.clone(),
+            codex_home_dir: fixture.path().join("codex"),
+        },
+        50,
+        90 * 24 * 60 * 60 * 1_000,
+    );
+    let origin = |id: &str| discovery.prompt_origin("talk", id).unwrap();
+    assert_eq!(origin("typed"), Some(PromptOrigin::User));
+    assert_eq!(origin("timer"), Some(PromptOrigin::Automatic));
+    assert_eq!(origin("old"), Some(PromptOrigin::User));
+    assert_eq!(origin("old-timer"), Some(PromptOrigin::Automatic));
+    assert_eq!(origin("answer"), None);
+    assert_eq!(origin("missing"), None);
+    assert_eq!(discovery.prompt_origin("no-log", "typed").unwrap(), None);
 }

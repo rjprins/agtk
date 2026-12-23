@@ -11,13 +11,13 @@ use serde::{Deserialize, Serialize};
 
 use super::codex::codex_session_meta;
 use super::conversation::{
-    conversation_messages, jsonl_entries, last_agent_message, last_turn, read_tail,
+    conversation_messages, jsonl_entries, last_agent_message, last_turn, prompt_origin, read_tail,
     recent_mutated_paths, string_field, validate_provider_session_id,
 };
 use super::facts::{LogFacts, read_log_facts, session_from_facts};
 use super::{
-    AgentProvider, ConversationMessage, DiscoveryRoots, LOG_PREVIEW_BYTES, ProviderPreview,
-    ProviderSession, Turn,
+    AgentProvider, ConversationMessage, DiscoveryRoots, LOG_PREVIEW_BYTES, PromptOrigin,
+    ProviderPreview, ProviderSession, Turn,
 };
 use crate::persist::PersistResult;
 
@@ -188,6 +188,14 @@ impl ProviderDiscovery {
     pub fn last_turn(&self, provider: AgentProvider, id: &str) -> PersistResult<Option<Turn>> {
         match self.log_path(provider, id)? {
             Some(path) => last_turn(&path),
+            None => Ok(None),
+        }
+    }
+
+    /// Who sent a prompt in a Claude conversation, once its log has it.
+    pub fn prompt_origin(&self, id: &str, prompt_id: &str) -> PersistResult<Option<PromptOrigin>> {
+        match self.log_path(AgentProvider::Claude, id)? {
+            Some(path) => prompt_origin(&path, prompt_id),
             None => Ok(None),
         }
     }

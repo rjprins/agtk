@@ -2237,6 +2237,7 @@ impl Workspace {
             return false;
         };
         // Terminal input can re-enter session callbacks: all session borrows are released.
+        self.note_own_prompt(session_id);
         self.mark_agent_busy(session_id);
         let separator = if has_text { "\n\n" } else { "" };
         terminal.paste_text(&format!("{separator}{prompt}"));

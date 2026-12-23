@@ -7077,3 +7077,134 @@ fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
         app.request("session.close", json!({"sessionId":id}));
     }
 }
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
+    let mut app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference("sidebarQueueView", &json!(true))
+        .unwrap();
+    app.start();
+    let project = app.directory.path().join("asking-project");
+    std::fs::create_dir(&project).unwrap();
+    let id = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"asker"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let conversation = "3f0c2f0e-0000-4000-8000-000000000001";
+    let logs = app.directory.path().join("claude/projects/asking");
+    std::fs::create_dir_all(&logs).unwrap();
+    let log = |prompt_id: &str, origin: &str| {
+        use std::io::Write;
+        let entry = json!({
+            "type":"user","promptId":prompt_id,"turnOrigin":origin,
+            "message":{"role":"user","content":"Go on"}
+        });
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(logs.join(format!("{conversation}.jsonl")))
+            .unwrap();
+        writeln!(file, "{entry}").unwrap();
+    };
+    let set_state = |app: &App, state: &str| {
+        app.request(
+            "session.set_state",
+            json!({"sessionId":id,"state":state,"conversationId":conversation}),
+        )
+    };
+    let prompted = |app: &App, prompt_id: &str| {
+        app.request(
+            "session.set_state",
+            json!({
+                "sessionId":id,"state":"busy","conversationId":conversation,
+                "prompt":"Go on","promptId":prompt_id
+            }),
+        );
+    };
+    let report = |app: &App, params: Value| {
+        let mut request = json!({"sessionId":id});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        app.request_body("session.report_turn_end", request)
+    };
+    let session = |app: &App| {
+        app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == id.as_str())
+            .unwrap()
+            .clone()
+    };
+    let ask = json!({"outcome":"question","question":"Merge PR 7 now?"});
+    let is_open = |app: &App| session(app)["openQuestion"]["text"] == "Merge PR 7 now?";
+    // Longer than agtk needs to look a prompt up.
+    let settle = || thread::sleep(Duration::from_millis(2_500));
+
+    set_state(&app, "busy");
+    assert!(matches!(
+        report(&app, ask.clone()),
+        ResponseBody::Success(_)
+    ));
+    set_state(&app, "ready");
+    assert!(is_open(&app));
+
+    // A timer starts a turn, and the agent says something else at its end.
+    log("timer-1", "scheduled");
+    prompted(&app, "timer-1");
+    settle();
+    set_state(&app, "ready");
+    assert!(is_open(&app));
+    // With its question open the agent is not done.
+    assert!(matches!(
+        report(&app, json!({"outcome":"done"})),
+        ResponseBody::Failure(_)
+    ));
+
+    app.stop();
+    app.start();
+    set_state(&app, "ready");
+    assert!(is_open(&app));
+
+    // The user answers from another device, which only the log tells.
+    log("phone-1", "human");
+    prompted(&app, "phone-1");
+    settle();
+    assert_eq!(session(&app)["openQuestion"], Value::Null);
+
+    // An answer in agtk itself closes it at once.
+    report(&app, ask);
+    set_state(&app, "ready");
+    assert!(is_open(&app));
+    app.request(
+        "session.send_input",
+        json!({"sessionId":id,"text":"Yes, merge it"}),
+    );
+    assert_eq!(session(&app)["openQuestion"], Value::Null);
+
+    // Finished work stays marked until the next prompt.
+    assert!(matches!(
+        report(&app, json!({"outcome":"done"})),
+        ResponseBody::Success(_)
+    ));
+    set_state(&app, "ready");
+    assert!(session(&app)["doneAt"].is_u64());
+    prompted(&app, "phone-2");
+    set_state(&app, "ready");
+    assert_eq!(session(&app)["doneAt"], Value::Null);
+}

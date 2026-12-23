@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::{ConversationMessage, ConversationRole, LOG_PREVIEW_BYTES, MAX_MESSAGE_CHARS, Turn};
+use super::{
+    ConversationMessage, ConversationRole, LOG_PREVIEW_BYTES, MAX_MESSAGE_CHARS, PromptOrigin, Turn,
+};
 use crate::persist::PersistResult;
 use crate::text::{truncate_chars, unwrap_pasted_content};
 use crate::timestamps::parse_utc_millis;
@@ -179,6 +181,32 @@ pub(super) fn last_turn(path: &Path) -> PersistResult<Option<Turn>> {
     Ok(answer.map(|answer| Turn {
         prompt: None,
         answer,
+    }))
+}
+
+/// Who sent the prompt with this id, or `None` while the log does not have it.
+pub(super) fn prompt_origin(path: &Path, prompt_id: &str) -> PersistResult<Option<PromptOrigin>> {
+    let content = read_tail(path, LAST_MESSAGE_TAIL_BYTES)?;
+    // A skill the prompt runs is logged under the same id, so the first one counts.
+    Ok(content.text.lines().find_map(|line| {
+        if !line.contains(prompt_id) {
+            return None;
+        }
+        let entry = serde_json::from_str::<Value>(line).ok()?;
+        let field = |name: &str| entry.get(name).and_then(Value::as_str);
+        if field("type") != Some("user") || field("promptId") != Some(prompt_id) {
+            return None;
+        }
+        let is_user = match field("turnOrigin") {
+            Some(origin) => origin == "human",
+            // Older versions only mark what the user did not write.
+            None => entry.get("isMeta").and_then(Value::as_bool) != Some(true),
+        };
+        Some(if is_user {
+            PromptOrigin::User
+        } else {
+            PromptOrigin::Automatic
+        })
     }))
 }
 

@@ -58,6 +58,14 @@ pub struct SessionRecord {
     /// or its agent reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_mark: Option<TurnMark>,
+    /// What the agent asked the user when it reported how its turn ended. It
+    /// stays until the user answers, also when the agent works or says more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_question: Option<OpenQuestion>,
+    /// When the agent reported that its work is done, in Unix milliseconds,
+    /// until it gets new work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_at: Option<u64>,
     /// The session whose agent started this one through agtk, such as a review
     /// it asked for. That session waits on others while this one works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +110,16 @@ impl TurnMark {
     }
 }
 
+/// A question an agent reported for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenQuestion {
+    /// The question in one line, in the agent's words.
+    pub text: String,
+    /// When the agent asked it, in Unix milliseconds.
+    pub at: u64,
+}
+
 /// An agent's own report that it waits on others.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +156,8 @@ impl SessionRecord {
             parked_at: None,
             waiting_since: None,
             turn_mark: None,
+            open_question: None,
+            done_at: None,
             started_by: None,
             always_on: false,
         }

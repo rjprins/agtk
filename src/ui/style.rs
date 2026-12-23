@@ -251,7 +251,7 @@ editablelabel.workspace-tab-rename {
 .session-state { min-width: 12px; font-weight: bold; }
 vte-terminal { padding: 6px 10px; }
 .session-state.state-busy { color: var(--warning-color); }
-.session-state.state-ready { color: var(--success-color); }
+.session-state.state-ready, .session-state.state-done { color: var(--success-color); }
 .session-state.state-waiting { color: var(--warning-color); }
 .session-state.state-exited { color: var(--error-color); }
 .session-state.state-running { color: var(--accent-color); }
@@ -424,6 +424,9 @@ button.brief-action.image-button.success {
 .reader-edit-banner label { opacity: 0.75; }
 .suggested-replies.under-reader { background: var(--view-bg-color); }
 .suggested-replies { padding: 4px 20px 6px 20px; }
+/* Under a session whose agent reported its work done. */
+.done-mark { color: var(--success-color); font-weight: bold; font-size: 0.92em; }
+.done-mark.done-guess { color: inherit; opacity: 0.65; }
 .suggested-reply { padding: 2px 10px; min-height: 22px; border-radius: 99px; font-weight: normal; font-size: 0.92em; }
 .reader-queue { padding: 8px 20px 0 20px; }
 .reader-queue-title { font-size: 0.85em; opacity: 0.6; }

@@ -118,6 +118,10 @@ pub struct SessionSummary {
     /// The agent's own report that it waits on others, until it gets new work
     /// or its pull request has news.
     pub waiting_on_others: Option<WaitingOnOthersSummary>,
+    /// What the agent asked the user in its report, until the user answers.
+    pub open_question: Option<OpenQuestionSummary>,
+    /// When the agent reported its work done, while nothing speaks against it.
+    pub done_at: Option<u64>,
     /// The sessions whose agents hear when this one's agent stops.
     pub notifies_when_done: Vec<String>,
 }
@@ -128,6 +132,13 @@ pub struct WaitingOnOthersSummary {
     pub since: u64,
     /// What it waits for, when the agent said so.
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenQuestionSummary {
+    pub since: u64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

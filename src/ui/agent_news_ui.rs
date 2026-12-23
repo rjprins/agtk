@@ -3,6 +3,7 @@
 
 use super::pr_news_ui::{has_rested, takes_news};
 use super::queue_ui::{QueueFacts, standing_report};
+use super::turn_end_ui::{is_done, standing_question};
 use super::*;
 use crate::agent_news::{FollowRefusal, SeenSession, Stop};
 use crate::control::{SessionMessageManagerParams, SessionNotifyWhenDoneParams};
@@ -23,10 +24,17 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
         SessionState::Exited => Some(Stop::Exited),
         SessionState::Waiting => Some(Stop::Asks),
         SessionState::Ready | SessionState::Idle if facts.started_working => None,
-        SessionState::Ready | SessionState::Idle => Some(match standing_report(record, facts) {
-            Some((_, report)) => Stop::WaitsOnOthers(report.reason.clone()),
-            None => Stop::TurnEnded,
-        }),
+        SessionState::Ready | SessionState::Idle => {
+            Some(if let Some(question) = standing_question(record, facts) {
+                Stop::AsksUser(question.text.clone())
+            } else if let Some((_, report)) = standing_report(record, facts) {
+                Stop::WaitsOnOthers(report.reason.clone())
+            } else if is_done(record, facts) {
+                Stop::Done
+            } else {
+                Stop::TurnEnded
+            })
+        }
         SessionState::Busy | SessionState::Running | SessionState::Reconnecting => None,
     }
 }

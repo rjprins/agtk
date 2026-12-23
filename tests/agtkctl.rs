@@ -11,10 +11,10 @@ use agtk::control::{
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
     RenameSessionParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionSetStateParams,
-    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
-    ShortcutSetParams, StateHookSetParams, UiShowParams, UiSurface, WorktreeCreateParams,
-    WorktreeListParams, WorktreeReapParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionReportTurnEndParams,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiShowParams,
+    UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -348,6 +348,24 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
                 session_id: "claude-7".to_owned(),
                 waiting,
                 reason,
+            }),
+        );
+    }
+    for (arguments, outcome, question) in [
+        (
+            &["claude-7", "question", "Merge it?"][..],
+            TurnOutcome::Question,
+            Some("Merge it?".to_owned()),
+        ),
+        (&["claude-7", "done"][..], TurnOutcome::Done, None),
+        (&["claude-7", "none"][..], TurnOutcome::None, None),
+    ] {
+        assert_fixture_command(
+            &[&["session", "report-turn"], arguments].concat(),
+            ControlCommand::SessionReportTurnEnd(SessionReportTurnEndParams {
+                session_id: "claude-7".to_owned(),
+                outcome,
+                question,
             }),
         );
     }
@@ -699,6 +717,7 @@ fn agent_and_readiness_commands_have_typed_protocol_mappings() {
             state: AgentSignalState::Ready,
             conversation_id: None,
             prompt: None,
+            prompt_id: None,
         }),
     );
 }

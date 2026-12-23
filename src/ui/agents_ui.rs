@@ -900,6 +900,7 @@ impl Workspace {
             ControlCommand::SessionSetWaitingOnOthers(params) => {
                 self.set_waiting_on_others(params, pending);
             }
+            ControlCommand::SessionReportTurnEnd(params) => self.report_turn_end(params, pending),
             ControlCommand::SessionNotifyWhenDone(params) => self.notify_when_done(params, pending),
             ControlCommand::SessionMessageManager(params) => self.message_manager(params, pending),
             _ => unreachable!("caller filters agent commands"),
@@ -1267,7 +1268,7 @@ impl Workspace {
             started_by: None,
             replaces: None,
             always_on: false,
-            turn_mark: None,
+            turn: turn_end_ui::KeptTurn::NONE,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
     }
@@ -1438,9 +1439,11 @@ impl Workspace {
             replaces: Some(id.to_owned()),
             always_on: record.always_on,
             // Another conversation in the row starts afresh.
-            turn_mark: record
-                .turn_mark
-                .filter(|_| conversation_id == record.conversation_id),
+            turn: if conversation_id == record.conversation_id {
+                turn_end_ui::KeptTurn::of(&record)
+            } else {
+                turn_end_ui::KeptTurn::NONE
+            },
         };
         self.stop_session_then(id, pending, move |workspace, pending| {
             workspace.launch_session(params, conversation_id, Some(placement), pending);

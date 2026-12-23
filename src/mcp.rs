@@ -320,6 +320,7 @@ impl<B: ControlBackend> McpServer<B> {
             "set_waiting_on_others" => {
                 ControlCommand::SessionSetWaitingOnOthers(parse_args(arguments)?)
             }
+            "report_turn_end" => ControlCommand::SessionReportTurnEnd(parse_args(arguments)?),
             "notify_when_done" => ControlCommand::SessionNotifyWhenDone(parse_args(arguments)?),
             "message_manager" => ControlCommand::SessionMessageManager(parse_args(arguments)?),
             _ => return Err(format!("unknown agtk tool: {name}")),
@@ -648,7 +649,7 @@ fn server_info() -> Value {
 }
 
 fn server_instructions() -> &'static str {
-    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that. To hear when an agent you started is done, call notify_when_done with its session ID instead of polling it. When another agent started your session, message_manager sends that agent a result or a question."
+    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that. When the turn ends with a question or decision for the user, or with all work finished, call report_turn_end instead. To hear when an agent you started is done, call notify_when_done with its session ID instead of polling it. When another agent started your session, message_manager sends that agent a result or a question."
 }
 
 fn error_code_name(code: crate::control::ErrorCode) -> &'static str {
@@ -1176,6 +1177,19 @@ fn tool_definitions() -> Vec<Value> {
                     ("reason", json!({"type":"string","maxLength":120})),
                 ],
                 &["sessionId"],
+            ),
+        ),
+        tool(
+            "report_turn_end",
+            "Report a question or finished work",
+            "Report how your turn ended, so the user can see it without reading your last message. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. outcome question: the user has to answer or decide something before the work can go on. question gives that in one line of at most 200 characters, such as \"Merge PR 1234 before the freeze?\"; also ask it in your message, with the details. The session stands in Your Turn with the question on its row until the user answers, also when a timer, agtk news or another agent starts a new turn in between, so you need not repeat it. A new question replaces it. outcome done: the work the user gave you is finished and nothing is open, so the user can close the session. An answer to a question or a half-finished task is not done. Refused while your question is open, while the session's own pull request is open, or while an agent it started still works. done lasts until the session gets new work. outcome none takes back what you reported: use it when a question was settled in another way. When others have the next step, use set_waiting_on_others instead. list_sessions gives openQuestion, with since and text, and doneAt.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    ("outcome", enum_values(&["question", "done", "none"])),
+                    ("question", json!({"type":"string","maxLength":200})),
+                ],
+                &["sessionId", "outcome"],
             ),
         ),
         tool(

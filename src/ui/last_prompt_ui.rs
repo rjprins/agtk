@@ -14,6 +14,7 @@ impl Workspace {
         });
         // Keystrokes are a guess: cursor motion and completions are invisible
         // here. Once an agent hook has reported, the hook delivers the prompt.
+        self.note_typed_answer(id, &input);
         if !hooked {
             self.record_submitted_prompt(id, input);
         }

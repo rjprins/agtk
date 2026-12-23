@@ -11,7 +11,9 @@ pub(super) const VIEWED_AFTER: Duration = Duration::from_secs(7);
 
 const SPINNER_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
 const PARKED_INDICATOR: &str = "‖";
-pub(super) const STATE_CLASSES: [&str; 7] = [
+const DONE_INDICATOR: &str = "✓";
+pub(super) const STATE_CLASSES: [&str; 8] = [
+    "state-done",
     "state-running",
     "state-busy",
     "state-ready",
@@ -31,6 +33,7 @@ impl Workspace {
             workspace.deliver_agent_news();
             workspace.restart_updated_agents();
             workspace.follow_prompt_logs();
+            workspace.look_up_prompt_senders();
             workspace.settle_queue();
             workspace.refresh_state_labels();
             workspace.refresh_suggestions();
@@ -90,6 +93,11 @@ impl Workspace {
             if let Some(conversation_id) = params.conversation_id.clone()
                 && session.record.conversation_id.as_ref() != Some(&conversation_id)
             {
+                // What the agent reported belongs to the conversation it was in.
+                if session.record.conversation_id.is_some() {
+                    session.record.open_question = None;
+                    session.record.done_at = None;
+                }
                 session.record.conversation_id = Some(conversation_id);
                 changed_record = Some(session.record.clone());
             }
@@ -101,6 +109,7 @@ impl Workspace {
         if let Some(prompt) = params.prompt {
             self.record_submitted_prompt(&params.session_id, prompt);
             self.end_wait_report(&params.session_id);
+            self.note_hook_prompt(&params.session_id, params.prompt_id);
         }
         if state == SessionState::Exited {
             self.report_failure(
@@ -274,6 +283,8 @@ impl Workspace {
                 queue_ui::waiting_since_after(previous, next, session.record.waiting_since, now);
             session.record.turn_mark =
                 queue_ui::turn_mark_after(previous, next, session.record.turn_mark.take());
+            session.record.done_at =
+                turn_end_ui::done_after(previous, next, session.record.done_at);
             session.record.state = next;
             session.record.state_changed_at = now;
             (session.record.clone(), previous)
@@ -302,23 +313,12 @@ impl Workspace {
             return;
         };
         let state = session.record.state;
+        if !matches!(state, SessionState::Ready | SessionState::Idle) {
+            session.is_done.set(false);
+        }
         for row in session.all_rows() {
             queue_ui::show_park_controls(row, &session.record);
-            row.state_label.set_text(if session.record.is_parked() {
-                PARKED_INDICATOR
-            } else {
-                session_state_indicator(state)
-            });
-            for class in STATE_CLASSES {
-                row.state_label.remove_css_class(class);
-            }
-            // Parked is a choice, not a failure: it does not take the exited color.
-            row.state_label
-                .add_css_class(if session.record.is_parked() {
-                    session_state_css_class(SessionState::Idle)
-                } else {
-                    session_state_css_class(state)
-                });
+            show_state_mark(&row.state_label, &session.record, session.is_done.get());
             for (class, active) in [
                 ("session-ready", state == SessionState::Ready),
                 ("session-waiting", state == SessionState::Waiting),
@@ -350,11 +350,38 @@ impl Workspace {
     }
 }
 
+/// Shows what the session does, or that its work is done.
+pub(super) fn show_state_mark(label: &gtk::Label, record: &SessionRecord, is_done: bool) {
+    // Parked is a choice, not a failure: it does not take the exited color.
+    let (text, class) = if record.is_parked() {
+        (
+            PARKED_INDICATOR,
+            session_state_css_class(SessionState::Idle),
+        )
+    } else if is_done {
+        (DONE_INDICATOR, "state-done")
+    } else {
+        (
+            session_state_indicator(record.state),
+            session_state_css_class(record.state),
+        )
+    };
+    label.set_text(text);
+    for other in STATE_CLASSES {
+        label.remove_css_class(other);
+    }
+    label.add_css_class(class);
+}
+
 /// How long the session has been in its state shows on hovering its row.
 fn refresh_state_label(session: &SessionView) {
     let since = state_since(&session.record);
     let tooltip = match (session.record.state, session.record.parked_at) {
         (_, Some(parked_at)) => format!("Parked for {}", elapsed_long(parked_at)),
+        _ if session.is_done.get() => format!(
+            "Done for {}, says its agent",
+            elapsed_long(session.record.done_at.unwrap_or(since))
+        ),
         (SessionState::Reconnecting, None) => session_state_name(session.record.state).to_owned(),
         (state, None) => format!("{} for {}", session_state_name(state), elapsed_long(since)),
     };

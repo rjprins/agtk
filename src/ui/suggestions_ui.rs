@@ -1,8 +1,9 @@
-//! Suggested replies under a Claude or Codex session: two buttons that
-//! answer the agent's last message.
+//! The row under a Claude or Codex session: two buttons with suggested replies
+//! to the agent's last message, and a mark once its work is done.
 
 use std::time::Instant;
 
+use super::turn_end_ui::DoneMark;
 use super::*;
 use crate::providers::AgentProvider;
 use crate::reply_suggestions::{self, REPLY_COUNT};
@@ -40,12 +41,20 @@ impl SuggestionState {
     }
 }
 
-/// The row of suggested replies at the bottom of one session's page.
+/// The row at the bottom of one session's page.
 #[derive(Clone)]
 pub(super) struct Suggestions(Rc<Inner>);
 
 struct Inner {
     root: adw::Clamp,
+    /// Says that the work is done, with a button that closes the session.
+    done: gtk::Box,
+    done_label: gtk::Label,
+    mark: Cell<DoneMark>,
+    /// The model takes the agent's last message for the end of its work.
+    looks_done: Cell<bool>,
+    /// A model is there to suggest replies, so the row keeps its room.
+    has_model: Cell<bool>,
     /// Switches between the buttons and nothing, at the same height: the
     /// terminal above must not resize each time the agent finishes.
     stack: gtk::Stack,
@@ -84,15 +93,26 @@ impl Suggestions {
             Some("none"),
         );
         stack.add_named(&row, Some("replies"));
+        stack.set_hexpand(true);
+        let done = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        done.set_visible(false);
+        let contents = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        contents.append(&done);
+        contents.append(&stack);
         let root = adw::Clamp::builder()
             // As wide as the reader above it.
             .maximum_size(860)
-            .child(&stack)
+            .child(&contents)
             .visible(false)
             .build();
         root.add_css_class("suggested-replies");
         Self(Rc::new(Inner {
             root,
+            done,
+            done_label: gtk::Label::new(None),
+            mark: Cell::default(),
+            looks_done: Cell::default(),
+            has_model: Cell::default(),
             stack,
             buttons,
             replies: RefCell::default(),
@@ -102,6 +122,70 @@ impl Suggestions {
             typed_in_terminal: Cell::default(),
             typed_in_reader: Cell::default(),
         }))
+    }
+
+    /// Fills in the mark for finished work.
+    fn build_done_mark(&self, close: impl Fn() + 'static) {
+        self.0.done_label.add_css_class("done-mark");
+        let button = gtk::Button::builder()
+            .label("Close")
+            .tooltip_text("Close this session; Resume Session brings its conversation back")
+            .focus_on_click(false)
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-reply");
+        button.update_property(&[gtk::accessible::Property::Label(
+            "Close this finished session",
+        )]);
+        button.connect_clicked(move |_| close());
+        self.0.done.append(&self.0.done_label);
+        self.0.done.append(&button);
+    }
+
+    /// Shows or hides the mark. Without a model the row is only there for it.
+    pub(super) fn set_done(&self, mark: DoneMark) {
+        if self.0.mark.replace(mark) != mark {
+            self.sync_done();
+        }
+    }
+
+    fn set_looks_done(&self, looks_done: bool) {
+        if self.0.looks_done.replace(looks_done) != looks_done {
+            self.sync_done();
+        }
+    }
+
+    fn sync_done(&self) {
+        let shown = match self.0.mark.get() {
+            DoneMark::Reported => Some(("✓ Done", "The agent reported that its work is done")),
+            DoneMark::Possible if self.0.looks_done.get() => Some((
+                "~ Looks done",
+                "A guess from the agent's last message; the agent did not report it",
+            )),
+            DoneMark::Possible | DoneMark::No => None,
+        };
+        if let Some((text, tooltip)) = shown {
+            self.0.done_label.set_text(text);
+            self.0.done_label.set_tooltip_text(Some(tooltip));
+            if self.0.mark.get() == DoneMark::Reported {
+                self.0.done_label.remove_css_class("done-guess");
+            } else {
+                self.0.done_label.add_css_class("done-guess");
+            }
+        }
+        self.0.done.set_visible(shown.is_some());
+        self.sync_room();
+    }
+
+    fn set_has_model(&self, has_model: bool) {
+        self.0.has_model.set(has_model);
+        self.sync_room();
+    }
+
+    fn sync_room(&self) {
+        self.0
+            .root
+            .set_visible(self.0.has_model.get() || self.0.done.is_visible());
     }
 
     /// Gives the row the background of the reader while that is what shows.
@@ -128,6 +212,7 @@ impl Suggestions {
         self.0.asked.replace(None);
         self.0.reads.set(0);
         self.0.typed_in_terminal.set(false);
+        self.set_looks_done(false);
         self.sync();
     }
 
@@ -215,10 +300,11 @@ impl Workspace {
         page.set_vexpand(true);
         with_row.append(page);
         with_row.append(&suggestions.0.root);
+        let workspace = self.clone();
+        let close_id = id.to_owned();
+        suggestions.build_done_mark(move || workspace.close_session(&close_id));
         suggestions
-            .0
-            .root
-            .set_visible(self.suggestions.enabled.get() && self.suggestions.available.get());
+            .set_has_model(self.suggestions.enabled.get() && self.suggestions.available.get());
         (with_row.upcast(), suggestions)
     }
 
@@ -265,7 +351,7 @@ impl Workspace {
         let shown = enabled && self.suggestions.available.get();
         for session in self.sessions.borrow().values() {
             if let Some(suggestions) = &session.suggestions {
-                suggestions.0.root.set_visible(shown);
+                suggestions.set_has_model(shown);
                 if !shown {
                     suggestions.clear();
                 }
@@ -291,7 +377,7 @@ impl Workspace {
             let provider = AgentProvider::from_kind(session.record.kind)?;
             let conversation = session.record.conversation_id.clone()?;
             (awaits_reply(session.record.state)
-                && suggestions.0.root.is_mapped()
+                && suggestions.0.stack.is_mapped()
                 && suggestions.0.asked.borrow().as_ref() != Some(&conversation))
             .then(|| (suggestions.clone(), provider, conversation))
         });
@@ -300,42 +386,60 @@ impl Workspace {
         };
         // The conversation can change without a turn, as after /clear.
         suggestions.set_replies(Vec::new());
+        suggestions.set_looks_done(false);
+        // No guess where the agent told, or where agtk knows better.
+        let can_guess = suggestions.0.mark.get() == DoneMark::Possible;
         state.in_flight.set(true);
         let generation = suggestions.0.generation.get();
         let discovery = self.provider_discovery();
         let id = conversation.clone();
         let work = gio::spawn_blocking(move || {
             let turn = discovery.last_turn(provider, &id).ok().flatten()?;
-            Some(reply_suggestions::suggest(&turn).map_err(|error| error.to_string()))
+            let replies = reply_suggestions::suggest(&turn).map_err(|error| error.to_string());
+            Some((turn, replies))
         });
         let workspace = self.clone();
         glib::spawn_future_local(async move {
             let result = work.await;
-            workspace.suggestions.in_flight.set(false);
             let inner = &suggestions.0;
+            let mut answered = None;
             match result {
                 // The agent went on meanwhile.
                 _ if inner.generation.get() != generation => {}
                 Ok(None) if inner.reads.get() + 1 < MAX_READS => {
                     inner.reads.set(inner.reads.get() + 1);
                 }
-                Ok(Some(Ok(replies))) => {
+                Ok(Some((turn, Ok(replies)))) => {
                     inner.asked.replace(Some(conversation));
                     inner.reads.set(0);
                     suggestions.set_replies(replies);
+                    answered = can_guess.then_some(turn);
                 }
-                Ok(Some(Err(error))) => {
+                Ok(Some((_, Err(error)))) => {
                     eprintln!("agtk: no suggested replies: {error}");
                     inner.asked.replace(Some(conversation));
                     // Ollama may have stopped; a check tells.
                     workspace.suggestions.checked_at.set(None);
                     workspace.look_for_suggestion_model();
+                    return;
                 }
                 Ok(None) | Err(_) => {
                     inner.asked.replace(Some(conversation));
                     inner.reads.set(0);
                 }
             }
+            // After the replies, which should not wait for it.
+            if let Some(turn) = answered {
+                let looks_done = gio::spawn_blocking(move || {
+                    reply_suggestions::looks_done(&turn).unwrap_or(false)
+                })
+                .await
+                .unwrap_or(false);
+                if inner.generation.get() == generation {
+                    suggestions.set_looks_done(looks_done);
+                }
+            }
+            workspace.suggestions.in_flight.set(false);
         });
     }
 

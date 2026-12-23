@@ -99,6 +99,7 @@ mod style;
 mod suggestions_ui;
 mod terminal_comments_ui;
 mod terminal_link_clicks;
+mod turn_end_ui;
 mod visits_ui;
 mod window_size;
 mod windows_ui;
@@ -517,6 +518,10 @@ struct SessionView {
     tracker: crate::agent_status::ScreenTracker,
     /// Where the queue lists the session; None until agtk is connected to it.
     queue_place: Cell<Option<queue_place::QueuePlace>>,
+    /// Prompts that may or may not answer the agent's open question.
+    prompt_watch: turn_end_ui::PromptWatch,
+    /// The agent reported its work done, and nothing speaks against it.
+    is_done: Cell<bool>,
     /// A sidebar rename still to be typed into the agent as `/rename`.
     pending_agent_name: Option<String>,
     _pty: Option<vte::Pty>,

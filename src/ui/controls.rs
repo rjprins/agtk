@@ -192,6 +192,7 @@ impl Workspace {
                 | ControlCommand::AgentRestore(_)
                 | ControlCommand::SessionSetState(_)
                 | ControlCommand::SessionSetWaitingOnOthers(_)
+                | ControlCommand::SessionReportTurnEnd(_)
                 | ControlCommand::SessionNotifyWhenDone(_)
                 | ControlCommand::SessionMessageManager(_)
         ) {
@@ -501,6 +502,7 @@ impl Workspace {
             | ControlCommand::AgentRestore(_)
             | ControlCommand::SessionSetState(_)
             | ControlCommand::SessionSetWaitingOnOthers(_)
+            | ControlCommand::SessionReportTurnEnd(_)
             | ControlCommand::SessionNotifyWhenDone(_)
             | ControlCommand::SessionMessageManager(_)
             | ControlCommand::SessionOpenMagit(_)

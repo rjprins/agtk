@@ -10,12 +10,13 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Instant;
 
+use super::turn_end_ui::standing_question;
 use super::*;
 use crate::azure::PrAttention;
 use crate::control::{
     MAX_WAIT_REASON_CHARS, SessionSetWaitingOnOthersParams, WaitingOnOthersSummary, one_line,
 };
-use crate::persist::{TurnMark, WaitReport, now_millis};
+use crate::persist::{OpenQuestion, TurnMark, WaitReport, now_millis};
 use crate::providers::AgentProvider;
 use crate::text::strip_control_characters;
 
@@ -55,6 +56,8 @@ impl QueueGroup {
     pub(super) fn of(record: &SessionRecord, facts: QueueFacts) -> Self {
         if record.is_parked() {
             Self::Parked
+        } else if standing_question(record, facts).is_some() {
+            Self::YourTurn
         } else if record.always_on {
             Self::AlwaysOn
         } else if !status_ui::is_agent(record.kind) {
@@ -144,6 +147,8 @@ pub(super) struct PrTurn {
     /// that asks for changes and no review news the user has not seen. The
     /// reviewers have it. Someone else's PR never waits on others this way.
     pub(super) waits_on_others: bool,
+    /// Neither completed nor abandoned.
+    pub(super) is_open: bool,
     /// When the PR opened, last saw review activity or closed, in Unix milliseconds.
     pub(super) activity_at: u64,
     pub(super) approvals: usize,
@@ -167,6 +172,7 @@ impl PrTurn {
         Self {
             id: pull_request.id,
             waits_on_others,
+            is_open: pull_request.status == "active",
             activity_at: pull_request
                 .created_at
                 .max(pull_request.latest_review_at)
@@ -285,7 +291,7 @@ pub(super) fn mark_holds(mark: &TurnMark, facts: QueueFacts) -> bool {
 
 /// The session's mark, while it says whose move it is. An agent that asks the
 /// user something waits on them, whatever it reported before.
-fn standing_mark(record: &SessionRecord, facts: QueueFacts) -> Option<&TurnMark> {
+pub(super) fn standing_mark(record: &SessionRecord, facts: QueueFacts) -> Option<&TurnMark> {
     record.turn_mark.as_ref().filter(|mark| {
         let asks = mark.report.is_some() && record.state == SessionState::Waiting;
         !asks && mark_holds(mark, facts)
@@ -335,6 +341,17 @@ fn ended_report_note(report: &WaitReport) -> String {
     ))
 }
 
+/// What agtk adds to news it sends an agent whose question the user has yet to
+/// answer: it need not ask again, as the question stands on its row.
+fn open_question_note(question: &OpenQuestion) -> String {
+    strip_control_characters(&format!(
+        "Your question to the user is still open and agtk keeps showing it, so do not ask it \
+         again: \"{}\". If this message settles it, take it back with report_turn_end and outcome \
+         none.",
+        question.text
+    ))
+}
+
 /// When the session began to wait on the user. Records from before agtk
 /// tracked that fall back to their last state change.
 pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
@@ -347,6 +364,11 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
 /// on its PR or from a session it started, starts the wait over, as a new
 /// turn does.
 pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
+    if !record.is_parked()
+        && let Some(question) = standing_question(record, facts)
+    {
+        return question.at;
+    }
     match QueueGroup::of(record, facts) {
         QueueGroup::YourTurn | QueueGroup::WaitingOnOthers => {
             // A mark starts the wait where the move was handed over.
@@ -737,7 +759,7 @@ impl Workspace {
             && mark.report.is_none()
         {
             mark.reason = Some(reason);
-            self.save_turn_mark(record);
+            self.save_turn(record);
             self.refresh_queue();
         }
     }
@@ -795,10 +817,11 @@ impl Workspace {
                 }),
                 reason: None,
             });
+            record.done_at = None;
         } else {
             record.turn_mark = record.turn_mark.filter(|mark| mark.report.is_none());
         }
-        self.save_turn_mark(record);
+        self.save_turn(record);
         self.refresh_queue();
         self.respond_session_summary(pending, session_id, "Could not report the session");
     }
@@ -819,7 +842,7 @@ impl Workspace {
             .is_some_and(|mark| mark.report.is_some())
         {
             record.turn_mark = None;
-            self.save_turn_mark(record);
+            self.save_turn(record);
             self.refresh_queue();
         }
     }
@@ -828,13 +851,18 @@ impl Workspace {
     /// it ends its report. A report that news on the PR already ended counts too.
     pub(super) fn with_ended_report(&self, id: &str, prompt: &str) -> String {
         let sessions = self.sessions.borrow();
-        let report = sessions
-            .get(id)
-            .and_then(|session| session.record.turn_mark.as_ref()?.report.as_ref());
-        match report {
-            Some(report) => format!("{prompt}\n\n{}", ended_report_note(report)),
-            None => prompt.to_owned(),
-        }
+        let record = sessions.get(id).map(|session| &session.record);
+        let report = record.and_then(|record| record.turn_mark.as_ref()?.report.as_ref());
+        let question = record.and_then(|record| record.open_question.as_ref());
+        [
+            report.map(ended_report_note),
+            question.map(open_question_note),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(prompt.to_owned(), |prompt, note| {
+            format!("{prompt}\n\n{note}")
+        })
     }
 
     /// Keeps the session's report up to date with its PR; see `follow_pr`.
@@ -850,15 +878,8 @@ impl Workspace {
         if let Some(mark) = &mut record.turn_mark
             && follow_pr(mark, pull_request)
         {
-            self.save_turn_mark(record);
+            self.save_turn(record);
         }
-    }
-
-    fn save_turn_mark(&self, record: SessionRecord) {
-        if let Some(session) = self.sessions.borrow_mut().get_mut(&record.id) {
-            session.record.turn_mark.clone_from(&record.turn_mark);
-        }
-        self.persist_record(record);
     }
 
     /// The reports of agents that say they wait on others and still do, by session id.
@@ -997,9 +1018,21 @@ impl Workspace {
             row.started_label.set_visible(started.is_some());
             row.caption_line.set_visible(started.is_none());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
-            let reason = standing_mark(&session.record, facts)
-                .filter(|_| is_queue && group == QueueGroup::WaitingOnOthers)
-                .and_then(TurnMark::wait_reason);
+            // Under the caption: what the agent asks, or what it waits for.
+            let reason = match group {
+                _ if !is_queue => None,
+                QueueGroup::YourTurn => {
+                    standing_question(&session.record, facts).map(|question| question.text.as_str())
+                }
+                QueueGroup::WaitingOnOthers => {
+                    standing_mark(&session.record, facts).and_then(TurnMark::wait_reason)
+                }
+                _ => None,
+            };
+            // A question the user has to answer is worth a second line.
+            let is_question = group == QueueGroup::YourTurn;
+            row.wait_label.set_wrap(is_question);
+            row.wait_label.set_lines(if is_question { 2 } else { 1 });
             row.wait_label.set_text(reason.unwrap_or(""));
             row.wait_label.set_tooltip_text(reason);
             row.wait_label.set_visible(reason.is_some());
@@ -1456,6 +1489,9 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     } else {
         ("Keep in Always On", "win.session-always-on")
     });
+    if record.open_question.is_some() {
+        wanted.push(("Question Is Answered", "win.session-question-answered"));
+    }
     if !shown.iter().eq(wanted.iter().map(|(label, _)| *label)) {
         row.park_menu.remove_all();
         for (label, action) in wanted {

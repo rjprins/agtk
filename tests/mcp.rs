@@ -6,8 +6,9 @@ use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams,
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
     NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionSetWaitingOnOthersParams,
-    SessionVisitsParams, SetSessionWorktreeParams, WorktreeCreateParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionReportTurnEndParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams, TurnOutcome,
+    WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -103,6 +104,7 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "capture_ui",
             "set_session_state",
             "set_waiting_on_others",
+            "report_turn_end",
             "notify_when_done",
             "message_manager",
         ]
@@ -310,6 +312,41 @@ fn parking_and_unparking_map_to_the_typed_local_control_protocol() {
         [
             ControlCommand::SessionPark(session()),
             ControlCommand::SessionUnpark(session()),
+        ]
+    );
+}
+
+#[test]
+fn reporting_how_a_turn_ended_maps_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, arguments) in [
+        (
+            8,
+            json!({"sessionId":"claude-1","outcome":"question","question":"Merge it?"}),
+        ),
+        (9, json!({"sessionId":"claude-1","outcome":"done"})),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":"report_turn_end","arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let report = |outcome, question: Option<&str>| {
+        ControlCommand::SessionReportTurnEnd(SessionReportTurnEndParams {
+            session_id: "claude-1".to_owned(),
+            outcome,
+            question: question.map(str::to_owned),
+        })
+    };
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            report(TurnOutcome::Question, Some("Merge it?")),
+            report(TurnOutcome::Done, None),
         ]
     );
 }

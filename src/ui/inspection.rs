@@ -28,6 +28,8 @@ impl Workspace {
                 waiting_since: session.record.waiting_since,
                 started_by: session.record.started_by.clone(),
                 waiting_on_others: waiting_on_others.remove(id),
+                open_question: turn_end_ui::question_summary(&session.record),
+                done_at: self.standing_done_at(&session.record),
                 notifies_when_done: self.agent_listeners(id),
             })
             .collect::<Vec<_>>();
@@ -95,6 +97,8 @@ impl Workspace {
             waiting_since: session.record.waiting_since,
             started_by: session.record.started_by.clone(),
             waiting_on_others: self.waiting_on_others_summaries().remove(id),
+            open_question: turn_end_ui::question_summary(&session.record),
+            done_at: self.standing_done_at(&session.record),
             notifies_when_done: self.agent_listeners(id),
         })
     }

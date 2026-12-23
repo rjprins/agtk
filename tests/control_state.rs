@@ -70,6 +70,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 since: 5,
                 reason: Some("review of PR 7".to_owned()),
             }),
+            open_question: None,
+            done_at: None,
             notifies_when_done: vec!["claude-2".to_owned()],
             id: "shell-1".to_owned(),
             name: "Shell 1".to_owned(),
@@ -143,6 +145,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "waitingSince": null,
                 "startedBy": null,
                 "waitingOnOthers": {"since": 5, "reason": "review of PR 7"},
+                "openQuestion": null,
+                "doneAt": null,
                 "notifiesWhenDone": ["claude-2"]
             }],
             "attention": { "count": 0 }

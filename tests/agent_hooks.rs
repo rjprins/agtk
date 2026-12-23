@@ -52,6 +52,7 @@ fn hooks_outlast_the_agtkctl_reply_deadline() {
         state: AgentSignalState::Busy,
         conversation_id: None,
         prompt: None,
+        prompt_id: None,
     }));
     // Otherwise Claude Code kills a hook that agtkctl would have given up on quietly.
     assert!(Duration::from_secs(HOOK_TIMEOUT_SECONDS) > deadline);

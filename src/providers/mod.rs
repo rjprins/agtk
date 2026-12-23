@@ -188,6 +188,16 @@ pub struct Turn {
     pub answer: String,
 }
 
+/// Who started a turn in a Claude conversation, as its log says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptOrigin {
+    /// The user, in the terminal or from another device. What agtk pastes into
+    /// the terminal looks the same.
+    User,
+    /// A timer, a background task or another agent.
+    Automatic,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConversationRole {

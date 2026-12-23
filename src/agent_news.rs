@@ -61,6 +61,10 @@ pub enum Stop {
     TurnEnded,
     /// It asks something, such as a permission, and cannot go on without it.
     Asks,
+    /// It reported a question for the user.
+    AsksUser(String),
+    /// It reported its work done.
+    Done,
     /// It reported that it waits on others, with what for when it said so.
     WaitsOnOthers(Option<String>),
     Exited,
@@ -325,6 +329,11 @@ fn news_prompt(stopped: &[&Follow], messages: &[AgentMessage]) -> String {
             Some(Stop::WaitsOnOthers(Some(reason))) => {
                 format!("ended its turn and waits on others: {}", one_line(reason))
             }
+            Some(Stop::AsksUser(question)) => format!(
+                "ended its turn with a question for the user: \"{}\"",
+                one_line(question)
+            ),
+            Some(Stop::Done) => "ended its turn and reported its work done.".to_owned(),
             Some(Stop::WaitsOnOthers(None)) => "ended its turn and waits on others.".to_owned(),
             Some(Stop::Exited) => "stopped: its agent exited.".to_owned(),
             Some(Stop::Closed) => "was closed before you heard that it was done.".to_owned(),

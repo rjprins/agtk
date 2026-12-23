@@ -221,7 +221,7 @@ impl Workspace {
             started_by: record.started_by.clone(),
             replaces: Some(id.to_owned()),
             always_on: record.always_on,
-            turn_mark: record.turn_mark.clone(),
+            turn: turn_end_ui::KeptTurn::of(&record),
         };
         self.stop_session_then(id, None, move |workspace, pending| {
             workspace.launch_session(params, None, Some(placement), pending);

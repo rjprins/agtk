@@ -1,5 +1,6 @@
-//! Short replies to an agent's last message, written by a small model that
-//! Ollama runs on this machine. Nothing leaves the machine.
+//! Short replies to an agent's last message, and a guess whether its work is
+//! done, by a small model that Ollama runs on this machine. Nothing leaves the
+//! machine.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -43,6 +44,72 @@ reply 2 says no or picks another.
 - When the agent asks nothing, each reply gives a sensible next step that follows from a detail in the message, \
 such as an open point, a risk or something untested.
 - Use the language the user writes in.";
+
+const DONE_INSTRUCTIONS: &str = "You read the last message of a coding agent and decide if its work is \
+finished, so that the user can close the session.
+
+finished is true only when all of this holds:
+- The agent did what the user asked, and says so.
+- It is not waiting for anything: no review, approval, merge, deploy, test run, date or other person.
+- The user has nothing left to do, answer, approve, decide, send, try out or check for this work. \
+A request without a question mark counts too, such as \"reply OK\", \"waiting for your answer\" or \
+\"you can do A now, or wait for B\".
+
+finished is false when the agent is in the middle of the work, announces what it will do next, only \
+explains or answers something in a longer talk, or names a step that still has to happen.
+Optional ideas, remarks about unrelated problems and leftovers that can be cleaned up do not make it unfinished.
+
+First write in open, in at most 12 words, which step still has to happen, or \"nothing\".";
+
+/// Without the ones that ask for a decision in a plain sentence, the model
+/// called half of such messages finished.
+const DONE_EXAMPLES: [(Option<&str>, &str, &str, bool); 7] = [
+    (
+        Some("Fix the export and push it"),
+        "The export works again and I pushed it to main. All tests pass. The old branch can be removed.",
+        "nothing",
+        true,
+    ),
+    (
+        Some("Open the PR"),
+        "PR 88 is open and the build is green. It needs an approval from a colleague before I merge it.",
+        "approval and merge of PR 88",
+        false,
+    ),
+    (
+        None,
+        "I found the cause. Next I change the query and run the tests.",
+        "changing the query and running the tests",
+        false,
+    ),
+    (
+        Some("Write the mail to Tom"),
+        "The draft is ready in Gmail, not sent. Check the amount in the second line first.",
+        "user checks and sends the draft",
+        false,
+    ),
+    (
+        None,
+        "The plan is written and set to review. It has four decisions, each with my recommendation. \
+To start, reply \"OK\" or name your changes.",
+        "user answers the four decisions",
+        false,
+    ),
+    (
+        Some("Where are we?"),
+        "Version 2 is released. Two points from last week are still open: the name of the option, and \
+the first example in the README. You can push the fixes now, or wait until the last one is in.",
+        "user decides two points and when to push",
+        false,
+    ),
+    (
+        Some("Add a dark theme"),
+        "The dark theme is live in the app. I did not test it on a very small screen. If the blue is too \
+bright, it is one value in `theme.css`.",
+        "nothing",
+        true,
+    ),
+];
 
 /// A worked example. A small model copies from examples that do not fit, so it
 /// only sees the one for the case at hand.
@@ -100,6 +167,60 @@ pub fn suggest(turn: &Turn) -> AppResult<Vec<String>> {
     Ok(usable_replies(&serde_json::from_str(content)?))
 }
 
+/// Whether the agent's work seems finished after `turn`. Only a hint: the model
+/// is wrong now and then. A question, of the agent or the user, means they are
+/// still talking, so then it is not asked.
+pub fn looks_done(turn: &Turn) -> AppResult<bool> {
+    if closing_question(&turn.answer).is_some()
+        || turn.prompt.as_deref().and_then(closing_question).is_some()
+        || turn.answer.chars().count() < MIN_ANSWER_CHARS
+    {
+        return Ok(false);
+    }
+    let response = request(
+        "POST",
+        "/api/chat",
+        Some(&done_request(turn)),
+        ANSWER_TIMEOUT,
+    )?;
+    let content = response["message"]["content"]
+        .as_str()
+        .ok_or("Ollama sent no message")?;
+    Ok(serde_json::from_str::<Value>(content)?["finished"] == true)
+}
+
+fn done_request(turn: &Turn) -> Value {
+    let mut messages = vec![json!({ "role": "system", "content": DONE_INSTRUCTIONS })];
+    for (prompt, answer, open, finished) in DONE_EXAMPLES {
+        messages.push(json!({ "role": "user", "content": describe_turn(prompt, answer) }));
+        messages.push(json!({
+            "role": "assistant",
+            "content": json!({ "open": open, "finished": finished }).to_string(),
+        }));
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": describe_turn(turn.prompt.as_deref(), &turn.answer),
+    }));
+    json!({
+        "model": MODEL,
+        "stream": false,
+        "think": false,
+        "keep_alive": KEEP_ALIVE,
+        "format": {
+            "type": "object",
+            // In this order: naming what is open first makes the verdict better.
+            "properties": {
+                "open": { "type": "string" },
+                "finished": { "type": "boolean" },
+            },
+            "required": ["open", "finished"],
+        },
+        "options": { "num_ctx": 4096, "num_predict": 80, "temperature": 0 },
+        "messages": messages,
+    })
+}
+
 fn chat_request(turn: &Turn, question: Option<&str>) -> Value {
     let example = if question.is_some() {
         &QUESTION_EXAMPLE
@@ -149,21 +270,22 @@ fn chat_request(turn: &Turn, question: Option<&str>) -> Value {
 }
 
 fn describe(prompt: Option<&str>, answer: &str, question: Option<&str>) -> String {
+    // Named apart, as the model otherwise overlooks the question.
+    let question = question.map_or_else(
+        || "The agent asks nothing.".to_owned(),
+        |question| format!("The agent asks: {question}"),
+    );
+    format!("{}\n\n{question}", describe_turn(prompt, answer))
+}
+
+fn describe_turn(prompt: Option<&str>, answer: &str) -> String {
     let prompt = prompt.map_or_else(String::new, |prompt| {
         format!(
             "The user's last message:\n{}\n\n",
             tail(prompt, PROMPT_TAIL_CHARS)
         )
     });
-    // Named apart, as the model otherwise overlooks the question.
-    let question = question.map_or_else(
-        || "The agent asks nothing.".to_owned(),
-        |question| format!("The agent asks: {question}"),
-    );
-    format!(
-        "{prompt}The agent's last message:\n{}\n\n{question}",
-        shorten(answer)
-    )
+    format!("{prompt}The agent's last message:\n{}", shorten(answer))
 }
 
 fn tail(text: &str, max_chars: usize) -> &str {
@@ -328,6 +450,41 @@ mod tests {
         );
         assert!(parse_response(b"HTTP/1.0 404 Not Found\r\n\r\n{}").is_err());
         assert!(parse_response(b"").is_err());
+    }
+
+    #[test]
+    fn a_question_on_either_side_is_no_finished_work() {
+        let turn = |prompt: &str, answer: &str| Turn {
+            prompt: Some(prompt.to_owned()),
+            answer: answer.to_owned(),
+        };
+        // Answered without the model, which these tests do not have.
+        let done = "The export works again, all tests pass, and it is pushed to main. ".repeat(2);
+        assert!(!looks_done(&turn("Fix it", &format!("{done}Shall I tag it?"))).unwrap());
+        assert!(!looks_done(&turn("What does the export do?", &done)).unwrap());
+        assert!(!looks_done(&turn("Fix it", "Fixed.")).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires Ollama with the model"]
+    fn finished_work_is_told_from_a_decision_that_is_open() {
+        let looks_done = |prompt: &str, answer: &str| {
+            looks_done(&Turn {
+                prompt: Some(prompt.to_owned()),
+                answer: answer.to_owned(),
+            })
+            .unwrap()
+        };
+        assert!(looks_done(
+            "Add a close button to each row",
+            "I added a close button to each session row. It shows when you point at the row. The \
+             tests pass, and the change is committed on main and pushed.",
+        ));
+        assert!(!looks_done(
+            "Write down how we test the prototype",
+            "The memo is written and committed. It has six decisions for you, each with my \
+             recommendation. To start the first round, reply \"OK D1-D6\", or OK it with changes.",
+        ));
     }
 
     #[test]

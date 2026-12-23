@@ -91,9 +91,11 @@ impl Workspace {
 
     /// Moves the sessions whose delay has passed.
     pub(super) fn settle_queue(&self) {
-        if self.update_queue_places(&self.queue_facts()) {
+        let facts = self.queue_facts();
+        if self.update_queue_places(&facts) {
             self.refresh_queue();
         }
+        self.show_done_marks(&facts);
     }
 }
 

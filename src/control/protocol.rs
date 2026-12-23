@@ -29,6 +29,8 @@ const MAX_VISITS: u32 = 1_000;
 const MAX_NUDGE_CHARS: usize = 300;
 /// What a session waits for is one line on its row.
 pub const MAX_WAIT_REASON_CHARS: usize = 120;
+/// A longer question belongs in the agent's message; the row shows one line.
+pub const MAX_QUESTION_CHARS: usize = 200;
 /// A message to a manager is a report or a question, not a document.
 const MAX_MANAGER_MESSAGE_CHARS: usize = 4_000;
 /// More sessions than anyone works on at once, and fewer than a request allows.
@@ -115,6 +117,7 @@ pub enum ControlCommand {
     SessionSetState(SessionSetStateParams),
     /// An agent's report that it waits on others, or no longer does.
     SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
+    SessionReportTurnEnd(SessionReportTurnEndParams),
     /// The calling agent wants to hear when the session's agent stops, or no longer.
     SessionNotifyWhenDone(SessionNotifyWhenDoneParams),
     /// Text for the agent that started the calling one.
@@ -391,6 +394,9 @@ pub struct SessionSetStateParams {
     /// The prompt the user just submitted, as the agent's hook reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// The id of that prompt in the agent's log, which says who sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +409,29 @@ pub struct SessionSetWaitingOnOthersParams {
     /// What the session waits for, as one short line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+/// How an agent's turn ended. That others have the next step is
+/// `session.set_waiting_on_others`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TurnOutcome {
+    /// The user has to answer something.
+    Question,
+    /// The work is finished and nothing is open.
+    Done,
+    /// Takes back what was reported.
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionReportTurnEndParams {
+    pub session_id: String,
+    pub outcome: TurnOutcome,
+    /// What the user has to answer, as one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -817,6 +846,9 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
                 validate_provider_session_id(conversation_id)?;
             }
             params.prompt = params.prompt.as_deref().and_then(submitted_prompt);
+            if let Some(prompt_id) = &params.prompt_id {
+                validate_provider_session_id(prompt_id)?;
+            }
             ControlCommand::SessionSetState(params)
         }
         "session.set_waiting_on_others" => {
@@ -832,6 +864,26 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
                 return Err(invalid_params("reason is longer than 120 characters"));
             }
             ControlCommand::SessionSetWaitingOnOthers(params)
+        }
+        "session.report_turn_end" => {
+            let mut params: SessionReportTurnEndParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            params.question = params.question.as_deref().and_then(one_line);
+            match (&params.question, params.outcome) {
+                (None, TurnOutcome::Question) => {
+                    return Err(invalid_params("a question outcome needs the question"));
+                }
+                (Some(_), TurnOutcome::Done | TurnOutcome::None) => {
+                    return Err(invalid_params("question only goes with a question outcome"));
+                }
+                (Some(question), TurnOutcome::Question)
+                    if question.chars().count() > MAX_QUESTION_CHARS =>
+                {
+                    return Err(invalid_params("question is longer than 200 characters"));
+                }
+                _ => {}
+            }
+            ControlCommand::SessionReportTurnEnd(params)
         }
         "session.notify_when_done" => {
             let params: SessionNotifyWhenDoneParams = decode_params(wire.params)?;
@@ -995,6 +1047,7 @@ impl ControlCommand {
             Self::SessionUnpark(_) => "session.unpark",
             Self::SessionSetState(_) => "session.set_state",
             Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
+            Self::SessionReportTurnEnd(_) => "session.report_turn_end",
             Self::SessionNotifyWhenDone(_) => "session.notify_when_done",
             Self::SessionMessageManager(_) => "session.message_manager",
             Self::SessionOpenMagit(_) => "session.open_magit",
@@ -1066,6 +1119,9 @@ impl ControlCommand {
                 "session.set_waiting_on_others",
                 serde_json::to_value(params)?,
             )),
+            Self::SessionReportTurnEnd(params) => {
+                Ok(("session.report_turn_end", serde_json::to_value(params)?))
+            }
             Self::SessionNotifyWhenDone(params) => {
                 Ok(("session.notify_when_done", serde_json::to_value(params)?))
             }

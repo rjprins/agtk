@@ -3,9 +3,10 @@ use agtk::control::{
     AgentListParams, AgentPreviewParams, AgentRestoreParams, AgentSignalState, AppearanceSetParams,
     ControlCommand, ControlResponse, ErrorCode, PROTOCOL_VERSION, PrListParams,
     ProjectRemoveParams, ProjectSetParams, ResponseBody, SessionIdParams, SessionKind,
-    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams, ShortcutSetParams,
-    StateHookSetParams, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
-    control_timeout, decode_request, decode_response, encode_request, encode_response,
+    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
+    SessionVisitsParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, WorktreeCreateParams,
+    WorktreeListParams, WorktreeReapParams, control_timeout, decode_request, decode_response,
+    encode_request, encode_response,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -212,6 +213,11 @@ fn every_core_method_decodes_to_a_typed_command() {
             "SessionSetWaitingOnOthers",
         ),
         (
+            "session.report_turn_end",
+            r#"{"sessionId":"claude-1","outcome":"question","question":"Merge it?"}"#,
+            "SessionReportTurnEnd",
+        ),
+        (
             "session.notify_when_done",
             r#"{"sessionId":"claude-1","notify":false}"#,
             "SessionNotifyWhenDone",
@@ -349,6 +355,7 @@ fn provider_commands_are_bounded_and_typed() {
             state: AgentSignalState::Waiting,
             conversation_id: None,
             prompt: None,
+            prompt_id: None,
         })
     );
     // A hook-reported prompt is kept as sent, minus surrounding whitespace.
@@ -361,6 +368,7 @@ fn provider_commands_are_bounded_and_typed() {
             state: AgentSignalState::Busy,
             conversation_id: Some("a3030a89".to_owned()),
             prompt: Some("fix the build\nthen test".to_owned()),
+            prompt_id: None,
         })
     );
     assert_eq!(
@@ -372,6 +380,7 @@ fn provider_commands_are_bounded_and_typed() {
             state: AgentSignalState::Busy,
             conversation_id: None,
             prompt: None,
+            prompt_id: None,
         })
     );
 
@@ -888,6 +897,50 @@ fn a_message_to_a_manager_has_text_and_a_limit() {
     for refused in ["", " \n ", &"x".repeat(4_001)] {
         assert_eq!(decode(refused).unwrap_err().code, ErrorCode::InvalidParams);
     }
+}
+
+#[test]
+fn a_turn_report_has_a_question_only_when_it_asks_one() {
+    let decode = |params: serde_json::Value| {
+        let request = serde_json::json!({
+            "version": 1,
+            "id": "agent",
+            "method": "session.report_turn_end",
+            "params": params,
+        });
+        decode_request(request.to_string().as_bytes()).map(|request| request.command)
+    };
+    let report = |outcome: TurnOutcome, question: Option<&str>| {
+        ControlCommand::SessionReportTurnEnd(SessionReportTurnEndParams {
+            session_id: "claude-1".to_owned(),
+            outcome,
+            question: question.map(str::to_owned),
+        })
+    };
+    for (outcome, question, expected) in [
+        (
+            "question",
+            Some(" Merge PR 7\n now? "),
+            report(TurnOutcome::Question, Some("Merge PR 7 now?")),
+        ),
+        ("done", None, report(TurnOutcome::Done, None)),
+        ("none", None, report(TurnOutcome::None, None)),
+    ] {
+        let mut params = serde_json::json!({"sessionId":"claude-1","outcome":outcome});
+        if let Some(question) = question {
+            params["question"] = question.into();
+        }
+        assert_eq!(decode(params).unwrap(), expected);
+    }
+    for refused in [
+        serde_json::json!({"sessionId":"claude-1","outcome":"question"}),
+        serde_json::json!({"sessionId":"claude-1","outcome":"question","question":"  "}),
+        serde_json::json!({"sessionId":"claude-1","outcome":"question","question":"x".repeat(201)}),
+        serde_json::json!({"sessionId":"claude-1","outcome":"done","question":"Merge it?"}),
+    ] {
+        assert_eq!(decode(refused).unwrap_err().code, ErrorCode::InvalidParams);
+    }
+    assert!(decode(serde_json::json!({"sessionId":"claude-1","outcome":"waiting"})).is_err());
 }
 
 #[test]
