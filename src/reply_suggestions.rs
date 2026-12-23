@@ -316,7 +316,7 @@ pub fn closing_question(answer: &str) -> Option<&str> {
                 })
             })?;
             let sentence = &line[..=end];
-            let start = [". ", "! ", "? ", ": "]
+            let start = [". ", "! ", "? "]
                 .iter()
                 .filter_map(|stop| sentence.rfind(stop).map(|at| at + stop.len()))
                 .max()
@@ -398,6 +398,11 @@ mod tests {
             Some("Or drop it?")
         );
         assert_eq!(closing_question("See https://example.com/?page=2"), None);
+        // What comes before a colon says what the question is about.
+        assert_eq!(
+            closing_question("One left. Should \"no autoplay: it always ends\" be a rule?"),
+            Some("Should \"no autoplay: it always ends\" be a rule?")
+        );
         assert_eq!(closing_question("All done."), None);
         let early = format!("Why was it slow?\n{}", "It reused nothing. ".repeat(60));
         assert_eq!(closing_question(&early), None);
