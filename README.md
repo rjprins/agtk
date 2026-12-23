@@ -155,7 +155,7 @@ sudo pacman -S gtk4 libadwaita vte4 webkitgtk-6.0 sqlite rust nodejs npm
 Optional tools:
 
 - `claude`, `codex`, [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli), or `gemini` for the agents you want to run
-- The Azure CLI with the Azure DevOps extension, signed in, for pull requests
+- The Azure CLI with the Azure DevOps extension, signed in with `az login`, for pull requests and the board of an Azure DevOps project
 - `emacsclient` for the Emacs actions
 - `pyright` for go to definition and find references in Python, and TypeScript 7 or `typescript-language-server` for TypeScript and JavaScript (`sudo pacman -S pyright typescript-language-server`)
 
@@ -225,19 +225,20 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 ### Board
 
-The board shows the tasks of a project's ticket system in the main area. agtk only reads the tasks; you and your agents change them where they are kept. For now it reads [beads](https://github.com/steveyegge/beads): a project with a `.beads` directory has a board.
+The board shows the tasks of a project's ticket system in the main area. agtk only reads the tasks; you and your agents change them where they are kept. A project has a board when it keeps its tasks in [beads](https://github.com/steveyegge/beads), so with a `.beads` directory, or when its `origin` is a repository in Azure DevOps.
 
 - Click the project's name in the project list. The arrow before it still shows or hides its sessions. From the Queue view, open the Start menu and click the board button on the project's row. Select a session to leave the board.
 - The columns are the states of the ticket system, including the project's own, such as review. Epics have no card. Choose one above the board to see only its tasks.
+- Azure DevOps has the work of a whole team, so there you choose what shows. Click Choose Epics and tick the epics you want: the board has everyone's tickets in them. Your own tickets outside those epics are under Other work, the finished ones for two weeks. Before you choose, the board has only your own tickets.
 - The color of a card says whose move it is, and the line under the title why:
-  - Green is your turn: an agent asks you something about it, it is in review, it has a label such as `who:anna`, or it is in progress and no agent works on it. The label `who:ai` leaves a task to agents.
+  - Green is your turn: an agent asks you something about it, it is in review in beads, it has a label such as `who:anna`, or it is in progress and no agent works on it. The label `who:ai` leaves a task to agents. In Azure DevOps it is also your turn when your open pull request for the ticket is approved, has new comments, a vote for changes or a failed build.
   - Blue can start: nothing it needs is open, and nobody works on it.
   - Amber is being worked on by an agent.
-  - Gray waits: for another task, for others, or because it was put away for later.
-- "holds up 12" means that 12 open tasks cannot be done before this one, directly or further on. In each column your cards come first, then those at work, those that can start and those that wait, and within these the card that holds up the most. Finished tasks show the newest first.
+  - Gray waits: for another task, for others, or because it was put away for later. In Azure DevOps a ticket also waits when it is in review or in testing, when a colleague has it, or when it has the tag `on-hold` or `blocked`.
+- "holds up 12" means that 12 open tasks cannot be done before this one, directly or further on. In each column your cards come first, then those at work, those that can start and those that wait, and within these the card that holds up the most. Finished tasks show the newest first. In Azure DevOps this comes from the Predecessor and Successor links between tickets. A ticket that is in testing is built, so it holds nothing up.
 - The buttons above the board count the cards of each color. Click one to see only those cards, and click it again to see all.
-- Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. The cards before and after it get an outline. Click the card again or press Escape to close it.
-- A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
+- Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. For Azure DevOps it has a button that opens the ticket in the browser. The cards before and after it get an outline. Click the card again or press Escape to close it.
+- A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
 - A question from an agent of the project that belongs to no task stands above the board.
 - agtk reads the tasks again every minute while the board is in view, and when you click the refresh button.
 - From the command line, `agtkctl ui board PROJECT_ROOT` opens the board, with a task's ID after it to open that card. An agent uses the MCP tool `open_board`.
@@ -574,7 +575,7 @@ From a shell, run `agtkctl brief` to read the brief, or `agtkctl brief post --js
 - Worktrees: `~/worktrees/REPO/BRANCH`, or where `git config agtk.worktreeTemplate` says (placeholders `{repo-name}`, `{repo-root}`, `{branch}`; relative paths start at the project, `~` is your home). PR reviews use the same place with branch `pr-ID`.
 - Work saved before a worktree is removed: `attic` in the settings directory. agtk stages it in a private directory under `/tmp` first.
 
-Account quota uses `curl`, when installed, to read Claude and Codex usage once a minute using their existing local sign-ins. Credentials are sent only to the matching provider's HTTPS usage endpoint and are never stored by agtk or included in process arguments. To graph the week, agtk keeps the weekly percentages it reads, for two weeks, in its local database. Expired sign-ins and unavailable quota are shown in the account details; agtk does not refresh credentials. Pull requests go through the Azure CLI, and a PR review fetches the branch with `git fetch`. Go to definition starts a language server in the worktree on the first lookup, and stops it after ten minutes without lookups. For TypeScript it uses the project's own TypeScript from `node_modules` when there is one, so it runs that code. Building agtk downloads the crates in `Cargo.lock` and the npm packages in `viewer/package-lock.json`, without running their install scripts.
+Account quota uses `curl`, when installed, to read Claude and Codex usage once a minute using their existing local sign-ins. Credentials are sent only to the matching provider's HTTPS usage endpoint and are never stored by agtk or included in process arguments. To graph the week, agtk keeps the weekly percentages it reads, for two weeks, in its local database. Expired sign-ins and unavailable quota are shown in the account details; agtk does not refresh credentials. Pull requests and the tickets on the board go through the Azure CLI, and a PR review fetches the branch with `git fetch`. Go to definition starts a language server in the worktree on the first lookup, and stops it after ten minutes without lookups. For TypeScript it uses the project's own TypeScript from `node_modules` when there is one, so it runs that code. Building agtk downloads the crates in `Cargo.lock` and the npm packages in `viewer/package-lock.json`, without running their install scripts.
 
 To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, or `AGTK_AZURE_BIN`.
 

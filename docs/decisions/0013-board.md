@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted on 2026-12-23. Beads is the first ticket system. Azure DevOps and
-Todoist are meant to follow.
+Accepted on 2026-12-23. Beads is the first ticket system and Azure DevOps the
+second, built the same day. Todoist is meant to follow.
 
 ## What it is for
 
@@ -43,6 +43,31 @@ out: the tasks are in a ticket system already.
    silent. Parking puts a session out of sight; the board is about the task.
 9. The count of what a task holds up is as good as the dependencies in the ticket
    system. A task that nothing depends on can still matter most.
+
+## Azure DevOps
+
+10. The user chooses which epics show, and gets all tickets in them. Their own
+    tickets outside those are "Other work". The project had 341 open tickets of the
+    whole team, too many for one board, and only 48 had the user's name on them. Most
+    tickets of the epic the user works on have nobody's name, so the assignee alone
+    is not enough either. The choice is kept per project in agtk.
+11. In review and in testing are the move of others. In the 120 days before, 53 of
+    the user's tickets were closed and colleagues closed them all, most of them one
+    colleague. As "your turn", 44 finished tickets would hide the few that need
+    the user.
+12. A ticket in testing holds nothing up. The next ticket is built on merged code
+    and does not wait until someone has tested it. An opened card says which of the
+    tickets before it are still in testing.
+13. The user's own open pull request says more than the state In review does, so its
+    news makes the ticket the user's move. agtk follows those already, so the board
+    asks nothing extra for it.
+14. Azure DevOps puts In Progress, In review and Ready for testing in one category.
+    A state with "review" or "test" in its name is read as such.
+15. agtk reads through `az rest`: four or five calls, about two seconds. `az boards`
+    needs one call per ticket for its links. The board has a queue of its own, so
+    pull requests never wait for it.
+16. Dependencies are the Predecessor links in Azure DevOps, not a list in agtk or in
+    the user's notes. Then there is one place for them, and colleagues see them too.
 
 ## Not decided
 

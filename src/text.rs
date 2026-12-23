@@ -68,6 +68,67 @@ pub(crate) fn unescape_xml(text: &str) -> String {
         .replace("&amp;", "&") // Last, so it never creates another escape.
 }
 
+/// The text of an HTML fragment, with a line per paragraph and list item.
+pub(crate) fn html_to_text(html: &str) -> String {
+    let mut text = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        push_words(&mut text, &rest[..start]);
+        let Some(end) = rest[start..].find('>') else {
+            rest = &rest[start..];
+            break;
+        };
+        let tag = &rest[start + 1..start + end];
+        let name = tag
+            .trim_start_matches('/')
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let ends_line = matches!(
+            name.as_str(),
+            "p" | "div"
+                | "br"
+                | "li"
+                | "ul"
+                | "ol"
+                | "tr"
+                | "table"
+                | "pre"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+        );
+        if ends_line && !text.is_empty() && !text.ends_with('\n') {
+            text.truncate(text.trim_end().len());
+            text.push('\n');
+        }
+        if name == "li" && !tag.starts_with('/') {
+            text.push_str("• ");
+        } else if matches!(name.as_str(), "td" | "th") && tag.starts_with('/') {
+            text.push_str("  ");
+        }
+        rest = &rest[start + end + 1..];
+    }
+    push_words(&mut text, rest);
+    text.trim().to_owned()
+}
+
+/// Adds text from HTML, where any run of white space is one space.
+fn push_words(text: &mut String, html: &str) {
+    let words = unescape_xml(&html.replace("&nbsp;", " "));
+    for character in words.chars() {
+        if !character.is_whitespace() {
+            text.push(character);
+        } else if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+            text.push(' ');
+        }
+    }
+}
+
 /// Decodes percent escapes without assuming the result is UTF-8. A plus is
 /// literal here: these are URL paths, not form data.
 pub(crate) fn percent_decode(value: &str) -> Option<Vec<u8>> {
@@ -96,7 +157,19 @@ fn hex(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_decode, truncate_chars, unwrap_pasted_content};
+    use super::{html_to_text, percent_decode, truncate_chars, unwrap_pasted_content};
+
+    #[test]
+    fn html_becomes_a_line_per_paragraph_and_list_item() {
+        assert_eq!(
+            html_to_text(
+                "<div><h3>Why </h3><p>It&nbsp;is\n  <b>slow</b> &amp; old.<br></p><ul><li>One </li><li>Two</li></ul></div>"
+            ),
+            "Why\nIt is slow & old.\n• One\n• Two"
+        );
+        assert_eq!(html_to_text("Plain a < b"), "Plain a < b");
+        assert_eq!(html_to_text(""), "");
+    }
 
     #[test]
     fn truncation_handles_unicode_and_exact_limits() {

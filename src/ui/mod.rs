@@ -229,6 +229,8 @@ struct Workspace {
     // Azure DevOps calls wait seconds on the network; kept off `slow_io` so
     // worktree requests answer before their control deadline.
     azure_io: IoWorker,
+    // The board reads its ticket system every minute, and nothing waits for that.
+    board_io: IoWorker,
     // Background PR polls get their own queue so they never delay the selected session.
     pr_poll_io: IoWorker,
     /// Poll steps still running; a new poll waits until this is zero.
@@ -318,6 +320,7 @@ struct SharedState {
     io: IoWorker,
     slow_io: IoWorker,
     azure_io: IoWorker,
+    board_io: IoWorker,
     pr_poll_io: IoWorker,
     pr_polls: Rc<Cell<usize>>,
     pr_polled_at: Rc<Cell<Option<std::time::Instant>>>,
@@ -372,6 +375,7 @@ impl SharedState {
             io: IoWorker::default(),
             slow_io: IoWorker::default(),
             azure_io: IoWorker::default(),
+            board_io: IoWorker::default(),
             pr_poll_io: IoWorker::default(),
             pr_polls: Rc::default(),
             pr_polled_at: Rc::default(),
@@ -421,6 +425,7 @@ impl SharedState {
             io: workspace.io.clone(),
             slow_io: workspace.slow_io.clone(),
             azure_io: workspace.azure_io.clone(),
+            board_io: workspace.board_io.clone(),
             pr_poll_io: workspace.pr_poll_io.clone(),
             pr_polls: workspace.pr_polls.clone(),
             pr_polled_at: workspace.pr_polled_at.clone(),
@@ -966,6 +971,7 @@ fn build_window(shared: SharedState) -> Workspace {
         io: shared.io,
         slow_io: shared.slow_io,
         azure_io: shared.azure_io,
+        board_io: shared.board_io,
         pr_poll_io: shared.pr_poll_io,
         pr_polls: shared.pr_polls,
         pr_polled_at: shared.pr_polled_at,

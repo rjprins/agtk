@@ -24,6 +24,7 @@ pub use normalize::{
     normalize_votes,
 };
 pub use remote::parse_azure_remote;
+pub(crate) use remote::percent_encode;
 pub use updates::{PrUpdate, PrUpdateKind, pr_updates};
 
 pub use crate::AppResult as AzureResult;

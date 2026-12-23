@@ -887,7 +887,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "open_board",
             "Open board",
-            "Show the tasks of a project's ticket system as a board in agtk's main area: a column per state, with whose move each task is and how many open tasks come after it. taskId opens one task next to the board. Works for projects that keep their tasks in beads, and only reads them. projectRoot is the absolute path of the project, as list_sessions gives it.",
+            "Show the tasks of a project's ticket system as a board in agtk's main area: a column per state, with whose move each task is and how many open tasks come after it. taskId opens one task next to the board. Works for projects that keep their tasks in beads or whose repository is in Azure DevOps, and only reads them. projectRoot is the absolute path of the project, as list_sessions gives it.",
             schema(
                 &[("projectRoot", string()), ("taskId", string())],
                 &["projectRoot"],

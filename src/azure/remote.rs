@@ -54,7 +54,7 @@ fn percent_decode(value: &str) -> Option<String> {
     String::from_utf8(crate::text::percent_decode(value)?).ok()
 }
 
-pub(super) fn percent_encode(value: &str) -> String {
+pub(crate) fn percent_encode(value: &str) -> String {
     let mut output = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

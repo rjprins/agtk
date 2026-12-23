@@ -17,6 +17,8 @@ use super::remote::parse_azure_remote;
 use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, FailedBuild, LinkedPbi, PrThread};
 use crate::command_runner::run_bounded;
 
+/// What `az rest` needs a token for: Azure DevOps, the same for every organization.
+const DEVOPS_RESOURCE: &str = "499b84ac-1321-427f-aa17-267ca6975798";
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const PR_LIMIT: &str = "100";
@@ -429,6 +431,24 @@ impl AzureClient {
             return Err("Azure PR thread response is not an array".into());
         }
         Ok(raw)
+    }
+
+    /// Asks the Azure DevOps REST API at `url`, with a JSON `body` for a query.
+    pub(crate) fn rest(&self, url: &str, body: Option<&Value>) -> AzureResult<Value> {
+        let body = body.map(Value::to_string);
+        let mut args = vec![
+            "rest",
+            "--resource",
+            DEVOPS_RESOURCE,
+            "--url",
+            url,
+            "--only-show-errors",
+        ];
+        match &body {
+            Some(body) => args.extend(["--method", "post", "--body", body]),
+            None => args.extend(["--method", "get"]),
+        }
+        self.az_json(args)
     }
 
     fn az_json<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> AzureResult<Value> {

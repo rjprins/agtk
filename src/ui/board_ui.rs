@@ -2,7 +2,8 @@
 //! in the main area in place of a session.
 
 use super::*;
-use crate::board::{self, Board, Card, Move, Standing, TicketSystem, shorten};
+use crate::azure::PrAttention;
+use crate::board::{self, Board, Card, EpicChoice, Move, Standing, TicketSystem, shorten};
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderSession};
 use queue_ui::{QueueFacts, QueueGroup};
@@ -17,6 +18,11 @@ const DETAIL_WIDTH: i32 = 340;
 const RELOAD_SECONDS: u64 = 60;
 /// The agents' logs change less that matters here, and there are many.
 const PAST_RELOAD_SECONDS: u64 = 600;
+/// The epics the user chose per project, by the project's root.
+const CHOSEN_EPICS_PREFERENCE: &str = "boardEpics";
+type ChosenEpics = HashMap<String, Vec<String>>;
+/// The list of epics to choose from scrolls when it gets higher.
+const EPIC_LIST_HEIGHT: i32 = 420;
 /// Longer epic names would push the filters off the page.
 const EPIC_NAME_CHARS: usize = 44;
 /// A longer title is cut on its card; the opened card has all of it.
@@ -114,6 +120,14 @@ struct PastSession {
     last_seen_at: u64,
 }
 
+/// A task that has to be done before the opened one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Before {
+    id: String,
+    title: String,
+    is_open: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DetailView {
     id: String,
@@ -122,7 +136,9 @@ struct DetailView {
     description: String,
     notes: String,
     whose_move: Move,
-    before: Vec<(String, String, bool)>,
+    /// Its page in the browser, and what to call that.
+    link: Option<(String, String)>,
+    before: Vec<Before>,
     after: Vec<(String, String)>,
     /// The other tasks that wait for this one, also through others.
     further: usize,
@@ -149,8 +165,12 @@ struct BoardState {
     board: Option<Board>,
     error: Option<String>,
     is_loading: bool,
+    /// What is being read is not what the board has to show any more.
+    is_outdated: bool,
     loaded_at: Option<std::time::Instant>,
     epic: Option<String>,
+    /// The epics that the tasks were read for.
+    chosen: Vec<String>,
     filter: Option<Filter>,
     opened: Option<String>,
     /// It was opened from elsewhere than its card, which may be out of sight.
@@ -173,6 +193,8 @@ pub(super) struct BoardPage {
     epic_ids: Rc<RefCell<Vec<Option<String>>>>,
     /// Set while the epics are filled in, so that is no choice of the user.
     epics_syncing: Rc<Cell<bool>>,
+    choose_epics: gtk::MenuButton,
+    epic_choices: gtk::Box,
     filters: Rc<Vec<(Filter, gtk::ToggleButton, gtk::Label)>>,
     questions: gtk::Box,
     views: gtk::Stack,
@@ -204,6 +226,21 @@ impl BoardPage {
         let epics = gtk::DropDown::from_strings(&["All epics"]);
         epics.set_tooltip_text(Some("Show the tasks of one epic"));
         epics.set_valign(gtk::Align::Center);
+        let epic_choices = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let choices_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .max_content_height(EPIC_LIST_HEIGHT)
+            .child(&epic_choices)
+            .build();
+        let choose_epics = gtk::MenuButton::builder()
+            .label("Choose Epics")
+            .popover(&gtk::Popover::builder().child(&choices_scroll).build())
+            .tooltip_text("Choose which epics the board shows")
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
         let filters = Filter::ALL.map(|filter| {
             let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             dot.add_css_class("board-dot");
@@ -239,6 +276,7 @@ impl BoardPage {
             .build();
         controls.append(&heading);
         controls.append(&epics);
+        controls.append(&choose_epics);
         controls.append(&filter_row);
         let questions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -288,6 +326,8 @@ impl BoardPage {
             epics,
             epic_ids: Rc::new(RefCell::new(vec![None])),
             epics_syncing: Rc::default(),
+            choose_epics,
+            epic_choices,
             filters: Rc::new(filters.into_iter().collect()),
             questions,
             views,
@@ -323,6 +363,10 @@ impl Workspace {
             board.state.borrow_mut().epic = epic;
             workspace.render_board();
         });
+        let workspace = self.clone();
+        board
+            .choose_epics
+            .set_create_popup_func(move |_| workspace.load_epic_choices());
         for (filter, button, _) in board.filters.iter() {
             let workspace = self.clone();
             let filter = *filter;
@@ -397,6 +441,10 @@ impl Workspace {
         if is_other {
             self.board.title.set_text(&project_name(root));
             self.board.system.set_text(system.name());
+            self.board.choose_epics.popdown();
+            self.board
+                .choose_epics
+                .set_visible(system.has_epic_choice());
             self.board.state.replace(BoardState {
                 root: root.to_owned(),
                 system: Some(system),
@@ -535,10 +583,22 @@ impl Workspace {
             (state.root.clone(), system)
         };
         self.board.spinner.set_visible(true);
-        self.run_slow(
-            move || Ok(system.read()),
+        let store = self.store.borrow().clone();
+        let read_root = root.clone();
+        self.run_on(
+            &self.board_io,
+            move || {
+                let mut chosen = match store {
+                    Some(store) => {
+                        store.preference_or_default::<ChosenEpics>(CHOSEN_EPICS_PREFERENCE)?
+                    }
+                    None => ChosenEpics::default(),
+                };
+                let chosen = chosen.remove(&read_root).unwrap_or_default();
+                let board = system.read(&chosen)?;
+                Ok((board, chosen))
+            },
             move |workspace, result| {
-                let result = result.unwrap_or_else(|error| Err(error.to_string()));
                 workspace.board.spinner.set_visible(false);
                 {
                     let mut state = workspace.board.state.borrow_mut();
@@ -547,18 +607,118 @@ impl Workspace {
                         return;
                     }
                     state.is_loading = false;
+                    if std::mem::take(&mut state.is_outdated) {
+                        drop(state);
+                        workspace.load_board();
+                        return;
+                    }
                     state.loaded_at = Some(std::time::Instant::now());
                     match result {
-                        Ok(board) => {
+                        Ok((board, chosen)) => {
                             state.error = None;
                             state.board = Some(board);
+                            state.chosen = chosen;
                         }
-                        Err(error) => state.error = Some(error),
+                        Err(error) => state.error = Some(error.to_string()),
                     }
                 }
                 workspace.show_epics();
                 workspace.render_board();
                 workspace.load_past_sessions(root);
+            },
+        );
+    }
+
+    /// Fills the list of epics to choose from, each time it opens.
+    fn load_epic_choices(&self) {
+        let (root, system, chosen) = {
+            let state = self.board.state.borrow();
+            let Some(system) = state.system.clone() else {
+                return;
+            };
+            (state.root.clone(), system, state.chosen.clone())
+        };
+        let list = &self.board.epic_choices;
+        clear(list);
+        list.append(&epic_note("Reading the epics…"));
+        self.run_on(
+            &self.board_io,
+            move || Ok(system.epic_choices(&chosen)?),
+            move |workspace, result| {
+                if workspace.board.state.borrow().root != root {
+                    return;
+                }
+                let list = &workspace.board.epic_choices;
+                clear(list);
+                match result {
+                    Ok(choices) if choices.is_empty() => {
+                        list.append(&epic_note("No epic has open tasks"));
+                    }
+                    Ok(choices) => workspace.fill_epic_choices(&choices),
+                    Err(error) => list.append(&epic_note(&error.to_string())),
+                }
+            },
+        );
+    }
+
+    fn fill_epic_choices(&self, choices: &[EpicChoice]) {
+        let list = &self.board.epic_choices;
+        list.append(&epic_note(
+            "All tasks of these epics. Your tasks outside them are under Other work.",
+        ));
+        let chosen = self.board.state.borrow().chosen.clone();
+        for choice in choices {
+            let title = gtk::Label::new(Some(&choice.title));
+            title.set_xalign(0.0);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            title.set_max_width_chars(EPIC_NAME_CHARS as i32);
+            let count =
+                gtk::Label::new(Some(&format!("{} open, {} yours", choice.open, choice.own)));
+            count.set_xalign(0.0);
+            count.add_css_class("caption");
+            count.add_css_class("dim-label");
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            text.append(&title);
+            text.append(&count);
+            let check = gtk::CheckButton::builder()
+                .child(&text)
+                .active(chosen.contains(&choice.id))
+                .build();
+            let workspace = self.clone();
+            let id = choice.id.clone();
+            check.connect_toggled(move |check| workspace.choose_epic(&id, check.is_active()));
+            list.append(&check);
+        }
+    }
+
+    /// Adds an epic to the board or takes it off, and reads the tasks again.
+    fn choose_epic(&self, id: &str, is_chosen: bool) {
+        let Some(store) = self.store.borrow().clone() else {
+            return;
+        };
+        let root = self.board.state.borrow().root.clone();
+        let id = id.to_owned();
+        self.run_io(
+            move || {
+                let mut all =
+                    store.preference_or_default::<ChosenEpics>(CHOSEN_EPICS_PREFERENCE)?;
+                let chosen = all.entry(root).or_default();
+                chosen.retain(|chosen| *chosen != id);
+                if is_chosen {
+                    chosen.push(id);
+                }
+                store.set_preference(CHOSEN_EPICS_PREFERENCE, &serde_json::to_value(all)?)
+            },
+            |workspace, result| {
+                if let Err(error) = result {
+                    workspace.show_error(&format!("Could not save the choice of epics: {error}"));
+                    return;
+                }
+                let mut state = workspace.board.state.borrow_mut();
+                // The tasks being read now are those of the choice before.
+                state.is_outdated = state.is_loading;
+                drop(state);
+                workspace.load_board();
             },
         );
     }
@@ -615,9 +775,13 @@ impl Workspace {
             let mut state = board.state.borrow_mut();
             let mut names = vec!["All epics".to_owned()];
             let mut ids = vec![None];
+            let finished = match &state.board {
+                Some(board) if board.has_testing() => "built",
+                _ => "done",
+            };
             for epic in state.board.iter().flat_map(|board| &board.epics) {
                 names.push(format!(
-                    "{} ({} of {} done)",
+                    "{} ({} of {} {finished})",
                     shorten(&epic.title, EPIC_NAME_CHARS),
                     epic.done,
                     epic.total
@@ -681,13 +845,16 @@ impl Workspace {
 
     fn board_view(&self, board: &Board, state: &BoardState) -> View {
         let (sessions, questions) = self.board_sessions(board, &state.root);
-        let standings = sessions
+        let mut standings = sessions
             .iter()
             .map(|(task, sessions)| {
                 let standings = sessions.iter().map(|session| session.standing.clone());
                 (task.clone(), standings.collect())
             })
             .collect::<HashMap<_, Vec<_>>>();
+        for (task, standing) in self.pull_request_standings(board, &state.root) {
+            standings.entry(task).or_default().push(standing);
+        }
         let opened = state.opened.as_deref().and_then(|id| board.task(id));
         // Without neighbours there is nothing to tell apart.
         let has_linked = opened.is_some_and(|opened| {
@@ -756,14 +923,15 @@ impl Workspace {
             DetailView {
                 id: task.id.clone(),
                 title: task.title.clone(),
-                caption: format!(
-                    "{} · {} · priority {}",
-                    task.id,
-                    board
-                        .column(&task.status)
-                        .map_or(task.status.as_str(), |column| column.title.as_str()),
-                    task.priority
-                ),
+                caption: [&task.id, column_title(board, task)]
+                    .into_iter()
+                    .chain(&task.facts)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                link: state.system.as_ref().and_then(|system| {
+                    Some((system.url(&task.id)?, format!("Open in {}", system.name())))
+                }),
                 description: task.description.trim().to_owned(),
                 notes: task.notes.trim().to_owned(),
                 before: task
@@ -771,8 +939,18 @@ impl Workspace {
                     .iter()
                     .filter(|need| board.title(need) != need.as_str())
                     .map(|need| {
-                        let is_open = board.open_needs(&task.id).contains(&need.as_str());
-                        (need.clone(), board.title(need).to_owned(), !is_open)
+                        let title = board.title(need);
+                        Before {
+                            id: need.clone(),
+                            // What is built may still have to pass its test.
+                            title: match board.task(need) {
+                                Some(before) if board.is_in_testing(before) => {
+                                    format!("{title} ({})", column_title(board, before))
+                                }
+                                _ => title.to_owned(),
+                            },
+                            is_open: board.open_needs(&task.id).contains(&need.as_str()),
+                        }
                     })
                     .collect(),
                 further: board
@@ -785,6 +963,7 @@ impl Workspace {
                     .collect(),
                 // What an agent did before is a better start than a new one.
                 can_start: own.is_empty()
+                    && !board.is_with_others(task)
                     && board.open_needs(&task.id).is_empty()
                     && whose_move != Move::Done
                     && (whose_move == Move::CanStart || past.is_empty()),
@@ -862,6 +1041,28 @@ impl Workspace {
             }
         }
         (by_task, questions)
+    }
+
+    /// What the user's own open pull requests say about the tasks they are for.
+    fn pull_request_standings(&self, board: &Board, root: &str) -> Vec<(String, Standing)> {
+        let cache = self.pr_context_cache.borrow();
+        let root = Path::new(root);
+        let Some(context) = cache.get(&azure_ui::pr_cache_key(root)) else {
+            return Vec::new();
+        };
+        let mut standings = Vec::new();
+        for item in &context.pull_requests {
+            let pull_request = &item.pull_request;
+            let has_unseen_review =
+                self.pr_attention(root, pull_request.id) == Some(PrAttention::Review);
+            let Some(standing) = pull_request_standing(pull_request, has_unseen_review) else {
+                continue;
+            };
+            for task in board.tasks_of_pull_request(pull_request.id) {
+                standings.push((task.to_owned(), standing.clone()));
+            }
+        }
+        standings
     }
 
     fn draw_board(&self, view: &View) {
@@ -1038,6 +1239,18 @@ impl Workspace {
         let top = gtk::Box::new(gtk::Orientation::Vertical, 2);
         top.append(&heading);
         top.append(&wrapped(&detail.caption, &["caption", "dim-label"]));
+        if let Some((url, label)) = &detail.link {
+            let link = gtk::Button::builder()
+                .label(label)
+                .tooltip_text(url)
+                .halign(gtk::Align::Start)
+                .margin_top(4)
+                .build();
+            let workspace = self.clone();
+            let url = url.clone();
+            link.connect_clicked(move |_| workspace.open_pr_link(&url));
+            top.append(&link);
+        }
         content.append(&top);
 
         if let Some(line) = move_line(&detail.whose_move) {
@@ -1075,8 +1288,8 @@ impl Workspace {
         }
         if !detail.before.is_empty() {
             let section = section("Before this");
-            for (id, title, is_done) in &detail.before {
-                section.append(&self.task_link(id, title, *is_done));
+            for before in &detail.before {
+                section.append(&self.task_link(&before.id, &before.title, !before.is_open));
             }
             content.append(&section);
         }
@@ -1135,16 +1348,19 @@ impl Workspace {
         let workspace = self.clone();
         let id = id.to_owned();
         button.connect_clicked(move |_| {
-            // An epic has no card.
-            let has_card = workspace
-                .board
-                .state
-                .borrow()
-                .board
-                .as_ref()
-                .is_some_and(|board| board.task(&id).is_some());
+            // An epic has no card, and neither has a task outside the board.
+            let (has_card, url) = {
+                let state = workspace.board.state.borrow();
+                let board = state.board.as_ref();
+                (
+                    board.is_some_and(|board| board.task(&id).is_some()),
+                    state.system.as_ref().and_then(|system| system.url(&id)),
+                )
+            };
             if has_card {
                 workspace.open_card(Some(id.clone()), true);
+            } else if let Some(url) = url {
+                workspace.open_pr_link(&url);
             }
         });
         button
@@ -1260,6 +1476,39 @@ fn standing(record: &SessionRecord, facts: QueueFacts) -> Standing {
     }
 }
 
+/// What an open pull request says about its task. A draft says nothing, as its
+/// agent still works on it, and neither does the one of a colleague.
+fn pull_request_standing(
+    pull_request: &crate::azure::AzurePr,
+    has_unseen_review: bool,
+) -> Option<Standing> {
+    let id = pull_request.id;
+    let turn = queue_ui::PrTurn::of(pull_request, has_unseen_review);
+    if !turn.is_own || !turn.is_open || pull_request.is_draft {
+        return None;
+    }
+    let failed = pull_request.failed_builds.as_ref();
+    Some(if turn.objections > 0 {
+        Standing::NeedsUser(format!("a reviewer wants changes in PR {id}"))
+    } else if has_unseen_review {
+        Standing::NeedsUser(format!("there are new comments on PR {id}"))
+    } else if failed.is_some_and(|failed| !failed.is_empty()) {
+        Standing::NeedsUser(format!("the build of PR {id} failed"))
+    } else if turn.approvals == 0 {
+        Standing::Waits(Some(format!("review of PR {id}")))
+    } else if pull_request.auto_completes {
+        Standing::Waits(Some(format!("PR {id} to complete by itself")))
+    } else {
+        Standing::NeedsUser(format!("PR {id} is approved"))
+    })
+}
+
+fn column_title<'a>(board: &'a Board, task: &'a board::Task) -> &'a String {
+    board
+        .column(&task.status)
+        .map_or(&task.status, |column| &column.title)
+}
+
 fn wait_reason(mark: &crate::persist::TurnMark) -> Option<String> {
     mark.report
         .as_ref()
@@ -1270,6 +1519,8 @@ fn standing_line(session: &TaskSession) -> String {
     let standing = match &session.standing {
         Standing::Asks(_) => "asks you something".to_owned(),
         Standing::Works => "working".to_owned(),
+        // A pull request says this, never a session.
+        Standing::NeedsUser(what) => what.clone(),
         Standing::Waits(Some(reason)) => format!("waits: {reason}"),
         Standing::Waits(None) => "waits on others".to_owned(),
         Standing::Finished => "done".to_owned(),
@@ -1294,13 +1545,20 @@ fn move_line(whose_move: &Move) -> Option<String> {
     }
 }
 
-/// The task a closed conversation was about: the one its name or title has, or
-/// else the first one its first prompt names.
+/// The task a closed conversation was about: the one in its name or title, in
+/// its worktree or branch, or else the first one its first prompt names.
 fn task_of_past<'a>(board: &'a Board, name: &str, session: &ProviderSession) -> Option<&'a str> {
+    let directory = session
+        .cwd
+        .as_ref()
+        .and_then(|cwd| cwd.file_name())
+        .map(|name| name.to_string_lossy());
     [
         Some(name),
         session.custom_title.as_deref(),
         session.ai_title.as_deref(),
+        directory.as_deref(),
+        session.branch.as_deref(),
         session.first_prompt.as_deref(),
     ]
     .into_iter()
@@ -1326,6 +1584,15 @@ fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
         label.add_css_class(class);
     }
     label
+}
+
+fn epic_note(text: &str) -> gtk::Label {
+    let note = gtk::Label::new(Some(text));
+    note.set_xalign(0.0);
+    note.set_wrap(true);
+    note.set_max_width_chars(EPIC_NAME_CHARS as i32);
+    note.add_css_class("dim-label");
+    note
 }
 
 fn section(title: &str) -> gtk::Box {
@@ -1383,6 +1650,44 @@ fn scroll_positions(columns: &gtk::Box) -> HashMap<String, f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_pull_request_waits_for_reviewers_until_it_needs_the_user() {
+        let raw = serde_json::json!([{"pullRequestId": 7, "title": "Shop", "status": "active",
+            "sourceRefName": "refs/heads/shop", "targetRefName": "refs/heads/main",
+            "creationDate": "2026-12-01T10:00:00Z", "isDraft": false,
+            "createdBy": {"displayName": "R", "uniqueName": "r@example.com"}, "reviewers": []}]);
+        let reference = crate::azure::AzureRepoRef {
+            org_url: "https://dev.azure.com/acme".to_owned(),
+            project: "Web".to_owned(),
+            repository: "shop".to_owned(),
+        };
+        let mut pr = crate::azure::normalize_active_prs(&reference, raw).remove(0);
+        // A colleague's says nothing about the user's move.
+        assert_eq!(pull_request_standing(&pr, false), None);
+        pr.is_own_author = true;
+        let waits = |why: &str| Some(Standing::Waits(Some(why.to_owned())));
+        let needs = |what: &str| Some(Standing::NeedsUser(what.to_owned()));
+        assert_eq!(pull_request_standing(&pr, false), waits("review of PR 7"));
+        assert_eq!(
+            pull_request_standing(&pr, true),
+            needs("there are new comments on PR 7")
+        );
+        pr.reviewer_votes = vec![10];
+        assert_eq!(pull_request_standing(&pr, false), needs("PR 7 is approved"));
+        pr.auto_completes = true;
+        assert_eq!(
+            pull_request_standing(&pr, false),
+            waits("PR 7 to complete by itself")
+        );
+        pr.reviewer_votes = vec![10, -5];
+        assert_eq!(
+            pull_request_standing(&pr, false),
+            needs("a reviewer wants changes in PR 7")
+        );
+        pr.is_draft = true;
+        assert_eq!(pull_request_standing(&pr, false), None);
+    }
 
     #[test]
     fn the_prompt_names_the_task_and_how_to_read_it() {

@@ -373,6 +373,169 @@ fn wait_board(app: &App, what: &str, is_right: impl Fn(&[(String, Vec<String>)])
     }
 }
 
+/// Answers the board's questions about Azure DevOps from files, and fails on
+/// anything that could change a ticket.
+const BOARD_AZ: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1 $2 $3" in
+  'account show --query') echo reviewer@example.com; exit ;;
+  'repos pr list') case "$*" in *'--status all'*) echo '[]' ;; *) cat "$here/azure-prs.json" ;; esac; exit ;;
+  'repos pr work-item'|'repos pr policy') echo '[]'; exit ;;
+  'devops invoke --org') echo '{"value":[]}'; exit ;;
+esac
+[ "$1" = rest ] || exit 2
+case "$*" in
+  *' get'*/workitemtypes*|*/workitemtypes*' get') cat "$here/types.json" ;;
+  *' get'*/workitemtypecategories*|*/workitemtypecategories*' get') cat "$here/categories.json" ;;
+  */wiql*'MODE (Recursive)'*) cat "$here/tree.json" ;;
+  */wiql*'= @me'*) cat "$here/own.json" ;;
+  */workitemsbatch*Relations*) cat "$here/items.json" ;;
+  */workitemsbatch*) echo '{"value":[null]}' ;;
+  *) echo "unexpected az command: $*" >&2; exit 2 ;;
+esac
+"#;
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_board_shows_the_chosen_epics_of_azure_devops_and_the_users_other_work() {
+    let mut app = App::new();
+    let here = app.directory.path().canonicalize().unwrap();
+    let project = here.join("web");
+    let worktree = here.join("12-pay-by-card");
+    std::fs::create_dir_all(&worktree).unwrap();
+    for args in [
+        &["init", "-q", "web"][..],
+        &[
+            "-C",
+            "web",
+            "remote",
+            "add",
+            "origin",
+            "https://dev.azure.com/org/project/_git/repo",
+        ][..],
+    ] {
+        let git = Command::new("git").args(args).current_dir(&here).status();
+        assert!(git.unwrap().success());
+    }
+    let write = |name: &str, value: Value| {
+        std::fs::write(here.join(name), value.to_string()).unwrap();
+    };
+    std::fs::write(here.join("fake-az"), BOARD_AZ).unwrap();
+    write(
+        "types.json",
+        json!({"value":[{"name":"Story","states":[
+            {"name":"New","category":"Proposed"},{"name":"In review","category":"InProgress"},
+            {"name":"Ready for testing","category":"InProgress"},{"name":"Done","category":"Completed"},
+            {"name":"Removed","category":"Removed"}]}]}),
+    );
+    write(
+        "categories.json",
+        json!({"value":[
+            {"referenceName":"Microsoft.RequirementCategory","workItemTypes":[{"name":"Story"}]},
+            {"referenceName":"Microsoft.EpicCategory","workItemTypes":[{"name":"Epic"}]}]}),
+    );
+    let child = |id: u64| json!({"source":{"id":1},"target":{"id":id}});
+    write(
+        "tree.json",
+        json!({"workItemRelations":[{"source":null,"target":{"id":1}},
+            child(11), child(12), child(13), child(14)]}),
+    );
+    write("own.json", json!({"workItems":[{"id":11},{"id":20}]}));
+    let ticket = |id: u64, title: &str, state: &str, relations: Value| {
+        json!({"id":id,"relations":relations,"fields":{"System.Title":title,"System.State":state,
+            "System.WorkItemType":if id == 1 { "Epic" } else { "Story" },"System.TeamProject":"project"}})
+    };
+    let after = |id: u64| {
+        json!([{"rel":"System.LinkTypes.Dependency-Reverse",
+            "url":format!("https://dev.azure.com/org/1/_apis/wit/workItems/{id}")}])
+    };
+    write(
+        "items.json",
+        json!({"value":[
+            ticket(1, "Shop", "New", json!([])),
+            ticket(11, "Show the prices", "Ready for testing", json!([])),
+            ticket(12, "Pay by card", "In review", json!([{"rel":"ArtifactLink",
+                "url":"vstfs:///Git/PullRequestId/a%2Fb%2F42"}])),
+            ticket(13, "Send the bill", "New", after(12)),
+            ticket(14, "Print the prices", "New", after(11)),
+            ticket(20, "Fix the logo", "New", json!([])),
+        ]}),
+    );
+    write(
+        "azure-prs.json",
+        json!([{"pullRequestId":42,"title":"Pay by card","sourceRefName":"refs/heads/pay",
+            "targetRefName":"refs/heads/main","creationDate":"2026-09-22T10:00:00Z","isDraft":false,
+            "createdBy":{"displayName":"Me","uniqueName":"reviewer@example.com"},"reviewers":[]}]),
+    );
+    app.stop();
+    let store = Store::open(&app.paths.database()).unwrap();
+    let root = project.to_str().unwrap();
+    store
+        .set_preference("boardEpics", &json!({ root: ["1"] }))
+        .unwrap();
+    drop(store);
+    app.start();
+
+    let expected = |paying: &str| {
+        let cards = |cards: &[&str]| cards.iter().map(|card| (*card).to_owned()).collect();
+        vec![
+            (
+                "New 3".to_owned(),
+                cards(&[
+                    // What is built holds nothing up while it is tested.
+                    "Print the prices | Can start | 0",
+                    "Fix the logo | Can start | 0",
+                    "Send the bill | Waits for Pay by card | 0",
+                ]),
+            ),
+            (
+                "In review 1".to_owned(),
+                cards(&[&format!("Pay by card | {paying} | 1")]),
+            ),
+            (
+                "Ready for testing 1".to_owned(),
+                cards(&["Show the prices | Waits for testing | 0"]),
+            ),
+            ("Done 0".to_owned(), Vec::new()),
+        ]
+    };
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "the tickets as read", |columns| {
+        columns == expected("Waits for review")
+    });
+    app.request("pr.list", json!({"projectRoot":project}));
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "what the pull request waits for", |columns| {
+        columns == expected("Waits: review of PR 42")
+    });
+
+    // Only its worktree says which ticket the session is for.
+    let agent = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":worktree,"projectRoot":project,"worktreePath":worktree,
+            "name":"paying"}),
+    );
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":agent["id"],"outcome":"question","question":"Which bank?"}),
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "the agent's question on its card", |columns| {
+        columns == expected("Your turn: Which bank?")
+    });
+
+    // An opened card brings what waits for it to the top of the other columns.
+    app.request(
+        "ui.open_board",
+        json!({"projectRoot":project,"taskId":"12"}),
+    );
+    wait_board(&app, "the card after the opened one on top", |columns| {
+        columns
+            .first()
+            .is_some_and(|(_, cards)| cards[0] == "Send the bill | Waits for Pay by card | 0")
+    });
+}
+
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
