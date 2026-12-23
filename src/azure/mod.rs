@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::text::{quote_comment, strip_control_characters};
+
 mod attention;
 mod client;
 mod news;
@@ -262,23 +264,6 @@ fn thread_heading(thread: &PrThread) -> String {
         (None, _) => heading.push_str(", general"),
     }
     heading
-}
-
-fn quote_comment(content: &str) -> String {
-    content
-        .trim()
-        .lines()
-        .map(|line| format!("> {line}").trim_end().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Pasted into a terminal, so nothing but newlines may steer it.
-fn strip_control_characters(prompt: &str) -> String {
-    prompt.replace(
-        |character: char| character.is_control() && character != '\n',
-        " ",
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

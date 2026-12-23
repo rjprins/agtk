@@ -290,7 +290,10 @@ fn standing_mark(record: &SessionRecord, facts: QueueFacts) -> Option<&TurnMark>
 }
 
 /// The agent's own report that it waits on others, while it stands.
-fn standing_report(record: &SessionRecord, facts: QueueFacts) -> Option<(&TurnMark, &WaitReport)> {
+pub(super) fn standing_report(
+    record: &SessionRecord,
+    facts: QueueFacts,
+) -> Option<(&TurnMark, &WaitReport)> {
     let mark = standing_mark(record, facts)?;
     Some((mark, mark.report.as_ref()?))
 }
@@ -759,7 +762,7 @@ impl Workspace {
 
     /// Answers with the session as it is now. It queues behind the save, so
     /// the caller observes a durable change.
-    fn respond_session_summary(
+    pub(super) fn respond_session_summary(
         &self,
         pending: PendingRequest,
         session_id: String,

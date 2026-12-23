@@ -202,11 +202,16 @@ impl App {
     }
 
     fn request_body(&self, method: &str, params: Value) -> ResponseBody {
-        let request = decode_request(
-            &serde_json::to_vec(&json!({"version":1,"id":"test","method":method,"params":params}))
-                .unwrap(),
-        )
-        .unwrap();
+        self.request_body_from(None, method, params)
+    }
+
+    /// A request as the agent in session `origin` makes it.
+    fn request_body_from(&self, origin: Option<&str>, method: &str, params: Value) -> ResponseBody {
+        let mut wire = json!({"version":1,"id":"test","method":method,"params":params});
+        if let Some(origin) = origin {
+            wire["originSessionId"] = json!(origin);
+        }
+        let request = decode_request(&serde_json::to_vec(&wire).unwrap()).unwrap();
         ControlClient::new(self.paths.control_socket())
             .send(&request)
             .unwrap()
@@ -2061,6 +2066,130 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     let heard = text(&app);
     assert_eq!(heard.matches("GOT[agtk has news").count(), 1, "{heard}");
     assert!(!heard.contains("Rename this"), "{heard}");
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
+    let mut app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let from = |app: &App, origin: &str, method: &str, params: Value| match app.request_body_from(
+        Some(origin),
+        method,
+        params,
+    ) {
+        ResponseBody::Success(result) => result,
+        body => panic!("{method}: {body:?}"),
+    };
+    let is_refused = |app: &App, origin: &str, method: &str, params: Value| {
+        matches!(
+            app.request_body_from(Some(origin), method, params),
+            ResponseBody::Failure(error) if error.code == ErrorCode::OperationRefused
+        )
+    };
+    let id_of = |session: Value| session["id"].as_str().unwrap().to_owned();
+    let manager = id_of(app.request("session.create", json!({"kind":"claude","name":"manager"})));
+    let worker = id_of(from(
+        &app,
+        &manager,
+        "session.create",
+        json!({"kind":"claude","name":"worker"}),
+    ));
+    let set_state = |app: &App, id: &str, state: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":state}));
+    };
+    let heard = |app: &App| {
+        app.request("session.get_text", json!({"sessionId":manager,"lines":400}))["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // Longer than both agents have to rest.
+    let hears = |app: &App, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !heard(app).contains(needle) {
+            assert!(Instant::now() < deadline, "no {needle} in {}", heard(app));
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let ended = format!("GOT[- \"worker\" ({worker}) ended its turn.]");
+
+    set_state(&app, &manager, "idle");
+    set_state(&app, &worker, "busy");
+    let followed = from(
+        &app,
+        &manager,
+        "session.notify_when_done",
+        json!({"sessionId":worker}),
+    );
+    assert_eq!(followed["notifiesWhenDone"], json!([manager]));
+    assert_eq!(followed["state"], "busy");
+    // Neither may wake the other in turn, and nobody started the manager.
+    assert!(is_refused(
+        &app,
+        &worker,
+        "session.notify_when_done",
+        json!({"sessionId":manager})
+    ));
+    assert!(is_refused(
+        &app,
+        &manager,
+        "session.message_manager",
+        json!({"text":"Hello?"})
+    ));
+
+    // A report at the end of a turn reaches the manager in one prompt with it.
+    let sent = from(
+        &app,
+        &worker,
+        "session.message_manager",
+        json!({"text":"PR 7 is up"}),
+    );
+    assert_eq!(sent["managerId"], json!(manager));
+    set_state(&app, &worker, "ready");
+    hears(&app, "GOT[> PR 7 is up]");
+    let text = heard(&app);
+    assert!(text.contains(&ended), "{text}");
+    assert_eq!(text.matches("GOT[agtk has news").count(), 1, "{text}");
+
+    // It is told once, also after a restart, and stays on for the next turn.
+    set_state(&app, &manager, "ready");
+    app.stop();
+    app.start();
+    // A real agent draws its input box again when agtk comes back.
+    app.request(
+        "session.send_input",
+        json!({"sessionId":manager,"text":"redraw"}),
+    );
+    set_state(&app, &manager, "ready");
+    set_state(&app, &worker, "ready");
+    thread::sleep(Duration::from_secs(8));
+    assert!(!heard(&app).contains("agtk has news"), "{}", heard(&app));
+    set_state(&app, &worker, "busy");
+    set_state(&app, &worker, "waiting");
+    hears(
+        &app,
+        &format!("GOT[- \"worker\" ({worker}) asks something and waits for an answer.]"),
+    );
+
+    // The manager turns it off again.
+    set_state(&app, &manager, "ready");
+    let unfollowed = from(
+        &app,
+        &manager,
+        "session.notify_when_done",
+        json!({"sessionId":worker,"notify":false}),
+    );
+    assert_eq!(unfollowed["notifiesWhenDone"], json!([]));
+    set_state(&app, &worker, "busy");
+    set_state(&app, &worker, "ready");
+    thread::sleep(Duration::from_secs(8));
+    assert!(!heard(&app).contains(&ended), "{}", heard(&app));
 }
 
 #[test]

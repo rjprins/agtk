@@ -69,6 +69,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 since: 5,
                 reason: Some("review of PR 7".to_owned()),
             }),
+            notifies_when_done: vec!["claude-2".to_owned()],
             id: "shell-1".to_owned(),
             name: "Shell 1".to_owned(),
             kind: SessionKind::Shell,
@@ -139,7 +140,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "parkedAt": null,
                 "waitingSince": null,
                 "startedBy": null,
-                "waitingOnOthers": {"since": 5, "reason": "review of PR 7"}
+                "waitingOnOthers": {"since": 5, "reason": "review of PR 7"},
+                "notifiesWhenDone": ["claude-2"]
             }],
             "attention": { "count": 0 }
         })

@@ -10,7 +10,8 @@ use agtk::control::{
     ClaudePresetApplyParams, ClaudePresetsSetParams, CloseSessionParams, ControlCommand,
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
-    RenameSessionParams, SendInputParams, SessionIdParams, SessionKind, SessionSetStateParams,
+    RenameSessionParams, SendInputParams, SessionIdParams, SessionKind,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionSetStateParams,
     SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
     ShortcutSetParams, StateHookSetParams, UiShowParams, UiSurface, WorktreeCreateParams,
     WorktreeListParams, WorktreeReapParams,
@@ -350,6 +351,24 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
             }),
         );
     }
+    for (arguments, notify) in [
+        (&["claude-7"][..], true),
+        (&["claude-7", "--off"][..], false),
+    ] {
+        assert_fixture_command(
+            &[&["session", "notify-when-done"], arguments].concat(),
+            ControlCommand::SessionNotifyWhenDone(SessionNotifyWhenDoneParams {
+                session_id: "claude-7".to_owned(),
+                notify,
+            }),
+        );
+    }
+    assert_fixture_command(
+        &["session", "message-manager", "PR 7 is up"],
+        ControlCommand::SessionMessageManager(SessionMessageManagerParams {
+            text: "PR 7 is up".to_owned(),
+        }),
+    );
     assert_fixture_command(
         &["nudge", "Back to the review"],
         ControlCommand::NudgePost(NudgePostParams {

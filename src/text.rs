@@ -11,6 +11,24 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     value
 }
 
+/// The text as a Markdown quote, so it stands apart in a prompt.
+pub(crate) fn quote_comment(content: &str) -> String {
+    content
+        .trim()
+        .lines()
+        .map(|line| format!("> {line}").trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Pasted into a terminal, so nothing but newlines may steer it.
+pub(crate) fn strip_control_characters(prompt: &str) -> String {
+    prompt.replace(
+        |character: char| character.is_control() && character != '\n',
+        " ",
+    )
+}
+
 /// Removes the `<pasted_content id="…">` markers Claude Code logs around pasted
 /// text, keeping the text. Only a pair with the same id counts, so a marker
 /// that is itself part of a prompt stays.

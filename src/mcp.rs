@@ -320,6 +320,8 @@ impl<B: ControlBackend> McpServer<B> {
             "set_waiting_on_others" => {
                 ControlCommand::SessionSetWaitingOnOthers(parse_args(arguments)?)
             }
+            "notify_when_done" => ControlCommand::SessionNotifyWhenDone(parse_args(arguments)?),
+            "message_manager" => ControlCommand::SessionMessageManager(parse_args(arguments)?),
             _ => return Err(format!("unknown agtk tool: {name}")),
         };
         let value = self.backend.call(command)?;
@@ -646,7 +648,7 @@ fn server_info() -> Value {
 }
 
 fn server_instructions() -> &'static str {
-    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that."
+    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that. To hear when an agent you started is done, call notify_when_done with its session ID instead of polling it. When another agent started your session, message_manager sends that agent a result or a question."
 }
 
 fn error_code_name(code: crate::control::ErrorCode) -> &'static str {
@@ -1174,6 +1176,30 @@ fn tool_definitions() -> Vec<Value> {
                     ("reason", json!({"type":"string","maxLength":120})),
                 ],
                 &["sessionId"],
+            ),
+        ),
+        tool(
+            "notify_when_done",
+            "Hear when an agent is done",
+            "Ask to hear each time the agent in another session stops, such as one you started with launch_agent, so you do not have to poll it. Call it from your own agtk session, for each session you want to follow, and end your turn when you have nothing else to do. agtk then sends you a prompt that starts with \"agtk has news from other agents\" once you rest at your input box: the agent ended its turn, asks something, waits on others, exited, or its session was closed. An agent that still waits for agents it started itself is not done yet. It stays on for later turns of that agent, also when either session restarts; give notify false to turn it off. The result describes the session as it is now: when its state is already ready, idle or waiting, that stop is not sent to you, only the next one. notifiesWhenDone in list_sessions gives the sessions that hear about each one. Refused when that session already hears about yours.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    ("notify", json!({"type":"boolean","default":true})),
+                ],
+                &["sessionId"],
+            ),
+        ),
+        tool(
+            "message_manager",
+            "Message the agent that started you",
+            "Send a message to the agent that started your session through agtk, such as a result it needs or a question only it can answer. At most 4000 characters. agtk keeps it until that agent rests at its input box, so it never interrupts a turn or mixes with what the user types there; it can take a while when that agent is busy. When you cannot go on without the answer, end your turn after it and report set_waiting_on_others; the answer comes in as a prompt. Refused when no agent started your session or that session is closed: then tell the user instead. The result gives the managerId, managerName and managerState.",
+            schema(
+                &[(
+                    "text",
+                    json!({"type":"string","minLength":1,"maxLength":4000}),
+                )],
+                &["text"],
             ),
         ),
     ]

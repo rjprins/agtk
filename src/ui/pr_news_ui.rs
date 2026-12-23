@@ -186,13 +186,19 @@ impl Workspace {
     }
 }
 
+/// Whether the session's state has lasted, so a turn that goes on after all is
+/// no longer likely.
+pub(super) fn has_rested(record: &SessionRecord, now: u64) -> bool {
+    now.saturating_sub(status_ui::state_since(record)) >= REST_BEFORE_NEWS_MILLIS
+}
+
 /// Whether the agent rests at its input box, with nothing in it that the user
 /// is typing. A suggested prompt in the box looks the same as a draft, so only
 /// text the user typed holds the news back.
-fn takes_news(session: &SessionView) -> bool {
+pub(super) fn takes_news(session: &SessionView) -> bool {
     let record = &session.record;
     let rests = matches!(record.state, SessionState::Ready | SessionState::Idle)
-        && now_millis().saturating_sub(status_ui::state_since(record)) >= REST_BEFORE_NEWS_MILLIS;
+        && has_rested(record, now_millis());
     if !rests || record.is_parked() || session.control.is_none() {
         return false;
     }

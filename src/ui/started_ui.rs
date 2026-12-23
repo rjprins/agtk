@@ -73,6 +73,10 @@ impl Workspace {
                 .insert(replaced.to_owned(), record.id.clone());
             self.pr_news.borrow_mut().move_session(replaced, &record.id);
             self.save_pr_news();
+            self.agent_news
+                .borrow_mut()
+                .move_session(replaced, &record.id);
+            self.save_agent_news();
         }
         let relaunched = self.relaunched_sessions.borrow();
         let mut moved = Vec::new();

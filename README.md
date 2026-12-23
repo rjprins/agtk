@@ -75,7 +75,7 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 
 ### Script it, or let agents drive it
 
-- `agtkctl` and an MCP server control sessions, terminal text, diffs, worktrees, pull requests, the brief and screenshots of the window. Agents can start other agents and watch them. Both use a local socket. Nothing listens on the network.
+- `agtkctl` and an MCP server control sessions, terminal text, diffs, worktrees, pull requests, the brief and screenshots of the window. Agents can start other agents, hear when they are done, and get messages from them. See [Managers](#managers). Both use a local socket. Nothing listens on the network.
 - A state hook runs your command when an agent becomes ready or waiting. See [State hook](#state-hook).
 - The installer adds the MCP server to Claude Code, Codex and Antigravity CLI.
 
@@ -487,7 +487,20 @@ Sessions that agtk starts run outside any sandbox the agent has. An agent with t
 
 The tools cover sessions, parking, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
 
-`list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId`, `pinnedSessionId`, the session in the side panel, or null, and `focusMode`. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. Together with the [state hook](#state-hook), a supervising agent hears about a finished turn right away and reads what it said.
+`list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId`, `pinnedSessionId`, the session in the side panel, or null, and `focusMode`. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. An agent that supervises others hears about a finished turn with [`notify_when_done`](#managers), and a script with the [state hook](#state-hook).
+
+### Managers
+
+An agent can start other agents with `launch_agent` and give them work, as a manager. agtk does not hand out work itself; it passes on the news between them.
+
+- The manager calls `notify_when_done` with the ID of a session it wants to hear about, and again with `notify: false` to turn that off. It is off until the manager asks for it.
+- agtk then sends the manager a prompt each time that agent stops: it ended its turn, asks something, reports that it waits on others, exited, or its session was closed. Each stop is sent once. An agent that still waits for agents it started itself has not stopped, and neither has a parked one.
+- The other way round, an agent calls `message_manager` with a text of at most 4000 characters. It goes to the agent that started its session.
+- agtk sends the prompt once the manager has rested for five seconds with its input box on screen, and with nothing in it that you typed. News from several agents goes in one prompt. A message waits up to fifteen seconds for the end of its sender's turn, when the manager follows that agent, so that both arrive together.
+- Both keep working when agtk or one of the sessions restarts.
+- Two agents cannot follow each other, directly or through others, because they would wake each other without end.
+- `list_sessions` and `agtkctl state` give `notifiesWhenDone` for each session: the sessions that hear about it.
+- `agtkctl session notify-when-done SESSION_ID`, with `--off` to stop, and `agtkctl session message-manager TEXT` do the same from a command an agent runs. They act for the session they run in.
 
 ### Daily brief
 

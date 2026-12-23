@@ -226,6 +226,8 @@ impl Workspace {
                     azure_ui::SENT_PR_COMMENTS_PREFERENCE,
                 )?;
                 let pr_news = store.preference_or_default(pr_news_ui::PR_NEWS_PREFERENCE)?;
+                let agent_news =
+                    store.preference_or_default(agent_news_ui::AGENT_NEWS_PREFERENCE)?;
                 let claude_presets = store
                     .preference("claudeModelPresets")?
                     .map(crate::claude_presets::ClaudePresetPreferences::from_value_lossy)
@@ -384,7 +386,7 @@ impl Workspace {
                     quick_launch,
                     pr_preferences,
                     session_pr_cache,
-                    (sent_pr_comments, pr_news),
+                    (sent_pr_comments, pr_news, agent_news),
                     (claude_presets, claude_defaults),
                     brief,
                     brief_hidden_expanded,
@@ -422,7 +424,7 @@ impl Workspace {
                     quick_launch,
                     pr_preferences,
                     session_pr_cache,
-                    (sent_pr_comments, pr_news),
+                    (sent_pr_comments, pr_news, agent_news),
                     (claude_presets, claude_defaults),
                     brief,
                     brief_hidden_expanded,
@@ -464,6 +466,7 @@ impl Workspace {
                     *workspace.session_pr_cache.borrow_mut() = session_pr_cache;
                     *workspace.sent_pr_comments.borrow_mut() = sent_pr_comments;
                     *workspace.pr_news.borrow_mut() = pr_news;
+                    *workspace.agent_news.borrow_mut() = agent_news;
                     workspace.update_pr_indicator();
                     workspace.load_claude_presets(claude_presets);
                     workspace.load_claude_defaults(claude_defaults);

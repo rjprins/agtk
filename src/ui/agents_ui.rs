@@ -900,6 +900,8 @@ impl Workspace {
             ControlCommand::SessionSetWaitingOnOthers(params) => {
                 self.set_waiting_on_others(params, pending);
             }
+            ControlCommand::SessionNotifyWhenDone(params) => self.notify_when_done(params, pending),
+            ControlCommand::SessionMessageManager(params) => self.message_manager(params, pending),
             _ => unreachable!("caller filters agent commands"),
         }
     }

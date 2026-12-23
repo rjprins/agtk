@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AzurePr, PrVote, quote_comment, strip_control_characters, thread_heading};
+use super::{AzurePr, PrVote, thread_heading};
+use crate::text::{quote_comment, strip_control_characters};
 
 /// More comments than these are counted, not quoted.
 const MAX_COMMENTS: usize = 10;

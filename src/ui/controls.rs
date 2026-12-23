@@ -192,6 +192,8 @@ impl Workspace {
                 | ControlCommand::AgentRestore(_)
                 | ControlCommand::SessionSetState(_)
                 | ControlCommand::SessionSetWaitingOnOthers(_)
+                | ControlCommand::SessionNotifyWhenDone(_)
+                | ControlCommand::SessionMessageManager(_)
         ) {
             self.handle_agent_control(pending);
             return;
@@ -199,7 +201,9 @@ impl Workspace {
         if let ControlCommand::SessionClose(params) = &pending.request.command
             && self.sessions.borrow().contains_key(&params.session_id)
         {
-            self.stop_session(&params.session_id.clone(), Some(pending));
+            let session_id = params.session_id.clone();
+            self.forget_closed_by(&session_id, &pending);
+            self.stop_session(&session_id, Some(pending));
             return;
         }
         if let ControlCommand::SessionRestart(params) = &pending.request.command
@@ -497,6 +501,8 @@ impl Workspace {
             | ControlCommand::AgentRestore(_)
             | ControlCommand::SessionSetState(_)
             | ControlCommand::SessionSetWaitingOnOthers(_)
+            | ControlCommand::SessionNotifyWhenDone(_)
+            | ControlCommand::SessionMessageManager(_)
             | ControlCommand::SessionOpenMagit(_)
             | ControlCommand::SessionOpenBranchReview(_) => {
                 unreachable!("asynchronous command handled above")

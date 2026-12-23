@@ -28,6 +28,7 @@ impl Workspace {
                 waiting_since: session.record.waiting_since,
                 started_by: session.record.started_by.clone(),
                 waiting_on_others: waiting_on_others.remove(id),
+                notifies_when_done: self.agent_listeners(id),
             })
             .collect::<Vec<_>>();
         sessions.sort_by(|left, right| (left.position, &left.id).cmp(&(right.position, &right.id)));
@@ -94,6 +95,7 @@ impl Workspace {
             waiting_since: session.record.waiting_since,
             started_by: session.record.started_by.clone(),
             waiting_on_others: self.waiting_on_others_summaries().remove(id),
+            notifies_when_done: self.agent_listeners(id),
         })
     }
 

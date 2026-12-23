@@ -42,6 +42,7 @@ use crate::shortcuts::{ShortcutAction, ShortcutPreferences};
 use crate::state_hook::StateHookPreferences;
 use crate::terminal_text::{bounded_terminal_text, copyable_selection};
 
+mod agent_news_ui;
 mod agents_ui;
 mod appearance_ui;
 mod azure_ui;
@@ -258,6 +259,8 @@ struct Workspace {
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
     /// News on the user's own PRs for the agents that work on them.
     pr_news: Rc<RefCell<crate::azure::PrNewsTracker>>,
+    /// What agents hear about the ones they follow or started.
+    agent_news: Rc<RefCell<crate::agent_news::AgentNews>>,
     /// Prompts waiting for their agent to rest, by session.
     /// When each agent was last restarted for a CLI update, so the poll asks once
     /// and only tries again if that restart was skipped.
@@ -328,6 +331,7 @@ struct SharedState {
     relaunched_sessions: Rc<RefCell<HashMap<String, String>>>,
     sent_pr_comments: Rc<RefCell<BTreeSet<(u64, u64, u64)>>>,
     pr_news: Rc<RefCell<crate::azure::PrNewsTracker>>,
+    agent_news: Rc<RefCell<crate::agent_news::AgentNews>>,
     update_restarts: Rc<RefCell<HashMap<String, u64>>>,
     claude_presets: Rc<RefCell<ClaudePresetPreferences>>,
     claude_defaults: Rc<RefCell<crate::claude_defaults::ClaudeDefaults>>,
@@ -380,6 +384,7 @@ impl SharedState {
             relaunched_sessions: Rc::default(),
             sent_pr_comments: Rc::default(),
             pr_news: Rc::default(),
+            agent_news: Rc::default(),
             update_restarts: Rc::default(),
             claude_presets: Rc::default(),
             claude_defaults: Rc::default(),
@@ -428,6 +433,7 @@ impl SharedState {
             relaunched_sessions: workspace.relaunched_sessions.clone(),
             sent_pr_comments: workspace.sent_pr_comments.clone(),
             pr_news: workspace.pr_news.clone(),
+            agent_news: workspace.agent_news.clone(),
             update_restarts: workspace.update_restarts.clone(),
             claude_presets: workspace.claude_presets.clone(),
             claude_defaults: workspace.claude_defaults.clone(),
@@ -970,6 +976,7 @@ fn build_window(shared: SharedState) -> Workspace {
         relaunched_sessions: shared.relaunched_sessions,
         sent_pr_comments: shared.sent_pr_comments,
         pr_news: shared.pr_news,
+        agent_news: shared.agent_news,
         update_restarts: shared.update_restarts,
         claude_presets: shared.claude_presets,
         claude_defaults: shared.claude_defaults,

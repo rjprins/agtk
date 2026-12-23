@@ -212,6 +212,16 @@ fn every_core_method_decodes_to_a_typed_command() {
             "SessionSetWaitingOnOthers",
         ),
         (
+            "session.notify_when_done",
+            r#"{"sessionId":"claude-1","notify":false}"#,
+            "SessionNotifyWhenDone",
+        ),
+        (
+            "session.message_manager",
+            r#"{"text":"PR 7 is up"}"#,
+            "SessionMessageManager",
+        ),
+        (
             "session.create",
             r#"{"kind":"custom","command":"printf","args":["hello"],"cwd":"/tmp","name":"Probe"}"#,
             "SessionCreate",
@@ -855,6 +865,23 @@ fn a_nudge_needs_a_short_text() {
             ErrorCode::InvalidParams,
             "{invalid}"
         );
+    }
+}
+
+#[test]
+fn a_message_to_a_manager_has_text_and_a_limit() {
+    let decode = |text: &str| {
+        let request = serde_json::json!({
+            "version": 1,
+            "id": "agent",
+            "method": "session.message_manager",
+            "params": {"text": text},
+        });
+        decode_request(request.to_string().as_bytes())
+    };
+    assert!(decode(&"é".repeat(4_000)).is_ok());
+    for refused in ["", " \n ", &"x".repeat(4_001)] {
+        assert_eq!(decode(refused).unwrap_err().code, ErrorCode::InvalidParams);
     }
 }
 

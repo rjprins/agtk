@@ -28,6 +28,7 @@ impl Workspace {
         glib::timeout_add_local(Duration::from_secs(1), move || {
             workspace.refresh_agent_states();
             workspace.deliver_pr_news();
+            workspace.deliver_agent_news();
             workspace.restart_updated_agents();
             workspace.follow_prompt_logs();
             workspace.settle_queue();
@@ -277,6 +278,9 @@ impl Workspace {
             session.record.state_changed_at = now;
             (session.record.clone(), previous)
         };
+        if next == SessionState::Busy {
+            self.note_agent_work(id);
+        }
         self.apply_session_state(id);
         self.refresh_queue();
         self.run_state_hook(StateChange {

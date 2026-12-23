@@ -29,6 +29,8 @@ const MAX_VISITS: u32 = 1_000;
 const MAX_NUDGE_CHARS: usize = 300;
 /// What a session waits for is one line on its row.
 const MAX_WAIT_REASON_CHARS: usize = 120;
+/// A message to a manager is a report or a question, not a document.
+const MAX_MANAGER_MESSAGE_CHARS: usize = 4_000;
 /// More sessions than anyone works on at once, and fewer than a request allows.
 const MAX_FOCUS_SESSIONS: usize = 200;
 
@@ -113,6 +115,10 @@ pub enum ControlCommand {
     SessionSetState(SessionSetStateParams),
     /// An agent's report that it waits on others, or no longer does.
     SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
+    /// The calling agent wants to hear when the session's agent stops, or no longer.
+    SessionNotifyWhenDone(SessionNotifyWhenDoneParams),
+    /// Text for the agent that started the calling one.
+    SessionMessageManager(SessionMessageManagerParams),
     SessionOpenMagit(SessionIdParams),
     SessionOpenBranchReview(SessionIdParams),
 }
@@ -395,6 +401,21 @@ pub struct SessionSetWaitingOnOthersParams {
     /// What the session waits for, as one short line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionNotifyWhenDoneParams {
+    pub session_id: String,
+    /// False turns it off again.
+    #[serde(default = "default_true")]
+    pub notify: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionMessageManagerParams {
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -810,6 +831,21 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             }
             ControlCommand::SessionSetWaitingOnOthers(params)
         }
+        "session.notify_when_done" => {
+            let params: SessionNotifyWhenDoneParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            ControlCommand::SessionNotifyWhenDone(params)
+        }
+        "session.message_manager" => {
+            let params: SessionMessageManagerParams = decode_params(wire.params)?;
+            if params.text.trim().is_empty() {
+                return Err(invalid_params("text is empty"));
+            }
+            if params.text.chars().count() > MAX_MANAGER_MESSAGE_CHARS {
+                return Err(invalid_params("text is longer than 4000 characters"));
+            }
+            ControlCommand::SessionMessageManager(params)
+        }
         "session.restart" => ControlCommand::SessionRestart(decode_session_params(wire.params)?),
         "session.fork" => ControlCommand::SessionFork(decode_session_params(wire.params)?),
         "session.park" => ControlCommand::SessionPark(decode_session_params(wire.params)?),
@@ -957,6 +993,8 @@ impl ControlCommand {
             Self::SessionUnpark(_) => "session.unpark",
             Self::SessionSetState(_) => "session.set_state",
             Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
+            Self::SessionNotifyWhenDone(_) => "session.notify_when_done",
+            Self::SessionMessageManager(_) => "session.message_manager",
             Self::SessionOpenMagit(_) => "session.open_magit",
             Self::SessionOpenBranchReview(_) => "session.open_branch_review",
         }
@@ -1026,6 +1064,12 @@ impl ControlCommand {
                 "session.set_waiting_on_others",
                 serde_json::to_value(params)?,
             )),
+            Self::SessionNotifyWhenDone(params) => {
+                Ok(("session.notify_when_done", serde_json::to_value(params)?))
+            }
+            Self::SessionMessageManager(params) => {
+                Ok(("session.message_manager", serde_json::to_value(params)?))
+            }
             Self::SessionOpenMagit(params) => {
                 Ok(("session.open_magit", serde_json::to_value(params)?))
             }

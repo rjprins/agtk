@@ -6,8 +6,8 @@ use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams,
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
     NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
-    WorktreeCreateParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionSetWaitingOnOthersParams,
+    SessionVisitsParams, SetSessionWorktreeParams, WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -103,6 +103,8 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "capture_ui",
             "set_session_state",
             "set_waiting_on_others",
+            "notify_when_done",
+            "message_manager",
         ]
     );
 }
@@ -342,6 +344,45 @@ fn reporting_a_wait_on_others_maps_to_the_typed_local_control_protocol() {
             report(true, None),
             report(true, Some("review of PR 7")),
             report(false, None),
+        ]
+    );
+}
+
+#[test]
+fn following_an_agent_and_messaging_a_manager_map_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, name, arguments) in [
+        (8, "notify_when_done", json!({"sessionId":"claude-1"})),
+        (
+            9,
+            "notify_when_done",
+            json!({"sessionId":"claude-1","notify":false}),
+        ),
+        (10, "message_manager", json!({"text":"PR 7 is up"})),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let follow = |notify| {
+        ControlCommand::SessionNotifyWhenDone(SessionNotifyWhenDoneParams {
+            session_id: "claude-1".to_owned(),
+            notify,
+        })
+    };
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            follow(true),
+            follow(false),
+            ControlCommand::SessionMessageManager(SessionMessageManagerParams {
+                text: "PR 7 is up".to_owned(),
+            }),
         ]
     );
 }

@@ -117,6 +117,8 @@ pub struct SessionSummary {
     /// The agent's own report that it waits on others, until it gets new work
     /// or its pull request has news.
     pub waiting_on_others: Option<WaitingOnOthersSummary>,
+    /// The sessions whose agents hear when this one's agent stops.
+    pub notifies_when_done: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
