@@ -2070,6 +2070,54 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn news_reaches_a_fullscreen_agent_whose_page_is_showing() {
+    let app = App::new();
+    // Draws on the alternate screen, as Claude Code does in fullscreen. Lines that
+    // scroll off there are gone, so its rows no longer count from zero.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\033[?1049h'\nseq 1 200\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let manager = app.request("session.create", json!({"kind":"claude","name":"manager"}));
+    let manager = manager["id"].as_str().unwrap().to_owned();
+    let created = app.request_body_from(
+        Some(&manager),
+        "session.create",
+        json!({"kind":"claude","name":"worker"}),
+    );
+    let ResponseBody::Success(worker) = created else {
+        panic!("{created:?}");
+    };
+    app.request("session.select", json!({"sessionId":manager}));
+    app.request(
+        "session.set_state",
+        json!({"sessionId":manager,"state":"idle"}),
+    );
+    let sent = app.request_body_from(
+        worker["id"].as_str(),
+        "session.message_manager",
+        json!({"text":"Red or blue?"}),
+    );
+    assert!(matches!(sent, ResponseBody::Success(_)), "{sent:?}");
+    // Longer than the manager has to rest.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let text = app.request("session.get_text", json!({"sessionId":manager,"lines":200}));
+        if text["text"]
+            .as_str()
+            .unwrap()
+            .contains("GOT[> Red or blue?]")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no message in {text}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     let mut app = App::new();
     // Shows an input box, as Claude Code does, and echoes what it is sent.
