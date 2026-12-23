@@ -363,7 +363,7 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 | Search open file or diff | `Ctrl+F` |
 | Increase or decrease font size | `Ctrl++` or `Ctrl+-` |
 
-Session navigation shortcuts skip sessions in collapsed projects. Next and previous session also skip the [pinned session](#pinned-session).
+The shortcuts for the next, previous and last visited session skip sessions in collapsed projects. The one for the next session waiting on you does not, so you don't miss an agent there. Next and previous session also skip the [pinned session](#pinned-session).
 
 The Claude preset shortcut opens a chooser for the selected Claude session. Press the shortcut again to move to the next preset, Enter to apply it, and Escape to cancel. Apply a preset only when Claude is at an empty prompt.
 
@@ -581,10 +581,11 @@ The script needs `mutter` and `sqlite3`. It starts a private headless compositor
 
 To update the screenshots in this README, run `scripts/readme-screenshots.sh`. It needs `mutter`, `sqlite3` and `jq`. It uses demo projects and fake agents and writes the pictures to `docs/screenshots`.
 
-The UI tests use the same kind of compositor. Start one, then run:
+The UI tests use the same kind of compositor. This runs all of them, spread over four compositors at once, or only those whose name contains one of the words you give:
 
 ```sh
-AGTK_TEST_DISPLAY=$XDG_RUNTIME_DIR/DISPLAY_NAME cargo test --test native_ui -- --ignored --test-threads=1
+scripts/test-native-ui.sh
+scripts/test-native-ui.sh pinned focus_mode
 ```
 
 Run `scripts/test-image-viewer.sh` to check image rendering, sizing, errors, and file switching in a private WebKit window. For a screenshot, run `AGTK_DIFF_IMAGE=/absolute/path/to/image.png scripts/diff-viewer-preview.sh`. `AGTK_DIFF_MARKDOWN=diff scripts/diff-viewer-preview.sh` captures the Markdown preview of a diff.

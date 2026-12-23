@@ -1,5 +1,5 @@
 //! Run against a private compositor, never the user's display:
-//! AGTK_TEST_DISPLAY=/absolute/path/to/wayland-socket cargo test --test native_ui -- --ignored
+//! scripts/test-native-ui.sh [NAME...]
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -76,6 +76,22 @@ impl App {
             paths,
             child: None,
         };
+        app.start();
+        app
+    }
+
+    /// An app whose maximized window starts at (0, 0), so that its coordinates
+    /// are the pointer's on a screen of any size.
+    fn maximized() -> Self {
+        let mut app = Self::new();
+        app.stop();
+        Store::open(&app.paths.database())
+            .unwrap()
+            .set_preference(
+                "windowSize",
+                &json!({"width":1000,"height":700,"maximized":true}),
+            )
+            .unwrap();
         app.start();
         app
     }
@@ -448,6 +464,8 @@ fn workspace_inspection_preserves_two_pane_tui_structure() {
     assert_eq!(
         launch_child_ids,
         [
+            "launch-pr-branch",
+            "launch-review",
             "launch-existing-worktree",
             "launch-project-input",
             "launch-worktree-input",
@@ -616,26 +634,32 @@ fn status_bar_follows_the_terminal_and_selected_conversation() {
             let root = &inspection["root"];
             let session = find(root, "session-usage").unwrap();
             if session["label"].as_str().unwrap().contains("1.2k tokens") {
-                assert!(session["label"].as_str().unwrap().contains("75% left"));
+                assert_eq!(find(root, "context-usage").unwrap()["label"], "25%");
                 let bounds = |name| find(root, name).unwrap()["bounds"].clone();
                 let terminal = bounds("terminal-pane");
                 let account = bounds("account-usage");
                 let system = bounds("system-usage");
+                // The usage and the buttons after it are centered as one group.
+                let left = |b: &Value| b["x"].as_f64().unwrap();
+                let right = |b: &Value| left(b) + b["width"].as_f64().unwrap();
                 let session = bounds("session-usage");
-                let center =
-                    |b: &Value| b["x"].as_f64().unwrap() + b["width"].as_f64().unwrap() / 2.0;
+                let group_right = [
+                    "claude-model",
+                    "claude-effort",
+                    "reader-toggle",
+                    "share-clipboard",
+                ]
+                .into_iter()
+                .filter(|name| find(root, name).unwrap()["isVisible"] == true)
+                .map(|name| right(&bounds(name)))
+                .fold(right(&session), f64::max);
+                let center = (left(&session) + group_right) / 2.0;
                 assert!(
-                    (center(&terminal) - center(&session)).abs() <= 2.0,
-                    "{terminal} {session}"
+                    ((left(&terminal) + right(&terminal)) / 2.0 - center).abs() <= 2.0,
+                    "{terminal} {session} {group_right}"
                 );
-                assert!(
-                    account["x"].as_f64().unwrap() + account["width"].as_f64().unwrap()
-                        <= session["x"].as_f64().unwrap()
-                );
-                assert!(
-                    session["x"].as_f64().unwrap() + session["width"].as_f64().unwrap()
-                        <= system["x"].as_f64().unwrap()
-                );
+                assert!(right(&account) <= left(&session));
+                assert!(group_right <= left(&system));
                 break;
             }
             assert!(Instant::now() < deadline, "usage did not appear: {session}");
@@ -865,7 +889,7 @@ fn ctrl_scroll_resizes_each_surface_independently() {
         std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
         std::env::var("AGTK_TEST_BUS").unwrap()
     );
-    let mut app = App::new();
+    let mut app = App::maximized();
     let project = app.directory.path().join("viewer-project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("sample.rs"), "fn before() {}\n").unwrap();
@@ -1251,7 +1275,13 @@ fn claude_model_presets_are_exact_provider_only_and_durable() {
     app.wait_text(&id, "__RESTORE_ARGS_--settings_");
 
     let inspection = app.request("ui.inspect", json!({}));
-    let claude_model = inspection["root"]["children"][0]["children"][3]["children"]
+    let status_bar = inspection["root"]["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "status-bar")
+        .unwrap();
+    let claude_model = status_bar["children"]
         .as_array()
         .unwrap()
         .iter()
@@ -2716,7 +2746,7 @@ fn shortcut_overrides_are_validated_and_survive_ui_restart() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
-fn ready_session_navigation_skips_collapsed_projects() {
+fn next_goes_to_every_waiting_session_also_in_collapsed_projects() {
     let app = App::new();
     let hidden_project = app.directory.path().join("hidden");
     let hidden_worktree = app.directory.path().join("hidden-worktree");
@@ -2738,7 +2768,7 @@ fn ready_session_navigation_skips_collapsed_projects() {
         id
     };
     let hidden_ready = agent(&hidden_project, &hidden_project, "ready");
-    agent(&hidden_worktree, &hidden_project, "waiting");
+    let hidden_waiting = agent(&hidden_worktree, &hidden_project, "waiting");
     let visible_ready = agent(app.directory.path(), app.directory.path(), "ready");
     let visible_waiting = agent(app.directory.path(), app.directory.path(), "waiting");
     let idle = agent(app.directory.path(), app.directory.path(), "idle");
@@ -2748,33 +2778,21 @@ fn ready_session_navigation_skips_collapsed_projects() {
     );
     app.request("session.select", json!({"sessionId":idle}));
 
-    for expected in [&visible_ready, &visible_waiting, &visible_ready] {
+    // The one that waits longest first; after the last it starts over.
+    for expected in [
+        &hidden_ready,
+        &hidden_waiting,
+        &visible_ready,
+        &visible_waiting,
+        &idle,
+        &hidden_ready,
+    ] {
         app.activate_action("next-ready-session");
         assert_eq!(
             app.request("app.get_state", json!({}))["selectedSessionId"],
             expected.as_str()
         );
     }
-
-    app.request(
-        "project.set",
-        json!({"root":app.directory.path(),"isCollapsed":true}),
-    );
-    app.activate_action("next-ready-session");
-    assert_eq!(
-        app.request("app.get_state", json!({}))["selectedSessionId"],
-        visible_ready
-    );
-
-    app.request(
-        "project.set",
-        json!({"root":hidden_project,"isCollapsed":false}),
-    );
-    app.activate_action("next-ready-session");
-    assert_eq!(
-        app.request("app.get_state", json!({}))["selectedSessionId"],
-        hidden_ready
-    );
 }
 
 #[test]
@@ -3530,13 +3548,16 @@ fn an_exited_agent_offers_to_resume_its_reported_conversation() {
 #[ignore = "requires a private display"]
 fn a_restarted_agent_resumes_its_conversation_in_the_same_place() {
     let app = App::new();
+    // A script, because Codex has a `-c` of its own, which a restart keeps.
+    let script = app.directory.path().join("ready.sh");
+    std::fs::write(&script, "printf '__READY__\\n'; read line\n").unwrap();
     let agent = |name: &str| {
         let session = app.request(
             "session.create",
             json!({
                 "kind":"codex",
                 "command":"/bin/sh",
-                "args":["-c","printf '__READY__\\n'; read line"],
+                "args":[script],
                 "cwd":app.directory.path(),
                 "name":name
             }),
@@ -4266,7 +4287,7 @@ fn clicking_a_brief_row_marks_it_done_its_button_adds_a_comment_and_sessions_res
         std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
         std::env::var("AGTK_TEST_BUS").unwrap()
     );
-    let mut app = App::new();
+    let mut app = App::maximized();
     let items = json!([
         {"id":"todoist:7","section":"Tasks","text":"Renew passport"},
         {"id":"gmail:abc","section":"Waiting on you","text":"Reply to the landlord",
@@ -4777,7 +4798,7 @@ fn files_auto_reload_by_default_and_respect_the_global_preference() {
         call("NotifyPointerButton", Some((272_i32, true).to_variant()));
         call("NotifyPointerButton", Some((272_i32, false).to_variant()));
     };
-    let mut app = App::new();
+    let mut app = App::maximized();
     let project = app.directory.path().join("auto-reload-project");
     std::fs::create_dir_all(&project).unwrap();
     assert!(
@@ -5248,7 +5269,10 @@ fn focus_mode_shows_only_the_focus_set_until_it_is_exited() {
     let first = agent(&app, "first");
     let second = agent(&app, "second");
     let third = agent(&app, "third");
-    assert_eq!(focus(&app), json!({"active":false,"sessionIds":[]}));
+    assert_eq!(
+        focus(&app),
+        json!({"active":false,"sessionIds":[],"windowName":null})
+    );
     assert_eq!(banner(&app)["isVisible"], false);
     app.request("session.select", json!({"sessionId":second}));
 
@@ -6472,17 +6496,7 @@ fn a_session_the_user_resumes_gets_the_keyboard() {
         std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
         std::env::var("AGTK_TEST_BUS").unwrap()
     );
-    let mut app = App::new();
-    app.stop();
-    // Maximized, so window coordinates are pointer coordinates.
-    Store::open(&app.paths.database())
-        .unwrap()
-        .set_preference(
-            "windowSize",
-            &json!({"width":1000,"height":700,"maximized":true}),
-        )
-        .unwrap();
-    app.start();
+    let app = App::maximized();
     let create = |name: &str, kind: &str| {
         app.request(
             "session.create",

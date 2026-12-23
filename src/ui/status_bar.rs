@@ -169,6 +169,13 @@ impl ContextMeter {
     }
 }
 
+impl StatusBar {
+    /// How much of its context window the session has used, next to the ring.
+    pub fn context_label(&self) -> &gtk::Label {
+        &self.context.label
+    }
+}
+
 #[derive(Default)]
 struct Collector {
     previous_cpu: Option<CpuSample>,

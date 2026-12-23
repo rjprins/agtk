@@ -944,6 +944,19 @@ impl Workspace {
                 }),
             )
             .chain(std::iter::once({
+                let label = self.status_bar.context_label();
+                UiNode {
+                    id: "context-usage".to_owned(),
+                    role: "status".to_owned(),
+                    label: Some(label.text().to_string()),
+                    is_visible: label.is_visible(),
+                    is_enabled: true,
+                    is_selected: false,
+                    bounds: widget_bounds(label, &self.window),
+                    children: Vec::new(),
+                }
+            }))
+            .chain(std::iter::once({
                 let toggle = &self.status_bar.reader_toggle;
                 UiNode {
                     id: "reader-toggle".to_owned(),
