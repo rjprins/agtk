@@ -25,6 +25,11 @@ pub(super) struct Modal {
 
 type ResizeHandler = Box<dyn Fn(i32, i32)>;
 
+thread_local! {
+    /// The open dialogs, the last one opened on top.
+    static OPEN: RefCell<Vec<glib::WeakRef<adw::Window>>> = const { RefCell::new(Vec::new()) };
+}
+
 impl Modal {
     pub(super) fn new(
         parent: &adw::ApplicationWindow,
@@ -70,35 +75,7 @@ impl Modal {
         ));
         window.add_controller(escape);
 
-        // GTK redirects input blocked by modality to this window. Inspect the
-        // original surface so clicks in our own popovers still count as inside.
-        // Dismiss on release so neither half of the click reaches the workspace.
-        let outside_click = gtk::EventControllerLegacy::new();
-        outside_click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        outside_click.set_propagation_limit(gtk::PropagationLimit::None);
-        let closing = window.downgrade();
-        outside_click.connect_event(move |_, event| {
-            if !matches!(
-                event.event_type(),
-                gtk::gdk::EventType::ButtonRelease | gtk::gdk::EventType::TouchEnd
-            ) {
-                return glib::Propagation::Proceed;
-            }
-            let Some(window) = closing.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let outside = event
-                .surface()
-                .and_then(|surface| gtk::Native::for_surface(&surface))
-                .and_then(|native| native.root())
-                .is_some_and(|root| root != window);
-            if outside {
-                window.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        window.add_controller(outside_click);
+        dismiss_on_outside_click(&window);
 
         let modal = Self {
             window,
@@ -259,6 +236,56 @@ impl Modal {
             (f64::from(height) * SCREEN_SHARE) as i32,
         )
     }
+}
+
+/// Closes a dialog on a click in any other window of the app, one dialog per
+/// click. GTK's modality keeps such a click from the widgets there, and since
+/// 4.24 does not pass it on to the dialog either, so this listens to the
+/// surfaces of those windows. Clicks in a popover of the dialog's own go to the
+/// popover's surface.
+fn dismiss_on_outside_click(window: &adw::Window) {
+    let listening = RefCell::new(Vec::<(gtk::gdk::Surface, glib::SignalHandlerId)>::new());
+    window.connect_visible_notify(move |window| {
+        for (surface, handler) in listening.take() {
+            surface.disconnect(handler);
+        }
+        OPEN.with_borrow_mut(|open| {
+            open.retain(|other| other.upgrade().is_some_and(|other| other != *window));
+            if window.is_visible() {
+                open.push(window.downgrade());
+            }
+        });
+        if !window.is_visible() {
+            return;
+        }
+        let others = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter(|other| other != window.upcast_ref::<gtk::Widget>())
+            .filter_map(|other| other.downcast::<gtk::Window>().ok()?.surface());
+        for surface in others {
+            let dialog = window.downgrade();
+            // On release, so neither half of the click reaches the workspace.
+            let handler = surface.connect_event(move |_, event| {
+                let is_release = matches!(
+                    event.event_type(),
+                    gtk::gdk::EventType::ButtonRelease | gtk::gdk::EventType::TouchEnd
+                );
+                let Some(dialog) = dialog.upgrade().filter(|_| is_release) else {
+                    return false;
+                };
+                let is_top = OPEN.with_borrow(|open| {
+                    open.last()
+                        .and_then(glib::WeakRef::upgrade)
+                        .is_some_and(|top| top == dialog)
+                });
+                if is_top {
+                    dialog.close();
+                }
+                is_top
+            });
+            listening.borrow_mut().push((surface, handler));
+        }
+    });
 }
 
 fn scrolled_windows(root: &gtk::Widget) -> Vec<gtk::ScrolledWindow> {
