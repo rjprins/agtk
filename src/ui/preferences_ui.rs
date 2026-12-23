@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent_models::{self, CLAUDE_EFFORTS, CLAUDE_OWN_DEFAULT};
 use crate::appearance::{
-    DEFAULT_UI_FONT_SIZE, DEFAULT_VIEWER_FONT_SIZE, MAX_UI_FONT_SIZE, MAX_VIEWER_FONT_SIZE,
-    MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE,
+    DEFAULT_UI_FONT_SIZE, DEFAULT_VIEWER_FONT_SIZE, MAX_READER_FONT_SIZE, MAX_UI_FONT_SIZE,
+    MAX_VIEWER_FONT_SIZE, MIN_READER_FONT_SIZE, MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE,
 };
 use crate::claude_defaults::ClaudeDefaults;
 use crate::claude_presets::valid_model;
@@ -20,6 +20,7 @@ pub(super) struct PreferencesDialog {
     follow_system: adw::SwitchRow,
     font: adw::EntryRow,
     text_size: adw::SpinRow,
+    reader_text_size: adw::SpinRow,
     viewer_text_size: adw::SpinRow,
     suggest_replies: adw::SwitchRow,
     auto_advance: adw::SwitchRow,
@@ -77,6 +78,19 @@ impl PreferencesDialog {
             .build();
         let interface = adw::PreferencesGroup::builder().title("Interface").build();
         interface.add(&text_size);
+        let reader_text_size = adw::SpinRow::builder()
+            .title("Reader Text Size")
+            .subtitle("The reader view of a Claude session, independent of the interface")
+            .adjustment(&gtk::Adjustment::new(
+                f64::from(DEFAULT_UI_FONT_SIZE),
+                f64::from(MIN_READER_FONT_SIZE),
+                f64::from(MAX_READER_FONT_SIZE),
+                1.0,
+                1.0,
+                0.0,
+            ))
+            .build();
+        interface.add(&reader_text_size);
         let viewer_text_size = adw::SpinRow::builder()
             .title("File and Diff Text Size")
             .subtitle("Shared by file and diff tabs, independent of terminal text")
@@ -228,6 +242,7 @@ impl PreferencesDialog {
             follow_system,
             font,
             text_size,
+            reader_text_size,
             viewer_text_size,
             suggest_replies,
             auto_advance,
@@ -317,6 +332,8 @@ impl PreferencesDialog {
         }
         self.text_size
             .set_value(f64::from(preferences.ui_font_size));
+        self.reader_text_size
+            .set_value(f64::from(preferences.reader_size()));
         self.viewer_text_size
             .set_value(f64::from(preferences.viewer_font_size));
         self.updating.set(false);
@@ -386,6 +403,22 @@ impl Workspace {
                 None,
             );
         });
+
+        let workspace = self.clone();
+        let updating = preferences.updating.clone();
+        preferences
+            .reader_text_size
+            .connect_value_notify(move |row| {
+                if !updating.get() {
+                    workspace.set_appearance(
+                        AppearanceSetParams {
+                            reader_font_size: Some(row.value().round() as u8),
+                            ..Default::default()
+                        },
+                        None,
+                    );
+                }
+            });
 
         let workspace = self.clone();
         let updating = preferences.updating.clone();

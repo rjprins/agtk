@@ -1815,6 +1815,12 @@ fn shell_command(code: &str) -> Option<String> {
     Some(lines.join("\n").trim().to_owned()).filter(|command| !command.is_empty())
 }
 
+/// Whether a widget is part of a reader view, its message box included.
+pub(super) fn is_in_reader(widget: &gtk::Widget) -> bool {
+    std::iter::successors(Some(widget.clone()), gtk::Widget::parent)
+        .any(|widget| widget.has_css_class("reader"))
+}
+
 /// The href of a link to a file found in the conversation, in the form
 /// `file_links::parse_link` reads back.
 pub(super) fn path_href(path: &str, line: Option<u32>, column: Option<u32>) -> String {

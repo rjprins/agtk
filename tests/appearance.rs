@@ -86,6 +86,26 @@ fn older_appearance_preferences_receive_default_ui_and_viewer_sizes() {
 }
 
 #[test]
+fn the_reader_starts_at_the_saved_ui_size_and_then_keeps_its_own() {
+    let saved_before: AppearancePreferences = serde_json::from_value(serde_json::json!({
+        "theme": "neutral",
+        "followSystem": false,
+        "font": "Monospace 11",
+        "uiFontSize": 15
+    }))
+    .expect("deserialize preferences saved before the reader had a size");
+    assert_eq!(saved_before.reader_size(), 15);
+
+    let mut preferences = saved_before.with_own_reader_size();
+    preferences.ui_font_size = 11;
+    let json = serde_json::to_value(&preferences).unwrap();
+    let reloaded = serde_json::from_value::<AppearancePreferences>(json)
+        .unwrap()
+        .with_own_reader_size();
+    assert_eq!(reloaded.reader_size(), 15);
+}
+
+#[test]
 fn the_pinned_panel_has_no_font_size_of_its_own_until_one_is_set() {
     assert_eq!(AppearancePreferences::default().pinned_font_size, None);
     let saved_before: AppearancePreferences = serde_json::from_value(serde_json::json!({

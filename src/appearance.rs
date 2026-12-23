@@ -6,6 +6,8 @@ pub const MAX_UI_FONT_SIZE: u8 = 24;
 pub const DEFAULT_VIEWER_FONT_SIZE: u8 = 11;
 pub const MIN_VIEWER_FONT_SIZE: u8 = 8;
 pub const MAX_VIEWER_FONT_SIZE: u8 = 48;
+pub const MIN_READER_FONT_SIZE: u8 = 9;
+pub const MAX_READER_FONT_SIZE: u8 = 32;
 /// The point sizes a terminal font can be scrolled to.
 pub const MIN_TERMINAL_FONT_SIZE: u8 = 6;
 pub const MAX_TERMINAL_FONT_SIZE: u8 = 32;
@@ -54,6 +56,10 @@ pub struct AppearancePreferences {
     pub font: String,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: u8,
+    /// The text size of the reader view, on the scale of `ui_font_size`. None
+    /// in settings from before the reader had its own: it starts at the UI size.
+    #[serde(default)]
+    pub reader_font_size: Option<u8>,
     #[serde(default = "default_viewer_font_size")]
     pub viewer_font_size: u8,
     /// The point size of the terminal in the pinned session's panel. None
@@ -69,9 +75,25 @@ impl Default for AppearancePreferences {
             follow_system: true,
             font: "Monospace 11".to_owned(),
             ui_font_size: DEFAULT_UI_FONT_SIZE,
+            reader_font_size: None,
             viewer_font_size: DEFAULT_VIEWER_FONT_SIZE,
             pinned_font_size: None,
         }
+    }
+}
+
+impl AppearancePreferences {
+    /// The reader's text size.
+    #[must_use]
+    pub fn reader_size(&self) -> u8 {
+        self.reader_font_size.unwrap_or(self.ui_font_size)
+    }
+
+    /// Gives the reader a size of its own, so the UI size no longer moves it.
+    #[must_use]
+    pub fn with_own_reader_size(mut self) -> Self {
+        self.reader_font_size = Some(self.reader_size());
+        self
     }
 }
 

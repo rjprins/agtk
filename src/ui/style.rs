@@ -19,19 +19,21 @@ impl ChromeStyle {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         let style = Self { provider };
-        style.apply(DEFAULT_UI_FONT_SIZE, None);
+        style.apply(DEFAULT_UI_FONT_SIZE, DEFAULT_UI_FONT_SIZE, None);
         style
     }
 
     /// Ctrl+plus and Ctrl+minus scale the system font rather than replacing it.
-    pub(super) fn apply(&self, font_size: u8, palette: Option<ChromePalette>) {
+    /// The reader view scales it too, by its own size: a rem is the system font's.
+    pub(super) fn apply(&self, font_size: u8, reader_size: u8, palette: Option<ChromePalette>) {
         let percent = u32::from(font_size) * 100 / u32::from(DEFAULT_UI_FONT_SIZE);
+        let reader = f64::from(reader_size) / f64::from(DEFAULT_UI_FONT_SIZE);
         let icon = 16 * percent / 100;
         let colors = palette
             .map(|palette| palette_css(&palette))
             .unwrap_or_default();
         self.provider.load_from_string(&format!(
-            "window {{ font-size: {percent}%; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{colors}{CHROME_CSS}"
+            "window {{ font-size: {percent}%; }}\n.reader {{ font-size: {reader:.3}rem; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{colors}{CHROME_CSS}"
         ));
     }
 }

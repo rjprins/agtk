@@ -1,13 +1,15 @@
 use super::*;
 use crate::appearance::{
-    MAX_TERMINAL_FONT_SIZE, MAX_UI_FONT_SIZE, MAX_VIEWER_FONT_SIZE, MIN_TERMINAL_FONT_SIZE,
-    MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE, clamp_ui_font_size, forced_darkness,
-    resolve_system_theme, theme,
+    MAX_READER_FONT_SIZE, MAX_TERMINAL_FONT_SIZE, MAX_UI_FONT_SIZE, MAX_VIEWER_FONT_SIZE,
+    MIN_READER_FONT_SIZE, MIN_TERMINAL_FONT_SIZE, MIN_UI_FONT_SIZE, MIN_VIEWER_FONT_SIZE,
+    clamp_ui_font_size, forced_darkness, resolve_system_theme, theme,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FontSurface {
     Ui,
+    /// The reader view of a Claude session.
+    Reader,
     Terminal,
     /// The terminal in the pinned session's panel, which has a size of its own.
     Pinned,
@@ -17,7 +19,7 @@ enum FontSurface {
 
 impl Workspace {
     pub(super) fn load_appearance(&self, preferences: AppearancePreferences) {
-        *self.appearance.borrow_mut() = preferences;
+        *self.appearance.borrow_mut() = preferences.with_own_reader_size();
         self.apply_appearance();
     }
 
@@ -60,6 +62,18 @@ impl Workspace {
         }
 
         if update
+            .reader_font_size
+            .is_some_and(|size| !(MIN_READER_FONT_SIZE..=MAX_READER_FONT_SIZE).contains(&size))
+        {
+            self.report_failure(
+                pending,
+                ErrorCode::InvalidParams,
+                "Reader font size is invalid",
+                "use a reader font size between 9 and 32".to_owned(),
+            );
+            return;
+        }
+        if update
             .viewer_font_size
             .is_some_and(|size| !(MIN_VIEWER_FONT_SIZE..=MAX_VIEWER_FONT_SIZE).contains(&size))
         {
@@ -95,6 +109,9 @@ impl Workspace {
         }
         if let Some(ui_font_size) = update.ui_font_size {
             preferences.ui_font_size = clamp_ui_font_size(ui_font_size);
+        }
+        if let Some(size) = update.reader_font_size {
+            preferences.reader_font_size = Some(size);
         }
         if let Some(size) = update.viewer_font_size {
             preferences.viewer_font_size = size;
@@ -153,6 +170,7 @@ impl Workspace {
             follow_system: preferences.follow_system,
             font: preferences.font.clone(),
             ui_font_size: preferences.ui_font_size,
+            reader_font_size: preferences.reader_size(),
             viewer_font_size: preferences.viewer_font_size,
             pinned_font_size: preferences.pinned_font_size,
             available_themes: ThemeKey::ALL.to_vec(),
@@ -171,8 +189,11 @@ impl Workspace {
             },
         );
         let effective = self.effective_terminal_theme();
-        self.chrome_style
-            .apply(preferences.ui_font_size, theme(effective).chrome);
+        self.chrome_style.apply(
+            preferences.ui_font_size,
+            preferences.reader_size(),
+            theme(effective).chrome,
+        );
         self.preferences.show_appearance(&preferences);
         let pinned_font = pinned_terminal_font(&preferences);
         let terminals = self
@@ -242,6 +263,13 @@ impl Workspace {
         let ui_font_size = (matches!(surface, FontSurface::Ui | FontSurface::All)
             && next != preferences.ui_font_size)
             .then_some(next);
+        let next_reader = (i16::from(preferences.reader_size()) + i16::from(delta)).clamp(
+            i16::from(MIN_READER_FONT_SIZE),
+            i16::from(MAX_READER_FONT_SIZE),
+        ) as u8;
+        let reader_font_size = (matches!(surface, FontSurface::Reader | FontSurface::All)
+            && next_reader != preferences.reader_size())
+        .then_some(next_reader);
         let next_viewer = (i16::from(preferences.viewer_font_size) + i16::from(delta)).clamp(
             i16::from(MIN_VIEWER_FONT_SIZE),
             i16::from(MAX_VIEWER_FONT_SIZE),
@@ -269,6 +297,7 @@ impl Workspace {
             .filter(|size| Some(*size) != preferences.pinned_font_size);
         if font.is_none()
             && ui_font_size.is_none()
+            && reader_font_size.is_none()
             && viewer_font_size.is_none()
             && pinned_font_size.is_none()
         {
@@ -278,6 +307,7 @@ impl Workspace {
             AppearanceSetParams {
                 font,
                 ui_font_size,
+                reader_font_size,
                 viewer_font_size,
                 pinned_font_size,
                 ..Default::default()
@@ -344,6 +374,8 @@ impl Workspace {
                 }
             } else if widget.ancestor(webkit6::WebView::static_type()).is_some() {
                 FontSurface::Viewer
+            } else if reader_ui::is_in_reader(&widget) {
+                FontSurface::Reader
             } else {
                 FontSurface::Ui
             };

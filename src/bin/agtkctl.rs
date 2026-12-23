@@ -732,6 +732,7 @@ fn parse_appearance_set(arguments: &[String]) -> Result<ControlCommand, Failure>
     let mut follow_system = None;
     let mut font = None;
     let mut ui_font_size = None;
+    let mut reader_font_size = None;
     let mut viewer_font_size = None;
     let mut pinned_font_size = None;
     let mut index = 0;
@@ -760,6 +761,13 @@ fn parse_appearance_set(arguments: &[String]) -> Result<ControlCommand, Failure>
                     Failure::Usage("--ui-font-size must be an integer between 9 and 24".to_owned())
                 })?);
             }
+            "--reader-font-size" => {
+                reader_font_size = Some(value.parse::<u8>().map_err(|_| {
+                    Failure::Usage(
+                        "--reader-font-size must be an integer between 9 and 32".to_owned(),
+                    )
+                })?);
+            }
             "--viewer-font-size" => {
                 viewer_font_size = Some(value.parse::<u8>().map_err(|_| {
                     Failure::Usage(
@@ -786,6 +794,7 @@ fn parse_appearance_set(arguments: &[String]) -> Result<ControlCommand, Failure>
         && follow_system.is_none()
         && font.is_none()
         && ui_font_size.is_none()
+        && reader_font_size.is_none()
         && viewer_font_size.is_none()
         && pinned_font_size.is_none()
     {
@@ -798,6 +807,7 @@ fn parse_appearance_set(arguments: &[String]) -> Result<ControlCommand, Failure>
         follow_system,
         font,
         ui_font_size,
+        reader_font_size,
         viewer_font_size,
         pinned_font_size,
     }))

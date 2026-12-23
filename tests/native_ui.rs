@@ -6050,6 +6050,145 @@ with open(sys.argv[1], "ab", buffering=0) as received:
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn ctrl_scroll_over_the_reader_resizes_only_the_reader() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::maximized();
+    let logs = app.directory.path().join("claude/projects/demo");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("reader-1.jsonl"),
+        [
+            json!({"type":"user","uuid":"r1","parentUuid":null,
+                "message":{"role":"user","content":"Hi"}}),
+            json!({"type":"assistant","uuid":"r2","parentUuid":"r1",
+                "message":{"role":"assistant","content":[{"type":"text","text":"An answer to read"}]}}),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat(),
+    )
+    .unwrap();
+    let id = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":app.directory.path(),"name":"reader"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.request(
+        "session.set_state",
+        json!({"sessionId":id,"state":"ready","conversationId":"reader-1"}),
+    );
+    assert_eq!(
+        app.request("ui.show", json!({"surface":"reader"}))["shown"],
+        true
+    );
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+        thread::sleep(Duration::from_millis(60));
+    };
+    let sizes = |app: &App| {
+        let appearance = app.request("app.get_state", json!({}))["appearance"].clone();
+        (
+            appearance["uiFontSize"].as_u64().unwrap(),
+            appearance["readerFontSize"].as_u64().unwrap(),
+        )
+    };
+    let wait_for_sizes = |expected: (u64, u64)| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while sizes(&app) != expected {
+            assert!(
+                Instant::now() < deadline,
+                "expected UI and reader {expected:?}, not {:?}",
+                sizes(&app)
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    };
+    let ctrl_scroll_at = |x: f64, y: f64, steps: i32| {
+        for motion in [(-10000.0, -10000.0), (x, y)] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+        }
+        call("NotifyKeyboardKeycode", Some((29_u32, true).to_variant()));
+        call(
+            "NotifyPointerAxisDiscrete",
+            Some((0_u32, steps).to_variant()),
+        );
+        call("NotifyKeyboardKeycode", Some((29_u32, false).to_variant()));
+    };
+    call("Start", None);
+    thread::sleep(Duration::from_millis(1_000));
+    // The first key only wakes the virtual keyboard.
+    for down in [true, false] {
+        call("NotifyKeyboardKeycode", Some((42_u32, down).to_variant()));
+    }
+
+    wait_for_sizes((13, 13));
+    let before = app.request("ui.capture", json!({}));
+    ctrl_scroll_at(700.0, 350.0, -4);
+    wait_for_sizes((13, 17));
+    thread::sleep(Duration::from_millis(300));
+    let after = app.request("ui.capture", json!({}));
+    assert_ne!(
+        before["sha256"], after["sha256"],
+        "the reader must resize live"
+    );
+    if let Ok(target) = std::env::var("AGTK_TEST_CAPTURE_DIR") {
+        for (name, capture) in [("reader-before.png", &before), ("reader-after.png", &after)] {
+            std::fs::copy(
+                capture["path"].as_str().unwrap(),
+                std::path::Path::new(&target).join(name),
+            )
+            .unwrap();
+        }
+    }
+    // Over the sidebar only the UI changes, and the reader keeps its size.
+    ctrl_scroll_at(120.0, 400.0, 2);
+    wait_for_sizes((11, 17));
+    app.activate_action("increase-font-size");
+    wait_for_sizes((12, 18));
+    call("Stop", None);
+
+    app.stop();
+    app.start();
+    assert_eq!(sizes(&app), (12, 18));
+    app.request("session.close", json!({"sessionId":id}));
+}
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
     use glib::variant::ToVariant;
 

@@ -54,6 +54,7 @@ pub struct AppearanceSummary {
     pub follow_system: bool,
     pub font: String,
     pub ui_font_size: u8,
+    pub reader_font_size: u8,
     pub viewer_font_size: u8,
     /// Null while the pinned session's panel uses the size in `font`.
     pub pinned_font_size: Option<u8>,

@@ -238,6 +238,8 @@ pub struct AppearanceSetParams {
     pub follow_system: Option<bool>,
     pub font: Option<String>,
     pub ui_font_size: Option<u8>,
+    /// The text size of the reader view.
+    pub reader_font_size: Option<u8>,
     pub viewer_font_size: Option<u8>,
     /// The point size of the terminal in the pinned session's panel.
     pub pinned_font_size: Option<u8>,
@@ -1199,6 +1201,7 @@ fn validate_appearance(params: &AppearanceSetParams) -> Result<(), ControlError>
         && params.follow_system.is_none()
         && params.font.is_none()
         && params.ui_font_size.is_none()
+        && params.reader_font_size.is_none()
         && params.viewer_font_size.is_none()
         && params.pinned_font_size.is_none()
     {
@@ -1219,6 +1222,12 @@ fn validate_appearance(params: &AppearanceSetParams) -> Result<(), ControlError>
             .contains(&size)
     {
         return Err(invalid_params("ui font size must be between 9 and 24"));
+    }
+    if let Some(size) = params.reader_font_size
+        && !(crate::appearance::MIN_READER_FONT_SIZE..=crate::appearance::MAX_READER_FONT_SIZE)
+            .contains(&size)
+    {
+        return Err(invalid_params("reader font size must be between 9 and 32"));
     }
     if let Some(size) = params.viewer_font_size
         && !(crate::appearance::MIN_VIEWER_FONT_SIZE..=crate::appearance::MAX_VIEWER_FONT_SIZE)

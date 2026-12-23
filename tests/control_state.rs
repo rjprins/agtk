@@ -25,6 +25,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
             follow_system: false,
             font: "Monospace 11".to_owned(),
             ui_font_size: 13,
+            reader_font_size: 14,
             viewer_font_size: 11,
             pinned_font_size: None,
             available_themes: ThemeKey::ALL.to_vec(),
@@ -95,6 +96,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "followSystem": false,
                 "font": "Monospace 11",
                 "uiFontSize": 13,
+                "readerFontSize": 14,
                 "viewerFontSize": 11,
                 "pinnedFontSize": null,
                 "availableThemes": [

@@ -217,6 +217,7 @@ A Claude session can show its conversation instead of its terminal: Claude's ans
 
 - Click the reader button in the status bar, next to the model and effort, or press `Ctrl+Shift+T` to switch between the reader and the terminal. The choice holds for every Claude session, in every window, and is kept across restarts.
 - The reader follows Claude's transcript as it is written, so it shows each answer once a block of it is complete, not word by word.
+- The reader has its own text size. Hold Ctrl and scroll over it to change it, set Reader Text Size in Preferences, or run `agtkctl appearance set --reader-font-size 15`. Sizes from 9 to 32 work.
 - Scroll up and the reader stays where you are while Claude writes. The arrow buttons in the right margin take you to your previous or next prompt; past your last prompt, the down arrow goes on to the end. Below them, once you have scrolled away from the end, a third button takes you back to it.
 - Click a folded line to see each tool call; click a call to see its input and output. The eye button next to the composer hides tool activity entirely.
 - The new-page button next to the composer starts a new conversation, as `/clear` does. It works while Claude is idle.
