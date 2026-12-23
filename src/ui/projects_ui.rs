@@ -219,14 +219,7 @@ impl Workspace {
                 }
             })
             .collect::<Vec<_>>();
-        projects.sort_by(|left, right| {
-            right
-                .is_active
-                .cmp(&left.is_active)
-                .then_with(|| right.is_pinned.cmp(&left.is_pinned))
-                .then_with(|| left.name.cmp(&right.name))
-                .then_with(|| left.root.cmp(&right.root))
-        });
+        projects.sort_by(project_order);
         projects
     }
 
@@ -1022,6 +1015,20 @@ fn group_label(text: &str) -> gtk::ListBoxRow {
     row
 }
 
+/// Pinned projects, then the others with sessions, then the inactive ones, each by
+/// name without regard to case.
+fn project_order(
+    left: &crate::control::ProjectSummary,
+    right: &crate::control::ProjectSummary,
+) -> std::cmp::Ordering {
+    right
+        .is_active
+        .cmp(&left.is_active)
+        .then_with(|| right.is_pinned.cmp(&left.is_pinned))
+        .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        .then_with(|| left.root.cmp(&right.root))
+}
+
 fn project_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -1176,6 +1183,37 @@ mod sidebar_tests {
 
     fn keys(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn projects_sort_by_group_and_then_by_name_in_any_case() {
+        let project = |name: &str, is_pinned, is_active| crate::control::ProjectSummary {
+            root: format!("/work/{name}"),
+            name: name.to_owned(),
+            is_pinned,
+            is_collapsed: false,
+            is_active,
+        };
+        let mut projects = [
+            project("Archive", false, false),
+            project("RP Expertise", false, true),
+            project("Zoo", true, true),
+            project("agtk", false, true),
+            project("learn-app", false, true),
+            project("flex", true, true),
+        ];
+        projects.sort_by(super::project_order);
+        assert_eq!(
+            projects.map(|project| project.name),
+            [
+                "flex",
+                "Zoo",
+                "agtk",
+                "learn-app",
+                "RP Expertise",
+                "Archive"
+            ]
+        );
     }
 
     #[test]

@@ -3,8 +3,10 @@
 
 use super::*;
 
-/// Taller lists scroll.
-const MAX_HEIGHT: i32 = 560;
+/// The list may always be this tall, also when a small window has less room.
+const MIN_MAX_HEIGHT: i32 = 560;
+/// What the popover needs around the list: its arrow, padding and shadow.
+const POPOVER_MARGIN: i32 = 48;
 /// Longer project names are cut off; the tooltip has the whole path.
 const NAME_WIDTH: i32 = 28;
 
@@ -12,6 +14,7 @@ const NAME_WIDTH: i32 = 28;
 pub(super) struct ProjectMenu {
     pub(super) button: gtk::MenuButton,
     popover: gtk::Popover,
+    scroll: gtk::ScrolledWindow,
     rows: gtk::Box,
 }
 
@@ -22,7 +25,7 @@ impl ProjectMenu {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(true)
             .propagate_natural_height(true)
-            .max_content_height(MAX_HEIGHT)
+            .max_content_height(MIN_MAX_HEIGHT)
             .child(&rows)
             .build();
         let popover = gtk::Popover::builder().child(&scroll).build();
@@ -35,6 +38,7 @@ impl ProjectMenu {
         Self {
             button,
             popover,
+            scroll,
             rows,
         }
     }
@@ -50,8 +54,10 @@ impl Workspace {
             .set_create_popup_func(move |_| workspace.fill_project_menu());
     }
 
-    /// Lists every project in the order of the project list, the inactive ones last.
+    /// Lists every project in the order of the project list: the pinned ones, the
+    /// others with sessions, and the inactive ones, with a line between those.
     fn fill_project_menu(&self) {
+        self.fit_project_menu();
         let rows = &self.queue.projects.rows;
         while let Some(row) = rows.first_child() {
             rows.remove(&row);
@@ -63,20 +69,28 @@ impl Workspace {
             rows.append(&empty);
             return;
         }
-        let (active, inactive): (Vec<_>, Vec<_>) =
-            projects.iter().partition(|project| project.is_active);
-        for project in &active {
+        let group =
+            |project: &crate::control::ProjectSummary| (project.is_pinned, project.is_active);
+        for (index, project) in projects.iter().enumerate() {
+            if index > 0 && group(&projects[index - 1]) != group(project) {
+                let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                separator.set_margin_top(6);
+                separator.set_margin_bottom(6);
+                rows.append(&separator);
+            }
             rows.append(&self.project_menu_row(project));
         }
-        if !active.is_empty() && !inactive.is_empty() {
-            let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-            separator.set_margin_top(6);
-            separator.set_margin_bottom(6);
-            rows.append(&separator);
-        }
-        for project in &inactive {
-            rows.append(&self.project_menu_row(project));
-        }
+    }
+
+    /// Lets the list grow to the bottom of the window before it scrolls.
+    fn fit_project_menu(&self) {
+        let menu = &self.queue.projects;
+        let top = menu
+            .button
+            .compute_bounds(&self.window)
+            .map_or(0.0, |bounds| bounds.y() + bounds.height());
+        let room = self.window.height() - top.ceil() as i32 - POPOVER_MARGIN;
+        menu.scroll.set_max_content_height(room.max(MIN_MAX_HEIGHT));
     }
 
     fn project_menu_row(&self, project: &crate::control::ProjectSummary) -> gtk::Box {
