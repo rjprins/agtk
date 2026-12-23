@@ -85,6 +85,10 @@ impl Workspace {
             self.open_file_control(pending);
             return;
         }
+        if let ControlCommand::UiOpenBoard(params) = &pending.request.command {
+            self.open_board_control(params.clone(), pending);
+            return;
+        }
         if let ControlCommand::SessionCreate(params) = &pending.request.command {
             self.launch_controlled_session(params.clone(), pending);
             return;
@@ -487,6 +491,7 @@ impl Workspace {
             | ControlCommand::SessionVisits(_)
             | ControlCommand::UiOpenDiff(_)
             | ControlCommand::UiOpenFile(_)
+            | ControlCommand::UiOpenBoard(_)
             | ControlCommand::AppearanceSet(_)
             | ControlCommand::ShortcutSet(_)
             | ControlCommand::StateHookSet(_)

@@ -23,6 +23,10 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 - The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model or the effort to pick another one for Claude from a menu.
 - Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
 
+### See what to do next in a project
+
+- Open a project's board to see its tasks instead of its sessions: a column per state of its ticket system, whose move each task is, and how much other work it holds up. Start an agent from a card, or go back to the one that worked on it. See [Board](#board).
+
 ### Run many agents without losing any
 
 - Launch Claude, Codex, Gemini, Antigravity, a shell or any command in a project and worktree. Pick the model, the effort and the permission options in the launch dialog.
@@ -218,6 +222,25 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 - To report from the command line that a session waits on others, run `agtkctl session waiting-on-others SESSION_ID --reason "review of PR 1234"`. The reason is optional and at most 120 characters. `--clear` takes the report back. With `set_waiting_on_others`, that is `waiting: false`. `list_sessions` and `agtkctl state` give a report that still stands as `waitingOnOthers`, with `since` and `reason`. Add `--until 2026-12-24T11:05` or `--session SESSION_ID` to say what ends the wait.
 - To report the end of a turn from the command line, run `agtkctl session report-turn SESSION_ID done`, or `question "Merge PR 1234 now?"` in place of `done`. `none` takes it back. `list_sessions` and `agtkctl state` give `openQuestion`, with `since` and `text`, and `doneAt`.
 - The queue keeps its own order. Dragging there only moves a session between Your Turn and Waiting on Others; to reorder sessions, use the project list.
+
+### Board
+
+The board shows the tasks of a project's ticket system in the main area. agtk only reads the tasks; you and your agents change them where they are kept. For now it reads [beads](https://github.com/steveyegge/beads): a project with a `.beads` directory has a board.
+
+- Click the project's name in the project list. The arrow before it still shows or hides its sessions. From the Queue view, open the Start menu and click the board button on the project's row. Select a session to leave the board.
+- The columns are the states of the ticket system, including the project's own, such as review. Epics have no card. Choose one above the board to see only its tasks.
+- The color of a card says whose move it is, and the line under the title why:
+  - Green is your turn: an agent asks you something about it, it is in review, it has a label such as `who:anna`, or it is in progress and no agent works on it. The label `who:ai` leaves a task to agents.
+  - Blue can start: nothing it needs is open, and nobody works on it.
+  - Amber is being worked on by an agent.
+  - Gray waits: for another task, for others, or because it was put away for later.
+- "holds up 12" means that 12 open tasks cannot be done before this one, directly or further on. In each column your cards come first, then those at work, those that can start and those that wait, and within these the card that holds up the most. Finished tasks show the newest first.
+- The buttons above the board count the cards of each color. Click one to see only those cards, and click it again to see all.
+- Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. The cards before and after it get an outline. Click the card again or press Escape to close it.
+- A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
+- A question from an agent of the project that belongs to no task stands above the board.
+- agtk reads the tasks again every minute while the board is in view, and when you click the refresh button.
+- From the command line, `agtkctl ui board PROJECT_ROOT` opens the board, with a task's ID after it to open that card. An agent uses the MCP tool `open_board`.
 
 ### Reader view
 
@@ -440,6 +463,7 @@ agtkctl ui inspect
 agtkctl ui capture
 agtkctl ui show changes
 agtkctl ui diff SESSION_ID --scope unstaged --path src/main.rs
+agtkctl ui board /absolute/project
 agtkctl pr list /absolute/project
 agtkctl claude presets
 agtkctl claude apply SESSION_ID opus-high
@@ -497,7 +521,7 @@ An agent can open a shell with `spawn_shell` and give it an `initialCommand`, su
 
 Sessions that agtk starts run outside any sandbox the agent has. An agent with the `agtk` tools can therefore run commands beyond its own sandbox, through `spawn_shell`, `send_input`, or `launch_agent`. Give the tools only to agents you would let run commands. PR reviews start Claude and Codex without the `agtk` tools, because they read code from someone else.
 
-The tools cover sessions, parking, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
+The tools cover sessions, parking, the pinned session and its nudge, focus mode, session visits, terminal input and text, diffs, a project's board, worktrees, recent conversations, Claude presets, Emacs actions, pull requests, the daily brief, and screenshots of the agtk window. The server never captures the rest of the desktop.
 
 `list_sessions` gives each session's `conversationId`, and for Claude and Codex agents `lastAgentMessage`: the agent's last message from its Claude or Codex log, cut to 500 characters, with `lastAgentMessageAt` in Unix milliseconds. Both are null until agtk knows the conversation and the agent has answered. `list_sessions` also gives `selectedSessionId`, `pinnedSessionId`, the session in the side panel, or null, and `focusMode`. So a caller can tell what an agent finished or asks without reading its terminal with `snapshot`. An agent that supervises others hears about a finished turn with [`notify_when_done`](#managers), and a script with the [state hook](#state-hook).
 

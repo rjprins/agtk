@@ -70,7 +70,12 @@ impl Workspace {
         }
         self.refresh_usage();
         self.claim_session_page(session_id);
+        let had_board = self.board_is_visible();
         self.stack.set_visible_child_name(session_id);
+        if had_board {
+            // The project's row no longer stands out, and the session's does.
+            self.window_rebuild_sidebar();
+        }
         self.session_context_bar.set_visible(true);
         self.context_pr.set_visible(true);
         self.search_bar.set_search_mode(false);

@@ -1536,7 +1536,7 @@ impl Workspace {
         self.select_agent_row();
     }
 
-    fn agent_title(&self, session: &ProviderSession) -> String {
+    pub(super) fn agent_title(&self, session: &ProviderSession) -> String {
         self.agents
             .names
             .borrow()

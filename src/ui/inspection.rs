@@ -900,6 +900,18 @@ impl Workspace {
             },
             is_truncated,
         };
+        if let Some(root) = self.visible_board() {
+            inspection.root.children.push(UiNode {
+                id: "board".to_owned(),
+                role: "main".to_owned(),
+                label: Some(root),
+                is_visible: true,
+                is_enabled: true,
+                is_selected: true,
+                bounds: widget_bounds(&self.stack, &self.window),
+                children: self.board_nodes(),
+            });
+        }
         inspection.root.children.push(UiNode {
             id: "status-bar".to_owned(),
             role: "status".to_owned(),

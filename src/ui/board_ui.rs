@@ -1,0 +1,1393 @@
+//! The board: the tasks of a project's ticket system in that system's columns,
+//! in the main area in place of a session.
+
+use super::*;
+use crate::board::{self, Board, Card, Move, Standing, TicketSystem, shorten};
+use crate::persist::now_millis;
+use crate::providers::{AgentProvider, ProviderSession};
+use queue_ui::{QueueFacts, QueueGroup};
+
+pub(super) const BOARD_PAGE: &str = "board";
+
+/// A column shows this many cards until the user asks for the rest.
+const FIRST_CARDS: usize = 40;
+const COLUMN_WIDTH: i32 = 190;
+const DETAIL_WIDTH: i32 = 340;
+/// How often a board in view reads the ticket system again.
+const RELOAD_SECONDS: u64 = 60;
+/// The agents' logs change less that matters here, and there are many.
+const PAST_RELOAD_SECONDS: u64 = 600;
+/// Longer epic names would push the filters off the page.
+const EPIC_NAME_CHARS: usize = 44;
+/// A longer title is cut on its card; the opened card has all of it.
+const CARD_TITLE_LINES: i32 = 3;
+/// The tasks after the opened one that it lists by name.
+const LISTED_AFTER: usize = 5;
+
+/// The cards the filter buttons keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    Yours,
+    CanStart,
+    Working,
+    Waiting,
+}
+
+impl Filter {
+    const ALL: [Self; 4] = [Self::Yours, Self::CanStart, Self::Working, Self::Waiting];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Yours => "Your turn",
+            Self::CanStart => "Can start",
+            Self::Working => "Working",
+            Self::Waiting => "Waiting",
+        }
+    }
+
+    const fn css_class(self) -> &'static str {
+        match self {
+            Self::Yours => "board-yours",
+            Self::CanStart => "board-can-start",
+            Self::Working => "board-working",
+            Self::Waiting => "board-waiting",
+        }
+    }
+
+    const fn of(whose_move: &Move) -> Option<Self> {
+        match whose_move {
+            Move::Yours(_) => Some(Self::Yours),
+            Move::CanStart => Some(Self::CanStart),
+            Move::Working => Some(Self::Working),
+            Move::Waiting(_) => Some(Self::Waiting),
+            Move::Done => None,
+        }
+    }
+}
+
+/// Where a card stands to the opened one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relation {
+    Opened,
+    Before,
+    After,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CardView {
+    card: Card,
+    relation: Option<Relation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ColumnView {
+    status: String,
+    title: String,
+    cards: Vec<CardView>,
+    /// Cards past the first ones, behind a button.
+    hidden: usize,
+}
+
+/// A session that asks something without belonging to a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LooseQuestion {
+    session_id: String,
+    name: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskSession {
+    id: String,
+    name: String,
+    standing: Standing,
+    is_parked: bool,
+}
+
+/// A closed conversation about a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PastSession {
+    provider: AgentProvider,
+    conversation_id: String,
+    name: String,
+    last_seen_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DetailView {
+    id: String,
+    title: String,
+    caption: String,
+    description: String,
+    notes: String,
+    whose_move: Move,
+    before: Vec<(String, String, bool)>,
+    after: Vec<(String, String)>,
+    /// The other tasks that wait for this one, also through others.
+    further: usize,
+    sessions: Vec<TaskSession>,
+    past: Vec<PastSession>,
+    can_start: bool,
+}
+
+/// All a board shows, so an unchanged one is not drawn again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct View {
+    columns: Vec<ColumnView>,
+    counts: Vec<usize>,
+    filter: Option<usize>,
+    questions: Vec<LooseQuestion>,
+    detail: Option<DetailView>,
+}
+
+#[derive(Default)]
+struct BoardState {
+    /// The project it was opened for.
+    root: String,
+    system: Option<TicketSystem>,
+    board: Option<Board>,
+    error: Option<String>,
+    is_loading: bool,
+    loaded_at: Option<std::time::Instant>,
+    epic: Option<String>,
+    filter: Option<Filter>,
+    opened: Option<String>,
+    /// It was opened from elsewhere than its card, which may be out of sight.
+    is_lifted: bool,
+    /// The columns that show all their cards.
+    unfolded: BTreeSet<String>,
+    past: HashMap<String, Vec<PastSession>>,
+    past_loaded_at: Option<std::time::Instant>,
+    drawn: Option<View>,
+}
+
+#[derive(Clone)]
+pub(super) struct BoardPage {
+    pub(super) page: gtk::Box,
+    title: gtk::Label,
+    system: gtk::Label,
+    refresh: gtk::Button,
+    spinner: adw::Spinner,
+    epics: gtk::DropDown,
+    epic_ids: Rc<RefCell<Vec<Option<String>>>>,
+    /// Set while the epics are filled in, so that is no choice of the user.
+    epics_syncing: Rc<Cell<bool>>,
+    filters: Rc<Vec<(Filter, gtk::ToggleButton, gtk::Label)>>,
+    questions: gtk::Box,
+    views: gtk::Stack,
+    message: adw::StatusPage,
+    columns: gtk::Box,
+    detail: gtk::ScrolledWindow,
+    detail_content: gtk::Box,
+    state: Rc<RefCell<BoardState>>,
+}
+
+impl BoardPage {
+    pub(super) fn new() -> Self {
+        let title = gtk::Label::new(None);
+        title.add_css_class("title-2");
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let system = gtk::Label::new(None);
+        system.add_css_class("board-system");
+        system.set_valign(gtk::Align::Center);
+        system.set_tooltip_text(Some("The ticket system these tasks come from"));
+        let refresh = gtk::Button::builder()
+            .icon_name("view-refresh-symbolic")
+            .tooltip_text("Read the tasks again")
+            .valign(gtk::Align::Center)
+            .build();
+        refresh.add_css_class("flat");
+        let spinner = adw::Spinner::new();
+        spinner.set_visible(false);
+        let epics = gtk::DropDown::from_strings(&["All epics"]);
+        epics.set_tooltip_text(Some("Show the tasks of one epic"));
+        epics.set_valign(gtk::Align::Center);
+        let filters = Filter::ALL.map(|filter| {
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.add_css_class("board-dot");
+            dot.add_css_class(filter.css_class());
+            dot.set_valign(gtk::Align::Center);
+            let count = gtk::Label::new(None);
+            count.add_css_class("numeric");
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            content.append(&dot);
+            content.append(&gtk::Label::new(Some(filter.label())));
+            content.append(&count);
+            let button = gtk::ToggleButton::builder()
+                .child(&content)
+                .tooltip_text(format!("Show only: {}", filter.label()))
+                .valign(gtk::Align::Center)
+                .build();
+            button.add_css_class("board-filter");
+            (filter, button, count)
+        });
+
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        heading.append(&title);
+        heading.append(&system);
+        heading.append(&refresh);
+        heading.append(&spinner);
+        let filter_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for (_, button, _) in &filters {
+            filter_row.append(button);
+        }
+        let controls = adw::WrapBox::builder()
+            .child_spacing(12)
+            .line_spacing(8)
+            .build();
+        controls.append(&heading);
+        controls.append(&epics);
+        controls.append(&filter_row);
+        let questions = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        columns.set_homogeneous(true);
+        let columns_scroll = gtk::ScrolledWindow::builder()
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&columns)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let message = adw::StatusPage::new();
+        let views = gtk::Stack::new();
+        views.add_named(&columns_scroll, Some("columns"));
+        views.add_named(&message, Some("message"));
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.set_hexpand(true);
+        body.set_margin_top(12);
+        body.set_margin_bottom(12);
+        body.set_margin_start(12);
+        body.set_margin_end(12);
+        body.append(&controls);
+        body.append(&questions);
+        body.append(&views);
+
+        let detail_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        detail_content.set_margin_top(12);
+        detail_content.set_margin_bottom(12);
+        detail_content.set_margin_start(14);
+        detail_content.set_margin_end(14);
+        let detail = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&detail_content)
+            .width_request(DETAIL_WIDTH)
+            .visible(false)
+            .build();
+        detail.add_css_class("board-detail");
+        let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        page.add_css_class("board");
+        page.append(&body);
+        page.append(&detail);
+        Self {
+            page,
+            title,
+            system,
+            refresh,
+            spinner,
+            epics,
+            epic_ids: Rc::new(RefCell::new(vec![None])),
+            epics_syncing: Rc::default(),
+            filters: Rc::new(filters.into_iter().collect()),
+            questions,
+            views,
+            message,
+            columns,
+            detail,
+            detail_content,
+            state: Rc::default(),
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn install_board(&self) {
+        let board = &self.board;
+        let workspace = self.clone();
+        board.refresh.connect_clicked(move |_| {
+            workspace.board.state.borrow_mut().past_loaded_at = None;
+            workspace.load_board();
+        });
+        let workspace = self.clone();
+        board.epics.connect_selected_notify(move |epics| {
+            let board = &workspace.board;
+            if board.epics_syncing.get() {
+                return;
+            }
+            let epic = board
+                .epic_ids
+                .borrow()
+                .get(epics.selected() as usize)
+                .cloned()
+                .flatten();
+            board.state.borrow_mut().epic = epic;
+            workspace.render_board();
+        });
+        for (filter, button, _) in board.filters.iter() {
+            let workspace = self.clone();
+            let filter = *filter;
+            // Clicked, not toggled: drawing the board sets the buttons too.
+            button.connect_clicked(move |_| {
+                {
+                    let mut state = workspace.board.state.borrow_mut();
+                    state.filter = (state.filter != Some(filter)).then_some(filter);
+                    // The button toggled itself, so it has to be set again.
+                    state.drawn = None;
+                }
+                workspace.render_board();
+            });
+        }
+        let keys = gtk::EventControllerKey::new();
+        let workspace = self.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && workspace.board.state.borrow_mut().opened.take().is_some()
+            {
+                workspace.render_board();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        board.page.add_controller(keys);
+        // Sessions change without the board hearing of it.
+        let workspace = self.clone();
+        glib::timeout_add_local(Duration::from_secs(2), move || {
+            if !workspace.is_open() {
+                return glib::ControlFlow::Break;
+            }
+            if workspace.board_is_visible() && workspace.window.is_active() {
+                let is_old = workspace
+                    .board
+                    .state
+                    .borrow()
+                    .loaded_at
+                    .is_none_or(|at| at.elapsed().as_secs() >= RELOAD_SECONDS);
+                if is_old {
+                    workspace.load_board();
+                }
+                workspace.render_board();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    pub(super) fn board_is_visible(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some(BOARD_PAGE)
+    }
+
+    /// The project whose board is in view.
+    pub(super) fn visible_board(&self) -> Option<String> {
+        self.board_is_visible()
+            .then(|| self.board.state.borrow().root.clone())
+    }
+
+    /// Shows the board of the project's ticket system in the main area.
+    pub(super) fn open_board(&self, root: &str) {
+        let Some(system) = TicketSystem::of_project(Path::new(root)) else {
+            self.show_error("This project has no ticket system that agtk can read");
+            return;
+        };
+        if self.stack.visible_child_name().as_deref() == Some("changes-diff")
+            && let Some(viewer) = self.code_viewer.borrow().as_ref()
+        {
+            viewer.save_view_state();
+            viewer.clear();
+        }
+        let is_other = self.board.state.borrow().root != root;
+        if is_other {
+            self.board.title.set_text(&project_name(root));
+            self.board.system.set_text(system.name());
+            self.board.state.replace(BoardState {
+                root: root.to_owned(),
+                system: Some(system),
+                ..BoardState::default()
+            });
+            self.show_epics();
+        }
+        self.stack.set_visible_child_name(BOARD_PAGE);
+        self.workspace_tabs.borrow_mut().show_no_tab();
+        self.session_context_bar.set_visible(false);
+        self.context_pr.set_visible(false);
+        self.search_bar.set_search_mode(false);
+        self.set_diff_actions_enabled(true);
+        self.search_button.set_sensitive(false);
+        self.content_title.set_title(&project_name(root));
+        self.render_last_prompt(None);
+        self.render_workspace_tabs();
+        // No session is in view, so no row stands out.
+        self.list.unselect_all();
+        self.window_rebuild_sidebar();
+        self.render_board();
+        self.board.refresh.grab_focus();
+        self.load_board();
+    }
+
+    pub(super) fn open_board_control(
+        &self,
+        params: crate::control::UiOpenBoardParams,
+        pending: PendingRequest,
+    ) {
+        if TicketSystem::of_project(&params.project_root).is_none() {
+            self.report_failure(
+                Some(pending),
+                ErrorCode::InvalidParams,
+                "This project has no ticket system that agtk can read",
+                params.project_root.to_string_lossy().into_owned(),
+            );
+            return;
+        }
+        self.open_board(&params.project_root.to_string_lossy());
+        if params.task_id.is_some() {
+            // Before the tasks are read this only remembers the card.
+            self.open_card(params.task_id, true);
+        }
+        let id = pending.request.id.clone();
+        let _ = pending.respond(ControlResponse::success(
+            id,
+            serde_json::json!({ "projectRoot": params.project_root }),
+        ));
+    }
+
+    /// The board as UI inspection lists it: a node per column with its cards.
+    pub(super) fn board_nodes(&self) -> Vec<UiNode> {
+        let state = self.board.state.borrow();
+        let Some(view) = state.drawn.as_ref().filter(|_| self.board_is_visible()) else {
+            return Vec::new();
+        };
+        let node = |id: String, role: &str, label: String, children| UiNode {
+            id,
+            role: role.to_owned(),
+            label: Some(label),
+            is_visible: true,
+            is_enabled: true,
+            is_selected: false,
+            bounds: Bounds::default(),
+            children,
+        };
+        let mut nodes = view
+            .questions
+            .iter()
+            .map(|question| {
+                let label = format!("{}: {}", question.name, question.text);
+                node(
+                    format!("board-question-{}", question.session_id),
+                    "status",
+                    label,
+                    Vec::new(),
+                )
+            })
+            .collect::<Vec<_>>();
+        for column in &view.columns {
+            let cards = column
+                .cards
+                .iter()
+                .map(|card| {
+                    let line = move_line(&card.card.whose_move).unwrap_or_default();
+                    UiNode {
+                        is_selected: card.relation == Some(Relation::Opened),
+                        ..node(
+                            format!("board-card-{}", card.card.id),
+                            "button",
+                            format!("{} | {line} | {}", card.card.title, card.card.holds_up),
+                            Vec::new(),
+                        )
+                    }
+                })
+                .collect();
+            nodes.push(node(
+                format!("board-column-{}", column.status),
+                "list",
+                column.title.clone(),
+                cards,
+            ));
+        }
+        if let Some(detail) = &view.detail {
+            nodes.push(node(
+                "board-detail".to_owned(),
+                "group",
+                detail.title.clone(),
+                detail
+                    .sessions
+                    .iter()
+                    .map(|session| {
+                        node(
+                            format!("board-session-{}", session.id),
+                            "listitem",
+                            format!("{}, {}", session.name, standing_line(session)),
+                            Vec::new(),
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        nodes
+    }
+
+    /// Reads the ticket system off the GTK thread, then the agents' logs for
+    /// the closed sessions about its tasks.
+    fn load_board(&self) {
+        let (root, system) = {
+            let mut state = self.board.state.borrow_mut();
+            let Some(system) = state.system.clone().filter(|_| !state.is_loading) else {
+                return;
+            };
+            state.is_loading = true;
+            (state.root.clone(), system)
+        };
+        self.board.spinner.set_visible(true);
+        self.run_slow(
+            move || Ok(system.read()),
+            move |workspace, result| {
+                let result = result.unwrap_or_else(|error| Err(error.to_string()));
+                workspace.board.spinner.set_visible(false);
+                {
+                    let mut state = workspace.board.state.borrow_mut();
+                    // Another project's board took its place meanwhile.
+                    if state.root != root {
+                        return;
+                    }
+                    state.is_loading = false;
+                    state.loaded_at = Some(std::time::Instant::now());
+                    match result {
+                        Ok(board) => {
+                            state.error = None;
+                            state.board = Some(board);
+                        }
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+                workspace.show_epics();
+                workspace.render_board();
+                workspace.load_past_sessions(root);
+            },
+        );
+    }
+
+    fn load_past_sessions(&self, root: String) {
+        {
+            let mut state = self.board.state.borrow_mut();
+            let is_recent = state
+                .past_loaded_at
+                .is_some_and(|at| at.elapsed().as_secs() < PAST_RELOAD_SECONDS);
+            if state.board.is_none() || is_recent {
+                return;
+            }
+            state.past_loaded_at = Some(std::time::Instant::now());
+        }
+        let discovery = self.provider_discovery();
+        self.run_slow(
+            move || discovery.discover(now_millis(), &BTreeSet::new()),
+            move |workspace, result| {
+                // The board works without them, and Resume Session shows the error.
+                let Ok(sessions) = result else { return };
+                {
+                    let mut state = workspace.board.state.borrow_mut();
+                    if state.root != root {
+                        return;
+                    }
+                    let Some(board) = &state.board else { return };
+                    let mut past = HashMap::<String, Vec<PastSession>>::new();
+                    for session in sessions {
+                        let name = workspace.agent_title(&session);
+                        if let Some(task) = task_of_past(board, &name, &session) {
+                            past.entry(task.to_owned()).or_default().push(PastSession {
+                                provider: session.provider,
+                                conversation_id: session.provider_session_id,
+                                name,
+                                last_seen_at: session.last_seen_at,
+                            });
+                        }
+                    }
+                    for sessions in past.values_mut() {
+                        sessions.sort_by_key(|session| std::cmp::Reverse(session.last_seen_at));
+                    }
+                    state.past = past;
+                }
+                workspace.render_board();
+            },
+        );
+    }
+
+    /// Fills the epic choice of the board that was read, and keeps the chosen one.
+    fn show_epics(&self) {
+        let board = &self.board;
+        let (names, ids, selected) = {
+            let mut state = board.state.borrow_mut();
+            let mut names = vec!["All epics".to_owned()];
+            let mut ids = vec![None];
+            for epic in state.board.iter().flat_map(|board| &board.epics) {
+                names.push(format!(
+                    "{} ({} of {} done)",
+                    shorten(&epic.title, EPIC_NAME_CHARS),
+                    epic.done,
+                    epic.total
+                ));
+                ids.push(Some(epic.id.clone()));
+            }
+            let selected = ids.iter().position(|id| *id == state.epic).unwrap_or(0);
+            if state.board.is_some() && selected == 0 {
+                state.epic = None;
+            }
+            (names, ids, selected)
+        };
+        board.epics.set_visible(ids.len() > 1);
+        board.epics_syncing.set(true);
+        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+        board.epics.set_model(Some(&gtk::StringList::new(&names)));
+        board.epic_ids.replace(ids);
+        board.epics.set_selected(selected as u32);
+        board.epics_syncing.set(false);
+    }
+
+    /// Draws the board when anything on it changed.
+    fn render_board(&self) {
+        let view = {
+            let state = self.board.state.borrow();
+            let Some(board) = &state.board else {
+                let (title, description) = match &state.error {
+                    Some(error) => ("Could Not Read the Tasks", error.clone()),
+                    None => ("Reading Tasks…", String::new()),
+                };
+                self.board.message.set_title(title);
+                self.board
+                    .message
+                    .set_description(Some(&glib::markup_escape_text(&description)));
+                self.board.views.set_visible_child_name("message");
+                self.board.detail.set_visible(false);
+                clear(&self.board.questions);
+                return;
+            };
+            self.board_view(board, &state)
+        };
+        // An old board is better than none, but it has to say that it is old.
+        let warning = self
+            .board
+            .state
+            .borrow()
+            .error
+            .as_ref()
+            .map(|error| format!("Read the tasks again\n{error}"));
+        set_class(&self.board.refresh, "error", warning.is_some());
+        self.board
+            .refresh
+            .set_tooltip_text(Some(warning.as_deref().unwrap_or("Read the tasks again")));
+        self.board.views.set_visible_child_name("columns");
+        if self.board.state.borrow().drawn.as_ref() == Some(&view) {
+            return;
+        }
+        self.draw_board(&view);
+        self.board.state.borrow_mut().drawn = Some(view);
+    }
+
+    fn board_view(&self, board: &Board, state: &BoardState) -> View {
+        let (sessions, questions) = self.board_sessions(board, &state.root);
+        let standings = sessions
+            .iter()
+            .map(|(task, sessions)| {
+                let standings = sessions.iter().map(|session| session.standing.clone());
+                (task.clone(), standings.collect())
+            })
+            .collect::<HashMap<_, Vec<_>>>();
+        let opened = state.opened.as_deref().and_then(|id| board.task(id));
+        // Without neighbours there is nothing to tell apart.
+        let has_linked = opened.is_some_and(|opened| {
+            !board.directly_after(&opened.id).is_empty()
+                || opened.needs.iter().any(|need| board.task(need).is_some())
+        });
+        let mut counts = vec![0; Filter::ALL.len()];
+        let mut columns = Vec::new();
+        for (column, cards) in board.cards(state.epic.as_deref(), &standings) {
+            for card in &cards {
+                if let Some(filter) = Filter::of(&card.whose_move) {
+                    counts[filter as usize] += 1;
+                }
+            }
+            let mut cards = cards
+                .into_iter()
+                .filter(|card| {
+                    state
+                        .filter
+                        .is_none_or(|filter| Filter::of(&card.whose_move) == Some(filter))
+                })
+                .map(|card| CardView {
+                    relation: opened
+                        .map(|opened| relation(board, opened, &card.id))
+                        .filter(|relation| has_linked || *relation == Relation::Opened),
+                    card,
+                })
+                .collect::<Vec<_>>();
+            // Bring what belongs to the opened card in sight, but leave the
+            // column it was clicked in as it is.
+            if opened.is_some_and(|opened| opened.status != column.status) {
+                cards.sort_by_key(|card| {
+                    !matches!(card.relation, Some(Relation::Before | Relation::After))
+                });
+            } else if state.is_lifted {
+                cards.sort_by_key(|card| card.relation != Some(Relation::Opened));
+            }
+            let hidden = if state.unfolded.contains(&column.status) {
+                0
+            } else {
+                cards.len().saturating_sub(FIRST_CARDS)
+            };
+            let total = cards.len();
+            cards.truncate(total - hidden);
+            columns.push(ColumnView {
+                status: column.status.clone(),
+                title: format!("{} {total}", column.title),
+                cards,
+                hidden,
+            });
+        }
+        let detail = opened.map(|task| {
+            let own = sessions.get(&task.id).cloned().unwrap_or_default();
+            let whose_move =
+                board.whose_move(task, standings.get(&task.id).map_or(&[][..], Vec::as_slice));
+            let known = self.known_conversations();
+            let past = state
+                .past
+                .get(&task.id)
+                .into_iter()
+                .flatten()
+                .filter(|past| !known.contains(&past.conversation_id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let after = board.directly_after(&task.id);
+            DetailView {
+                id: task.id.clone(),
+                title: task.title.clone(),
+                caption: format!(
+                    "{} · {} · priority {}",
+                    task.id,
+                    board
+                        .column(&task.status)
+                        .map_or(task.status.as_str(), |column| column.title.as_str()),
+                    task.priority
+                ),
+                description: task.description.trim().to_owned(),
+                notes: task.notes.trim().to_owned(),
+                before: task
+                    .needs
+                    .iter()
+                    .filter(|need| board.title(need) != need.as_str())
+                    .map(|need| {
+                        let is_open = board.open_needs(&task.id).contains(&need.as_str());
+                        (need.clone(), board.title(need).to_owned(), !is_open)
+                    })
+                    .collect(),
+                further: board
+                    .holds_up(&task.id)
+                    .saturating_sub(after.len().min(LISTED_AFTER)),
+                after: after
+                    .into_iter()
+                    .take(LISTED_AFTER)
+                    .map(|id| (id.to_owned(), board.title(id).to_owned()))
+                    .collect(),
+                // What an agent did before is a better start than a new one.
+                can_start: own.is_empty()
+                    && board.open_needs(&task.id).is_empty()
+                    && whose_move != Move::Done
+                    && (whose_move == Move::CanStart || past.is_empty()),
+                past,
+                sessions: own,
+                whose_move,
+            }
+        });
+        View {
+            columns,
+            counts,
+            filter: state.filter.map(|filter| filter as usize),
+            questions,
+            detail,
+        }
+    }
+
+    fn known_conversations(&self) -> HashSet<String> {
+        self.sessions
+            .borrow()
+            .values()
+            .filter_map(|session| session.record.conversation_id.clone())
+            .collect()
+    }
+
+    /// The project's sessions by task, and the questions of those without one.
+    fn board_sessions(
+        &self,
+        board: &Board,
+        root: &str,
+    ) -> (HashMap<String, Vec<TaskSession>>, Vec<LooseQuestion>) {
+        let facts = self.queue_facts();
+        let sessions = self.sessions.borrow();
+        let mut records = sessions
+            .values()
+            .map(|session| &session.record)
+            .filter(|record| status_ui::is_agent(record.kind))
+            .filter(|record| {
+                record
+                    .project_root
+                    .as_ref()
+                    .is_some_and(|project| project.to_string_lossy() == root)
+            })
+            .collect::<Vec<_>>();
+        records.sort_by_key(|record| record.position);
+        let mut by_task = HashMap::<String, Vec<TaskSession>>::new();
+        let mut questions = Vec::new();
+        for record in records {
+            let standing = standing(record, facts.get(&record.id).copied().unwrap_or_default());
+            let worktree = record
+                .worktree_path
+                .as_ref()
+                .filter(|path| path.to_string_lossy() != root)
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy());
+            let task = board
+                .task_in_name(&record.name)
+                .or_else(|| board.task_in_name(worktree.as_deref()?));
+            if let Some(task) = task {
+                by_task
+                    .entry(task.to_owned())
+                    .or_default()
+                    .push(TaskSession {
+                        id: record.id.clone(),
+                        name: record.name.clone(),
+                        standing,
+                        is_parked: record.is_parked(),
+                    });
+            } else if let Standing::Asks(text) = standing {
+                questions.push(LooseQuestion {
+                    session_id: record.id.clone(),
+                    name: record.name.clone(),
+                    text,
+                });
+            }
+        }
+        (by_task, questions)
+    }
+
+    fn draw_board(&self, view: &View) {
+        let board = &self.board;
+        for (index, (_, button, count)) in board.filters.iter().enumerate() {
+            count.set_text(&view.counts[index].to_string());
+            button.set_active(view.filter == Some(index));
+        }
+        clear(&board.questions);
+        for question in &view.questions {
+            board.questions.append(&self.board_question(question));
+        }
+        let scrolled = scroll_positions(&board.columns);
+        clear(&board.columns);
+        for column in &view.columns {
+            let widget = self.board_column(column);
+            let position = scrolled.get(&column.status).copied();
+            if let (Some(position), Some(scroll)) = (position, column_scroll(&widget)) {
+                // The new cards have no height before the next frame.
+                glib::idle_add_local_once(move || scroll.vadjustment().set_value(position));
+            }
+            board.columns.append(&widget);
+        }
+        clear(&board.detail_content);
+        if let Some(detail) = &view.detail {
+            self.fill_board_detail(detail);
+        }
+        board.detail.set_visible(view.detail.is_some());
+    }
+
+    fn board_question(&self, question: &LooseQuestion) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.add_css_class("board-question");
+        let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text.set_hexpand(true);
+        text.append(&wrapped(&question.text, &[]));
+        text.append(&wrapped(
+            &format!("{} asks", question.name),
+            &["caption", "dim-label"],
+        ));
+        row.append(&text);
+        row.append(&self.session_button("Answer", &question.session_id, true));
+        row
+    }
+
+    /// Goes to a session, which takes the board's place.
+    fn session_button(&self, label: &str, session_id: &str, is_suggested: bool) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label(label)
+            .valign(gtk::Align::Center)
+            .build();
+        if is_suggested {
+            button.add_css_class("suggested-action");
+        }
+        let workspace = self.clone();
+        let session_id = session_id.to_owned();
+        button.connect_clicked(move |_| {
+            workspace.show_session(&session_id);
+        });
+        button
+    }
+
+    fn board_column(&self, column: &ColumnView) -> gtk::Box {
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.set_widget_name(&column.status);
+        content.set_size_request(COLUMN_WIDTH, -1);
+        content.set_hexpand(true);
+        content.add_css_class("board-column");
+        content.append(&wrapped(&column.title, &["heading", "dim-label"]));
+        let cards = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        for card in &column.cards {
+            cards.append(&self.board_card(card));
+        }
+        if column.hidden > 0 {
+            let more = gtk::Button::with_label(&format!("Show {} more", column.hidden));
+            more.add_css_class("flat");
+            let workspace = self.clone();
+            let status = column.status.clone();
+            more.connect_clicked(move |_| {
+                workspace
+                    .board
+                    .state
+                    .borrow_mut()
+                    .unfolded
+                    .insert(status.clone());
+                workspace.render_board();
+            });
+            cards.append(&more);
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&cards)
+            .build();
+        content.append(&scroll);
+        content
+    }
+
+    fn board_card(&self, view: &CardView) -> gtk::Button {
+        let card = &view.card;
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let mark = match view.relation {
+            Some(Relation::Before) => Some("Before this"),
+            Some(Relation::After) => Some("After this"),
+            Some(Relation::Opened | Relation::Other) | None => None,
+        };
+        if let Some(mark) = mark {
+            content.append(&wrapped(mark, &["caption-heading"]));
+        }
+        let title = wrapped(&card.title, &["body"]);
+        title.set_lines(CARD_TITLE_LINES);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        content.append(&title);
+        if let Some(line) = move_line(&card.whose_move) {
+            content.append(&wrapped(&line, &["caption", "board-move"]));
+        }
+        if card.holds_up > 0 {
+            content.append(&wrapped(
+                &format!("holds up {}", card.holds_up),
+                &["caption", "dim-label"],
+            ));
+        }
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(format!("{}\n{}", card.id, card.title))
+            .build();
+        button.add_css_class("board-card");
+        if let Some(filter) = Filter::of(&card.whose_move) {
+            button.add_css_class(filter.css_class());
+        }
+        match view.relation {
+            Some(Relation::Other) => button.add_css_class("board-dimmed"),
+            Some(_) => button.add_css_class("board-linked"),
+            None => {}
+        }
+        let is_opened = view.relation == Some(Relation::Opened);
+        let workspace = self.clone();
+        let id = card.id.clone();
+        button.connect_clicked(move |_| {
+            workspace.open_card((!is_opened).then(|| id.clone()), false);
+        });
+        button
+    }
+
+    /// Opens a card next to the board, or closes the opened one.
+    fn open_card(&self, id: Option<String>, is_lifted: bool) {
+        {
+            let mut state = self.board.state.borrow_mut();
+            state.opened = id;
+            state.is_lifted = is_lifted;
+        }
+        self.board.detail.vadjustment().set_value(0.0);
+        // Leave the card's click before the cards are replaced.
+        let workspace = self.clone();
+        glib::idle_add_local_once(move || workspace.render_board());
+    }
+
+    fn fill_board_detail(&self, detail: &DetailView) {
+        let content = &self.board.detail_content;
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let title = wrapped(&detail.title, &["title-4"]);
+        title.set_hexpand(true);
+        title.set_selectable(true);
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Close")
+            .valign(gtk::Align::Start)
+            .build();
+        close.add_css_class("flat");
+        let workspace = self.clone();
+        close.connect_clicked(move |_| workspace.open_card(None, false));
+        heading.append(&title);
+        heading.append(&close);
+        let top = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        top.append(&heading);
+        top.append(&wrapped(&detail.caption, &["caption", "dim-label"]));
+        content.append(&top);
+
+        if let Some(line) = move_line(&detail.whose_move) {
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            row.add_css_class("board-question");
+            if let Some(filter) = Filter::of(&detail.whose_move) {
+                row.add_css_class(filter.css_class());
+            }
+            row.append(&wrapped(&line, &["board-move"]));
+            let asks = detail
+                .sessions
+                .iter()
+                .find(|session| matches!(session.standing, Standing::Asks(_)));
+            if let Some(session) = asks {
+                let answer = self.session_button("Answer", &session.id, true);
+                answer.set_halign(gtk::Align::Start);
+                row.append(&answer);
+            } else if detail.can_start {
+                row.append(&self.start_task_button(detail));
+            }
+            content.append(&row);
+        }
+
+        if !detail.sessions.is_empty() || !detail.past.is_empty() {
+            let section = section("Sessions");
+            for session in &detail.sessions {
+                let row = session_row(&session.name, &standing_line(session));
+                row.append(&self.session_button("Open", &session.id, false));
+                section.append(&row);
+            }
+            for past in &detail.past {
+                section.append(&self.past_session_row(past));
+            }
+            content.append(&section);
+        }
+        if !detail.before.is_empty() {
+            let section = section("Before this");
+            for (id, title, is_done) in &detail.before {
+                section.append(&self.task_link(id, title, *is_done));
+            }
+            content.append(&section);
+        }
+        let after = detail.after.len() + detail.further;
+        if after > 0 {
+            let section = section(&format!(
+                "After this: {after} {}",
+                if after == 1 { "task" } else { "tasks" }
+            ));
+            for (id, title) in &detail.after {
+                section.append(&self.task_link(id, title, false));
+            }
+            if detail.further > 0 {
+                section.append(&wrapped(
+                    &format!("and {} more", detail.further),
+                    &["caption", "dim-label"],
+                ));
+            }
+            content.append(&section);
+        }
+        if !detail.notes.is_empty() {
+            let section = section("Notes");
+            let text = wrapped(&detail.notes, &[]);
+            text.set_selectable(true);
+            section.append(&text);
+            content.append(&section);
+        }
+        if !detail.description.is_empty() {
+            let section = section("Description");
+            let text = wrapped(&detail.description, &[]);
+            text.set_selectable(true);
+            section.append(&text);
+            content.append(&section);
+        }
+    }
+
+    fn task_link(&self, id: &str, title: &str, is_done: bool) -> gtk::Button {
+        let label = wrapped(title, &["body"]);
+        label.set_hexpand(true);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let icon = gtk::Image::from_icon_name(if is_done {
+            "object-select-symbolic"
+        } else {
+            "radio-symbolic"
+        });
+        icon.set_valign(gtk::Align::Start);
+        icon.add_css_class(if is_done { "success" } else { "dim-label" });
+        content.append(&icon);
+        content.append(&label);
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(id)
+            .build();
+        button.add_css_class("flat");
+        button.add_css_class("board-link");
+        let workspace = self.clone();
+        let id = id.to_owned();
+        button.connect_clicked(move |_| {
+            // An epic has no card.
+            let has_card = workspace
+                .board
+                .state
+                .borrow()
+                .board
+                .as_ref()
+                .is_some_and(|board| board.task(&id).is_some());
+            if has_card {
+                workspace.open_card(Some(id.clone()), true);
+            }
+        });
+        button
+    }
+
+    fn past_session_row(&self, past: &PastSession) -> gtk::Box {
+        let when = agents_ui::local_time(past.last_seen_at)
+            .map(|time| agents_ui::format_time(&time, "%-d %B"))
+            .unwrap_or_default();
+        let row = session_row(&past.name, &format!("closed, last used {when}"));
+        let resume = gtk::Button::builder()
+            .label("Resume")
+            .valign(gtk::Align::Center)
+            .build();
+        let workspace = self.clone();
+        let past = past.clone();
+        resume.connect_clicked(move |button| {
+            // Reading the log takes a moment, and a second click would start a second one.
+            button.set_sensitive(false);
+            workspace.restore_conversation(past.provider, past.conversation_id.clone());
+        });
+        row.append(&resume);
+        row
+    }
+
+    fn start_task_button(&self, detail: &DetailView) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label("Start Agent")
+            .tooltip_text("Start Claude on this task with default settings")
+            .halign(gtk::Align::Start)
+            .build();
+        let workspace = self.clone();
+        let (id, title) = (detail.id.clone(), detail.title.clone());
+        button.connect_clicked(move |button| {
+            let (root, prompt) = {
+                let state = workspace.board.state.borrow();
+                let Some(system) = &state.system else { return };
+                (
+                    PathBuf::from(&state.root),
+                    start_prompt(system, &id, &title),
+                )
+            };
+            button.set_sensitive(false);
+            workspace.launch_controlled(
+                CreateSessionParams {
+                    kind: SessionKind::Claude,
+                    command: None,
+                    args: Vec::new(),
+                    cwd: Some(root.clone()),
+                    // The id in the name is what ties the session to the task.
+                    name: Some(format!("{id} {}", shorten(&title, 60))),
+                    project_root: Some(root.clone()),
+                    worktree_path: Some(root),
+                    initial_input: Some(prompt),
+                },
+                None,
+            );
+        });
+        button
+    }
+}
+
+/// The first prompt of an agent that is started on a task.
+fn start_prompt(system: &TicketSystem, id: &str, title: &str) -> String {
+    format!(
+        "Work on task {id} of this project: \"{title}\". Read it first with `{}`, and follow the project's own rules for tasks.",
+        system.read_command(id)
+    )
+}
+
+fn relation(board: &Board, opened: &board::Task, id: &str) -> Relation {
+    if opened.id == id {
+        Relation::Opened
+    } else if opened.needs.iter().any(|need| need == id) {
+        Relation::Before
+    } else if board.directly_after(&opened.id).contains(&id) {
+        Relation::After
+    } else {
+        Relation::Other
+    }
+}
+
+/// What the session says about its task.
+fn standing(record: &SessionRecord, facts: QueueFacts) -> Standing {
+    if let Some(question) = turn_end_ui::open_question(record) {
+        return Standing::Asks(question.text.clone());
+    }
+    if record.is_parked() {
+        let mark = record.turn_mark.as_ref().filter(|mark| mark.on_others);
+        return match mark {
+            Some(mark) => Standing::Waits(wait_reason(mark)),
+            None if record.done_at.is_some() => Standing::Finished,
+            None => Standing::Rests,
+        };
+    }
+    if record.state == SessionState::Waiting {
+        return Standing::Asks("answer in its session".to_owned());
+    }
+    if matches!(
+        record.state,
+        SessionState::Busy | SessionState::Running | SessionState::Reconnecting
+    ) {
+        return Standing::Works;
+    }
+    if QueueGroup::of(record, facts) == QueueGroup::WaitingOnOthers {
+        let mark = queue_ui::standing_mark(record, facts);
+        return Standing::Waits(mark.and_then(wait_reason));
+    }
+    if turn_end_ui::is_done(record, facts) {
+        Standing::Finished
+    } else {
+        Standing::Rests
+    }
+}
+
+fn wait_reason(mark: &crate::persist::TurnMark) -> Option<String> {
+    mark.report
+        .as_ref()
+        .and_then(|report| report.reason.clone())
+}
+
+fn standing_line(session: &TaskSession) -> String {
+    let standing = match &session.standing {
+        Standing::Asks(_) => "asks you something".to_owned(),
+        Standing::Works => "working".to_owned(),
+        Standing::Waits(Some(reason)) => format!("waits: {reason}"),
+        Standing::Waits(None) => "waits on others".to_owned(),
+        Standing::Finished => "done".to_owned(),
+        Standing::Rests => "stopped".to_owned(),
+    };
+    if session.is_parked {
+        format!("parked, {standing}")
+    } else {
+        standing
+    }
+}
+
+/// The line on a card that says whose move it is; a closed task has none.
+fn move_line(whose_move: &Move) -> Option<String> {
+    match whose_move {
+        Move::Yours(what) if what.is_empty() => Some("Your turn".to_owned()),
+        Move::Yours(what) => Some(format!("Your turn: {what}")),
+        Move::Working => Some("An agent works on it".to_owned()),
+        Move::CanStart => Some("Can start".to_owned()),
+        Move::Waiting(why) => Some(why.clone()),
+        Move::Done => None,
+    }
+}
+
+/// The task a closed conversation was about: the one its name or title has, or
+/// else the first one its first prompt names.
+fn task_of_past<'a>(board: &'a Board, name: &str, session: &ProviderSession) -> Option<&'a str> {
+    [
+        Some(name),
+        session.custom_title.as_deref(),
+        session.ai_title.as_deref(),
+        session.first_prompt.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|text| board.task_in_name(text))
+}
+
+fn project_name(root: &str) -> String {
+    agents_ui::agent_project_name(Path::new(root))
+}
+
+fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    // Otherwise a long title asks for a wide column.
+    label.set_width_chars(1);
+    label.set_max_width_chars(1);
+    label.set_hexpand(true);
+    label.set_halign(gtk::Align::Fill);
+    for class in classes {
+        label.add_css_class(class);
+    }
+    label
+}
+
+fn section(title: &str) -> gtk::Box {
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    section.append(&wrapped(title, &["heading", "dim-label"]));
+    section
+}
+
+fn session_row(name: &str, line: &str) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    text.set_hexpand(true);
+    text.append(&wrapped(name, &["body"]));
+    text.append(&wrapped(line, &["caption", "dim-label"]));
+    row.append(&text);
+    row
+}
+
+fn clear(container: &gtk::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+}
+
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, is_set: bool) {
+    if is_set {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+fn column_scroll(column: &gtk::Box) -> Option<gtk::ScrolledWindow> {
+    column.last_child().and_downcast()
+}
+
+/// How far each column is scrolled, by its state.
+fn scroll_positions(columns: &gtk::Box) -> HashMap<String, f64> {
+    let mut positions = HashMap::new();
+    let mut child = columns.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Some(column) = widget.downcast_ref::<gtk::Box>()
+            && let Some(scroll) = column_scroll(column)
+        {
+            positions.insert(
+                column.widget_name().to_string(),
+                scroll.vadjustment().value(),
+            );
+        }
+    }
+    positions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prompt_names_the_task_and_how_to_read_it() {
+        let system = TicketSystem::Beads(PathBuf::from("/work/la"));
+        let prompt = start_prompt(&system, "la-gcl.23", "Web version");
+        assert!(prompt.contains("bd show la-gcl.23") && prompt.contains("Web version"));
+    }
+}

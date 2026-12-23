@@ -46,6 +46,7 @@ mod agent_news_ui;
 mod agents_ui;
 mod appearance_ui;
 mod azure_ui;
+mod board_ui;
 mod brief_ui;
 mod capture;
 mod changes_ui;
@@ -125,6 +126,8 @@ struct Workspace {
     inactive_list: gtk::ListBox,
     inactive_sidebar_model: gio::ListStore,
     stack: gtk::Stack,
+    /// The tasks of one project, in the stack next to the sessions.
+    board: board_ui::BoardPage,
     center_tabs: gtk::Box,
     workspace_tabs: Rc<RefCell<crate::workspace_tabs::WorkspaceTabs>>,
     diff_page: gtk::Box,
@@ -699,6 +702,8 @@ fn build_window(shared: SharedState) -> Workspace {
     diff_viewer_host.set_visible(false);
     diff_page.append(&diff_viewer_host);
     stack.add_named(&diff_page, Some("changes-diff"));
+    let board = board_ui::BoardPage::new();
+    stack.add_named(&board.page, Some(board_ui::BOARD_PAGE));
 
     let center_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     center_tabs.set_margin_start(8);
@@ -1003,6 +1008,7 @@ fn build_window(shared: SharedState) -> Workspace {
         inactive_list: inactive_list.clone(),
         inactive_sidebar_model: gio::ListStore::new::<gtk::StringObject>(),
         stack: stack.clone(),
+        board,
         center_tabs: center_tabs.clone(),
         workspace_tabs: Rc::new(RefCell::new(crate::workspace_tabs::WorkspaceTabs::default())),
         diff_page: diff_page.clone(),
@@ -1343,6 +1349,7 @@ fn build_window(shared: SharedState) -> Workspace {
     workspace.install_menu_actions();
     workspace.install_brief_actions();
     workspace.install_pinned_panel();
+    workspace.install_board();
     workspace.install_focus_mode();
     workspace.install_pr_updates();
     workspace.install_shortcut_actions();
@@ -1412,7 +1419,12 @@ impl Workspace {
         self.rebuild_sidebar();
         for (window, was_selected, fallback) in fallbacks {
             if was_selected {
+                // The user looks at the board, not at the session that closed.
+                let board = window.visible_board();
                 window.select_another_session(fallback);
+                if let Some(root) = board {
+                    window.open_board(&root);
+                }
             }
             window.render_workspace_tabs();
         }
@@ -1523,7 +1535,9 @@ impl Workspace {
 
     /// The content header names the selected session, or the app when nothing is selected.
     pub(super) fn refresh_content_title(&self) {
-        if self.stack.visible_child_name().as_deref() == Some("changes-diff") {
+        if self.stack.visible_child_name().as_deref() == Some("changes-diff")
+            || self.board_is_visible()
+        {
             return;
         }
         let name = self.selected_session_id().and_then(|id| {

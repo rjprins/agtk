@@ -306,6 +306,11 @@ impl WorkspaceTabs {
         self.visible_tab.as_ref()
     }
 
+    /// Something else than a tab takes the main area; the tabs stay open.
+    pub fn show_no_tab(&mut self) {
+        self.visible_tab = None;
+    }
+
     pub fn diff_tab_id(key: &DiffTabKey) -> String {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);

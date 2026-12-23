@@ -276,6 +276,7 @@ impl<B: ControlBackend> McpServer<B> {
             }
             "open_diff" => ControlCommand::UiOpenDiff(parse_args::<UiOpenDiffParams>(arguments)?),
             "open_file" => ControlCommand::UiOpenFile(parse_args::<UiOpenFileParams>(arguments)?),
+            "open_board" => ControlCommand::UiOpenBoard(parse_args(arguments)?),
             "kill_session" => {
                 let params: SessionIdParams = parse_args(arguments)?;
                 ControlCommand::SessionClose(CloseSessionParams {
@@ -881,6 +882,15 @@ fn tool_definitions() -> Vec<Value> {
                     ("column", integer(1, 100_000)),
                 ],
                 &["sessionId", "path"],
+            ),
+        ),
+        tool(
+            "open_board",
+            "Open board",
+            "Show the tasks of a project's ticket system as a board in agtk's main area: a column per state, with whose move each task is and how many open tasks come after it. taskId opens one task next to the board. Works for projects that keep their tasks in beads, and only reads them. projectRoot is the absolute path of the project, as list_sessions gives it.",
+            schema(
+                &[("projectRoot", string()), ("taskId", string())],
+                &["projectRoot"],
             ),
         ),
         tool(

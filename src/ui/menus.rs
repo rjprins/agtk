@@ -235,6 +235,9 @@ impl Workspace {
         self.add_target_action("project-resume", |workspace, root| {
             workspace.open_agent_for_project(root)
         });
+        self.add_target_action("project-board", |workspace, root| {
+            workspace.open_board(root)
+        });
         self.add_target_action("project-worktrees", |workspace, root| {
             workspace.open_worktrees_for_project(root)
         });

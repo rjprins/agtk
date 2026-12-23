@@ -16,9 +16,9 @@ pub use protocol::{
     SessionNotifyWhenDoneParams, SessionParkParams, SessionReportTurnEndParams,
     SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
     SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope,
-    UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface, WorktreeCreateParams,
-    WorktreeListParams, WorktreeReapParams, control_timeout, decode_request, decode_response,
-    encode_request, encode_response, one_line,
+    UiOpenBoardParams, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout, decode_request,
+    decode_response, encode_request, encode_response, one_line,
 };
 pub use server::{ControlServer, PendingRequest};
 pub use state::{

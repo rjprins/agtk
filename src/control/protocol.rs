@@ -69,6 +69,7 @@ pub enum ControlCommand {
     UiShow(UiShowParams),
     UiOpenDiff(UiOpenDiffParams),
     UiOpenFile(UiOpenFileParams),
+    UiOpenBoard(UiOpenBoardParams),
     AppearanceSet(AppearanceSetParams),
     ShortcutSet(ShortcutSetParams),
     StateHookGet,
@@ -527,6 +528,16 @@ pub struct UiOpenFileParams {
     pub column: Option<u32>,
 }
 
+/// Shows the board of the ticket system that has this project's tasks, with one
+/// task opened when `taskId` names one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UiOpenBoardParams {
+    pub project_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -664,6 +675,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             let params: UiOpenFileParams = decode_params(wire.params)?;
             validate_ui_open_file(&params)?;
             ControlCommand::UiOpenFile(params)
+        }
+        "ui.open_board" => {
+            let params: UiOpenBoardParams = decode_params(wire.params)?;
+            validate_ui_open_board(&params)?;
+            ControlCommand::UiOpenBoard(params)
         }
         "appearance.set" => {
             let params: AppearanceSetParams = decode_params(wire.params)?;
@@ -1043,6 +1059,7 @@ impl ControlCommand {
             Self::UiShow(_) => "ui.show",
             Self::UiOpenDiff(_) => "ui.open_diff",
             Self::UiOpenFile(_) => "ui.open_file",
+            Self::UiOpenBoard(_) => "ui.open_board",
             Self::AppearanceSet(_) => "appearance.set",
             Self::ShortcutSet(_) => "shortcut.set",
             Self::StateHookGet => "state_hook.get",
@@ -1100,6 +1117,7 @@ impl ControlCommand {
             Self::UiShow(params) => Ok(("ui.show", serde_json::to_value(params)?)),
             Self::UiOpenDiff(params) => Ok(("ui.open_diff", serde_json::to_value(params)?)),
             Self::UiOpenFile(params) => Ok(("ui.open_file", serde_json::to_value(params)?)),
+            Self::UiOpenBoard(params) => Ok(("ui.open_board", serde_json::to_value(params)?)),
             Self::AppearanceSet(params) => Ok(("appearance.set", serde_json::to_value(params)?)),
             Self::ShortcutSet(params) => Ok(("shortcut.set", serde_json::to_value(params)?)),
             Self::StateHookGet => Ok(("state_hook.get", empty_params())),
@@ -1587,6 +1605,16 @@ fn validate_ui_open_file(params: &UiOpenFileParams) -> Result<(), ControlError> 
         return Err(invalid_params("line and column start at 1"));
     }
     Ok(())
+}
+
+fn validate_ui_open_board(params: &UiOpenBoardParams) -> Result<(), ControlError> {
+    if !params.project_root.is_absolute() {
+        return Err(invalid_params("projectRoot must be an absolute path"));
+    }
+    params
+        .task_id
+        .as_deref()
+        .map_or(Ok(()), |id| validate_id("taskId", id, 200))
 }
 
 fn validate_id(field: &str, value: &str, max_chars: usize) -> Result<(), ControlError> {

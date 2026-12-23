@@ -79,6 +79,7 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "clear_nudge",
             "open_diff",
             "open_file",
+            "open_board",
             "kill_session",
             "rename_session",
             "set_session_worktree",

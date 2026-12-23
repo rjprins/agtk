@@ -208,6 +208,58 @@ button.pr-in-review .attention-dot { background: currentColor; }
   padding-left: 2px;
   padding-right: 2px;
 }
+/* With a board, the arrow and the name are two buttons that read as one. */
+.project-actions > button.project-fold { min-width: 0; padding: 4px 2px; }
+.navigation-sidebar row.board-open {
+  background: color-mix(in srgb, var(--accent-bg-color) 35%, transparent);
+  box-shadow: inset 4px 0 var(--accent-bg-color);
+}
+/* The board. The color says whose move a card is: green yours, blue free to start,
+   amber at work, gray waiting. */
+.board-yours { --board-color: var(--success-color); }
+.board-can-start { --board-color: var(--accent-color); }
+.board-working { --board-color: var(--warning-color); }
+.board-waiting { --board-color: color-mix(in srgb, currentColor 65%, transparent); }
+.board-system {
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 0.85em;
+}
+.board-dot { min-width: 9px; min-height: 9px; border-radius: 50%; background: var(--board-color); }
+button.board-filter { border-radius: 16px; padding: 2px 12px; font-weight: normal; }
+.board-column {
+  padding: 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+button.board-card {
+  padding: 8px 10px;
+  font-weight: normal;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+button.board-card:hover { background: color-mix(in srgb, currentColor 13%, transparent); }
+button.board-card.board-yours, button.board-card.board-can-start, button.board-card.board-working {
+  background: color-mix(in srgb, var(--board-color) 14%, transparent);
+}
+button.board-card.board-yours:hover, button.board-card.board-can-start:hover,
+button.board-card.board-working:hover {
+  background: color-mix(in srgb, var(--board-color) 22%, transparent);
+}
+button.board-card.board-linked { box-shadow: inset 0 0 0 2px currentColor; }
+button.board-card.board-dimmed { opacity: 0.5; }
+.board-move { color: var(--board-color); }
+.board-question {
+  --board-color: var(--success-color);
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--board-color) 14%, transparent);
+}
+.board-question.board-can-start { --board-color: var(--accent-color); }
+.board-question.board-working { --board-color: var(--warning-color); }
+.board-question.board-waiting { --board-color: color-mix(in srgb, currentColor 65%, transparent); }
+.board-detail { border-left: 1px solid var(--border-color); background: var(--sidebar-bg-color); }
+button.board-link { padding: 4px 6px; font-weight: normal; }
 .workspace-tab-agent:not(:checked) {
   color: var(--accent-color);
   background: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);

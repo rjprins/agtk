@@ -112,12 +112,14 @@ impl Workspace {
         open.connect_clicked(move |_| workspace.open_launch_for_project(&open_root));
 
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        for button in [
-            open,
-            self.quick_claude_button(root),
-            self.launch_button(root),
-            self.resume_button(root),
-        ] {
+        let buttons = [
+            Some(open),
+            self.board_button(root),
+            Some(self.quick_claude_button(root)),
+            Some(self.launch_button(root)),
+            Some(self.resume_button(root)),
+        ];
+        for button in buttons.into_iter().flatten() {
             let popover = self.queue.projects.popover.downgrade();
             button.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {

@@ -154,6 +154,11 @@ impl App {
                 self.directory.path().join("emacs-args"),
             )
             .env("AGTK_AZURE_BIN", self.directory.path().join("fake-az"))
+            .env("AGTK_BD_BIN", self.directory.path().join("fake-bd"))
+            .env(
+                "AGTK_BD_ISSUES_FILE",
+                self.directory.path().join("bd-issues.json"),
+            )
             .env(
                 "AGTK_AZURE_PRS_FILE",
                 self.directory.path().join("azure-prs.json"),
@@ -325,6 +330,164 @@ fn controlled_launches_fill_an_empty_view_but_never_take_the_selection() {
         .map(|s| s["id"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(order, vec![first_id, second_id]);
+}
+
+/// The board's columns as inspection lists them: each title with its cards' labels.
+fn board_columns(app: &App) -> Vec<(String, Vec<String>)> {
+    let inspection = app.request("ui.inspect", json!({}));
+    let Some(board) = find_node(&inspection["root"], "board") else {
+        return Vec::new();
+    };
+    let label = |node: &Value| node["label"].as_str().unwrap_or_default().to_owned();
+    board["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["role"] == "list")
+        .map(|column| {
+            let cards = column["children"].as_array().unwrap();
+            (label(column), cards.iter().map(label).collect())
+        })
+        .collect()
+}
+
+fn find_node<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+    if node["id"] == id {
+        return Some(node);
+    }
+    node["children"]
+        .as_array()?
+        .iter()
+        .find_map(|child| find_node(child, id))
+}
+
+fn wait_board(app: &App, what: &str, is_right: impl Fn(&[(String, Vec<String>)]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let columns = board_columns(app);
+        if is_right(&columns) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{what}: {columns:?}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
+    let app = App::new();
+    let project = app.directory.path().join("shop");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    let project = project.canonicalize().unwrap();
+    let fake_bd = app.directory.path().join("fake-bd");
+    // Fails without --readonly: agtk may not change the tasks.
+    std::fs::write(
+        &fake_bd,
+        "#!/bin/sh\n[ \"$1\" = --readonly ] || exit 3\ncase \"$2\" in\n  list) cat \"$AGTK_BD_ISSUES_FILE\" ;;\n  statuses) printf '%s' '{\"custom_statuses\":[{\"name\":\"review\",\"category\":\"wip\"}]}' ;;\n  *) exit 2 ;;\nesac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_bd, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let issue = |id: &str, title: &str, status: &str, needs: &[&str]| {
+        json!({"id":id,"title":title,"status":status,"priority":1,"issue_type":"task",
+            "dependencies":needs.iter().map(|need| json!({"depends_on_id":need,"type":"blocks"})).collect::<Vec<_>>()})
+    };
+    let write_issues = |issues: Value| {
+        std::fs::write(
+            app.directory.path().join("bd-issues.json"),
+            issues.to_string(),
+        )
+        .unwrap();
+    };
+    write_issues(json!([
+        issue("sh-1", "Choose a style", "review", &[]),
+        issue("sh-2", "Build the shop", "open", &["sh-1"]),
+        issue("sh-3", "Write the terms", "open", &[]),
+        issue("sh-4", "Pick a name", "closed", &[]),
+    ]));
+
+    let other = app.request(
+        "session.create",
+        json!({"kind":"shell","cwd":app.directory.path()}),
+    );
+    let refused = app.request_body("ui.open_board", json!({"projectRoot":app.directory.path()}));
+    assert!(
+        matches!(&refused, ResponseBody::Failure(error) if error.code == ErrorCode::InvalidParams),
+        "{refused:?}"
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    let expected = |sh3: &str| {
+        vec![
+            (
+                "Open 2".to_owned(),
+                vec![
+                    format!("Write the terms | {sh3} | 0"),
+                    "Build the shop | Waits for Choose a style | 0".to_owned(),
+                ],
+            ),
+            ("In progress 0".to_owned(), Vec::new()),
+            (
+                "Review 1".to_owned(),
+                vec!["Choose a style | Your turn: review it | 1".to_owned()],
+            ),
+            ("Closed 1".to_owned(), vec!["Pick a name |  | 0".to_owned()]),
+        ]
+    };
+    wait_board(&app, "the tasks as read", |columns| {
+        columns == expected("Can start")
+    });
+
+    // A session with the id in its name works on the task; its question is the user's.
+    let agent = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"sh-3 terms"}),
+    );
+    let agent_id = agent["id"].as_str().unwrap();
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":agent_id,"outcome":"question","question":"Which law?"}),
+    );
+    // Reopening draws at once, also while the test window is not the active one.
+    app.request(
+        "ui.open_board",
+        json!({"projectRoot":project,"taskId":"sh-3"}),
+    );
+    wait_board(&app, "the agent's question on its card", |columns| {
+        columns == expected("Your turn: Which law?")
+    });
+    let inspection = app.request("ui.inspect", json!({}));
+    let detail = find_node(&inspection["root"], "board-detail").unwrap();
+    assert_eq!(detail["label"], "Write the terms");
+    assert_eq!(
+        detail["children"][0]["label"],
+        "sh-3 terms, asks you something"
+    );
+
+    // What the board had to wait for is done, so the next task can start.
+    write_issues(json!([
+        issue("sh-1", "Choose a style", "closed", &[]),
+        issue("sh-2", "Build the shop", "open", &["sh-1"]),
+    ]));
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "the tasks read again", |columns| {
+        columns
+            .first()
+            .is_some_and(|(_, cards)| *cards == ["Build the shop | Can start | 0"])
+    });
+
+    // Closing the session behind the board leaves the board in view.
+    app.request("session.close", json!({"sessionId":other["id"]}));
+    let inspection = app.request("ui.inspect", json!({}));
+    assert!(find_node(&inspection["root"], "board").is_some());
+
+    // A session takes the board's place, and the board is still there to go back to.
+    app.request("session.select", json!({"sessionId":agent_id}));
+    let inspection = app.request("ui.inspect", json!({}));
+    assert!(find_node(&inspection["root"], "board").is_none());
+    assert_eq!(
+        find_node(&inspection["root"], "terminal-pane").unwrap()["isVisible"],
+        true
+    );
 }
 
 #[test]
