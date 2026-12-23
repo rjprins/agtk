@@ -111,7 +111,7 @@ pub enum ControlCommand {
     SessionRestart(SessionIdParams),
     SessionFork(SessionIdParams),
     /// Stops an agent but keeps its row, saved, until `SessionUnpark` resumes it.
-    SessionPark(SessionIdParams),
+    SessionPark(SessionParkParams),
     /// Resumes a parked agent's conversation in its row.
     SessionUnpark(SessionIdParams),
     SessionSetState(SessionSetStateParams),
@@ -416,6 +416,15 @@ pub struct SessionSetWaitingOnOthersParams {
     /// The session it waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaited_session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionParkParams {
+    pub session_id: String,
+    /// When the session comes back to the user, such as `2027-01-04`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 /// How an agent's turn ended. That others have the next step is
@@ -923,7 +932,14 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
         }
         "session.restart" => ControlCommand::SessionRestart(decode_session_params(wire.params)?),
         "session.fork" => ControlCommand::SessionFork(decode_session_params(wire.params)?),
-        "session.park" => ControlCommand::SessionPark(decode_session_params(wire.params)?),
+        "session.park" => {
+            let params: SessionParkParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            if let Some(until) = &params.until {
+                validate_local_time(until, "until")?;
+            }
+            ControlCommand::SessionPark(params)
+        }
         "session.unpark" => ControlCommand::SessionUnpark(decode_session_params(wire.params)?),
         "session.open_magit" => {
             ControlCommand::SessionOpenMagit(decode_session_params(wire.params)?)

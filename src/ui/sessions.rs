@@ -579,6 +579,7 @@ impl Workspace {
                         workspace.stop_parked_host(&id);
                     }
                     workspace.backfill_waiting_since();
+                    workspace.backfill_parked_questions();
                 }
                 Err(error) => workspace.show_error(&format!("Could not load workspace: {error}")),
             },

@@ -11,10 +11,11 @@ use agtk::control::{
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
     RenameSessionParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionReportTurnEndParams,
-    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
-    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiShowParams,
-    UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
+    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
+    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
+    TurnOutcome, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
+    WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -323,7 +324,8 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
     assert_fixture_command(&["session", "unpin"], ControlCommand::SessionUnpin);
     assert_fixture_command(
         &["session", "park", "claude-7"],
-        ControlCommand::SessionPark(SessionIdParams {
+        ControlCommand::SessionPark(SessionParkParams {
+            until: None,
             session_id: "claude-7".to_owned(),
         }),
     );

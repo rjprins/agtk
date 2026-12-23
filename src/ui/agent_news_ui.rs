@@ -41,7 +41,7 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
 
 impl Workspace {
     /// The agent that sent the request, from the session it runs in.
-    fn asking_agent(&self, pending: &PendingRequest) -> Option<SessionRecord> {
+    pub(super) fn asking_agent(&self, pending: &PendingRequest) -> Option<SessionRecord> {
         let origin = pending.request.origin_session_id.as_deref()?;
         self.sessions
             .borrow()

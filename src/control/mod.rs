@@ -13,12 +13,12 @@ pub use protocol::{
     PROTOCOL_VERSION, PrAcknowledgeParams, PrLaunchReviewParams, PrListParams,
     PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams, RenameSessionParams,
     ResponseBody, SendInputParams, SessionIdParams, SessionMessageManagerParams,
-    SessionNotifyWhenDoneParams, SessionReportTurnEndParams, SessionSetStateParams,
-    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
-    ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope, UiOpenDiffParams,
-    UiOpenFileParams, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
-    WorktreeReapParams, control_timeout, decode_request, decode_response, encode_request,
-    encode_response, one_line,
+    SessionNotifyWhenDoneParams, SessionParkParams, SessionReportTurnEndParams,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope,
+    UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface, WorktreeCreateParams,
+    WorktreeListParams, WorktreeReapParams, control_timeout, decode_request, decode_response,
+    encode_request, encode_response, one_line,
 };
 pub use server::{ControlServer, PendingRequest};
 pub use state::{

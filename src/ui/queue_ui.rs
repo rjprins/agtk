@@ -57,7 +57,11 @@ impl QueueGroup {
     /// `facts` is what agtk knows about whom the session waits on.
     pub(super) fn of(record: &SessionRecord, facts: QueueFacts) -> Self {
         if record.is_parked() {
-            Self::Parked
+            if park_ui::is_back(record, facts) {
+                Self::YourTurn
+            } else {
+                Self::Parked
+            }
         } else if standing_question(record, facts).is_some() {
             Self::YourTurn
         } else if record.always_on {
@@ -202,6 +206,8 @@ pub(super) struct QueueFacts {
     pub(super) started_done_at: u64,
     /// Nothing will end the session's wait on others any more.
     pub(super) wait_over: Option<WaitOver>,
+    /// The day until which the session was parked has come.
+    pub(super) park_over: bool,
 }
 
 impl QueueFacts {
@@ -368,9 +374,14 @@ pub(super) fn turn_waiting_since(record: &SessionRecord) -> u64 {
 /// on its PR or from a session it started, starts the wait over, as a new
 /// turn does.
 pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
-    if !record.is_parked()
-        && let Some(question) = standing_question(record, facts)
-    {
+    if record.is_parked() {
+        return if park_ui::is_back(record, facts) {
+            park_ui::back_since(record, facts)
+        } else {
+            record.parked_at.unwrap_or_default()
+        };
+    }
+    if let Some(question) = standing_question(record, facts) {
         return question.at;
     }
     match QueueGroup::of(record, facts) {
@@ -384,7 +395,8 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
         QueueGroup::Working => status_ui::state_since(record),
         // These keep the order of the project list.
         QueueGroup::AlwaysOn | QueueGroup::Terminals => 0,
-        QueueGroup::Parked => record.parked_at.unwrap_or_default(),
+        // Dealt with above.
+        QueueGroup::Parked => 0,
     }
 }
 
@@ -629,6 +641,14 @@ impl Workspace {
         }
         let now = now_millis();
         for session in sessions.values() {
+            if session
+                .record
+                .parked_until
+                .is_some_and(|until| until <= now)
+                && let Some(facts) = facts.get_mut(&session.record.id)
+            {
+                facts.park_over = true;
+            }
             let Some(mark) = &session.record.turn_mark else {
                 continue;
             };
@@ -648,8 +668,16 @@ impl Workspace {
     /// Whether the user can drag `dragged` into `group`: between Your Turn and
     /// Waiting on Others, and only to the other one.
     pub(super) fn can_move_to_queue_group(&self, dragged: &str, group: QueueGroup) -> bool {
-        self.queue_group_of(dragged)
-            .is_some_and(|from| from.takes_drops() && group.takes_drops() && from != group)
+        // A parked one that is back in Your Turn has no agent that could wait.
+        let is_parked = self
+            .sessions
+            .borrow()
+            .get(dragged)
+            .is_none_or(|session| session.record.is_parked());
+        !is_parked
+            && self
+                .queue_group_of(dragged)
+                .is_some_and(|from| from.takes_drops() && group.takes_drops() && from != group)
     }
 
     /// Moves a session dropped at `at` on `row` to `group`, and asks there
@@ -1053,6 +1081,7 @@ impl Workspace {
             // Under the caption: what the agent asks, or what it waits for.
             let reason = match group {
                 _ if !is_queue => None,
+                _ if session.record.is_parked() => park_ui::describe(&session.record, facts),
                 QueueGroup::YourTurn => standing_question(&session.record, facts)
                     .map(|question| question.text.clone())
                     .or_else(|| {
@@ -1280,16 +1309,19 @@ impl Workspace {
             .is_some_and(|session| session.record.is_parked());
         if parked {
             self.resume_exited_session(id);
-        } else if let Err(error) = self.park_session(id) {
+        } else if let Err(error) = self.park_session(id, None, false) {
             self.show_error(error);
         }
     }
 
     /// Answers `session.park` and `session.unpark`.
     pub(super) fn handle_park_control(&self, pending: PendingRequest) {
-        let (session_id, park) = match &pending.request.command {
-            ControlCommand::SessionPark(params) => (params.session_id.clone(), true),
-            ControlCommand::SessionUnpark(params) => (params.session_id.clone(), false),
+        let (session_id, park, until) = match &pending.request.command {
+            ControlCommand::SessionPark(params) => {
+                let until = params.until.as_deref().and_then(parse_local_millis);
+                (params.session_id.clone(), true, until)
+            }
+            ControlCommand::SessionUnpark(params) => (params.session_id.clone(), false, None),
             _ => return,
         };
         let record = self
@@ -1322,7 +1354,8 @@ impl Workspace {
             }
             return;
         }
-        if let Err(error) = self.park_session(&session_id) {
+        let by_agent = self.asking_agent(&pending).is_some();
+        if let Err(error) = self.park_session(&session_id, until, by_agent) {
             self.report_failure(
                 Some(pending),
                 ErrorCode::OperationRefused,
@@ -1336,12 +1369,30 @@ impl Workspace {
 
     /// Stops the session's agent and keeps its row to pick up later. The mark
     /// is saved before the agent stops, so after a crash in between agtk still
-    /// finds the session parked. Parking a parked session changes nothing.
-    pub(super) fn park_session(&self, id: &str) -> Result<(), &'static str> {
-        let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
+    /// finds the session parked. A parked session only takes another `until`,
+    /// the time it comes back to the user. `by_agent` says who parks it.
+    pub(super) fn park_session(
+        &self,
+        id: &str,
+        until: Option<u64>,
+        by_agent: bool,
+    ) -> Result<(), &'static str> {
+        let Some(mut record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
             return Err("the session is gone");
         };
+        if until.is_some_and(|until| until <= now_millis()) {
+            return Err("until has passed already");
+        }
         if record.is_parked() {
+            if until.is_some() {
+                record.parked_until = until;
+                if let Some(session) = self.sessions.borrow_mut().get_mut(id) {
+                    session.record.parked_until = until;
+                }
+                self.persist_record(record);
+                self.show_park_state(id);
+                self.refresh_queue();
+            }
             return Ok(());
         }
         if !can_park(&record) {
@@ -1356,6 +1407,12 @@ impl Workspace {
                 return Err("the session is gone");
             };
             session.record.parked_at = Some(now_millis());
+            session.record.parked_until = until;
+            session.record.parked_by_agent = by_agent;
+            session.record.parked_at_work = matches!(
+                session.record.state,
+                SessionState::Busy | SessionState::Waiting
+            );
             session.record.clone()
         };
         self.persist_record(parked.clone());
@@ -1519,6 +1576,10 @@ pub(super) fn show_park_controls(row: &SessionRow, record: &SessionRecord) {
     let mut wanted = Vec::new();
     if parked || can_park(record) {
         wanted.push((item, "win.session-park"));
+        wanted.push(("Park Until…", "win.session-park-until"));
+    }
+    if parked && (record.parked_by_agent || record.parked_until.is_some()) {
+        wanted.push(("Keep Parked", "win.session-keep-parked"));
     }
     wanted.push(if record.always_on {
         ("Remove from Always On", "win.session-always-on")
@@ -1563,6 +1624,7 @@ mod tests {
         started_working: false,
         started_done_at: 0,
         wait_over: None,
+        park_over: false,
     };
 
     fn queue_rank(record: &SessionRecord, facts: QueueFacts) -> (QueueGroup, u64, i64) {

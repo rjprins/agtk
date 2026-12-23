@@ -7224,3 +7224,112 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
         "Shall I remove the branch?"
     );
 }
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn a_session_is_parked_until_a_day_chosen_from_its_menu() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let app = App::maximized();
+    let id = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":app.directory.path(),"name":"later"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.request(
+        "session.set_state",
+        json!({
+            "sessionId":id,"state":"idle",
+            "conversationId":"3f0c2f0e-0000-4000-8000-000000000001"
+        }),
+    );
+    app.request("session.select", json!({"sessionId":id}));
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let pause = |millis: u64| thread::sleep(Duration::from_millis(millis));
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    // A click makes the window active, and the first key is lost.
+    for (x, y) in [(-10_000.0, -10_000.0), (600.0, 300.0)] {
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+    }
+    for down in [true, false] {
+        call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+    }
+    tap(42);
+    pause(300);
+
+    app.activate_target_action("session-park-until", &id);
+    pause(600);
+    // Enter on the first button: Tomorrow.
+    tap(28);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let session = loop {
+        let state = app.request("app.get_state", json!({}));
+        let session = state["sessions"][0].clone();
+        if session["parkedAt"].is_u64() {
+            break session;
+        }
+        assert!(Instant::now() < deadline, "{session}");
+        pause(50);
+    };
+    let until = session["parkedUntil"].as_u64().unwrap() / 1_000;
+    let tomorrow = glib::DateTime::now_local().unwrap().add_days(1).unwrap();
+    let day = glib::DateTime::from_unix_local(until as i64).unwrap();
+    assert_eq!(
+        day.format("%F %T").unwrap(),
+        tomorrow.format("%F 00:00:00").unwrap()
+    );
+
+    app.activate_target_action("session-keep-parked", &id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = app.request("app.get_state", json!({}));
+        if state["sessions"][0]["parkedUntil"].is_null() {
+            assert!(state["sessions"][0]["parkedAt"].is_u64());
+            break;
+        }
+        assert!(Instant::now() < deadline, "{state}");
+        pause(50);
+    }
+    call("Stop", None);
+}

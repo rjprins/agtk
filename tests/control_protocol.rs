@@ -239,7 +239,11 @@ fn every_core_method_decodes_to_a_typed_command() {
         ),
         ("session.pin", r#"{"sessionId":"claude-1"}"#, "SessionPin"),
         ("session.unpin", "{}", "SessionUnpin"),
-        ("session.park", r#"{"sessionId":"claude-1"}"#, "SessionPark"),
+        (
+            "session.park",
+            r#"{"sessionId":"claude-1","until":"2027-01-04"}"#,
+            "SessionPark",
+        ),
         (
             "session.unpark",
             r#"{"sessionId":"claude-1"}"#,
@@ -896,6 +900,38 @@ fn a_message_to_a_manager_has_text_and_a_limit() {
     assert!(decode(&"é".repeat(4_000)).is_ok());
     for refused in ["", " \n ", &"x".repeat(4_001)] {
         assert_eq!(decode(refused).unwrap_err().code, ErrorCode::InvalidParams);
+    }
+}
+
+#[test]
+fn a_wait_and_a_park_take_a_time_that_can_be_read() {
+    let decode = |method: &str, params: serde_json::Value| {
+        let request = serde_json::json!({
+            "version": 1, "id": "agent", "method": method, "params": params,
+        });
+        decode_request(request.to_string().as_bytes()).map(|request| request.command)
+    };
+    for method in ["session.set_waiting_on_others", "session.park"] {
+        for until in [
+            "2027-01-04",
+            "2027-01-04T09:30",
+            "2027-01-04T09:30:00+01:00",
+        ] {
+            let params = serde_json::json!({"sessionId":"claude-1","until":until});
+            assert!(decode(method, params).is_ok(), "{method} {until}");
+        }
+        for until in ["", "tomorrow", "09:30"] {
+            let params = serde_json::json!({"sessionId":"claude-1","until":until});
+            let error = decode(method, params).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidParams, "{method} {until}");
+        }
+    }
+    for refused in [
+        serde_json::json!({"sessionId":"claude-1","awaitedSessionId":"claude-1"}),
+        serde_json::json!({"sessionId":"claude-1","waiting":false,"until":"2027-01-04"}),
+    ] {
+        let error = decode("session.set_waiting_on_others", refused).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
     }
 }
 

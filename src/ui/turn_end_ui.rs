@@ -140,7 +140,7 @@ pub(super) fn done_after(
 const MAX_MESSAGE_READS: u8 = 4;
 
 /// A question from an agent's message, without its bold and code marks.
-fn plain_question(text: &str) -> String {
+pub(super) fn plain_question(text: &str) -> String {
     truncate_chars(&text.replace("**", "").replace('`', ""), MAX_QUESTION_CHARS)
 }
 

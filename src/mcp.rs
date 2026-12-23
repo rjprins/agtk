@@ -782,8 +782,11 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "park_session",
             "Park session",
-            "Park one exact Claude or Codex session to pick up later: its agent stops, and its row stays in the sidebar, marked parked, until the user or unpark_session resumes its conversation. A parked session is saved and stays parked across a restart or crash of agtk, and it keeps its worktree in use. Only an agent whose conversation agtk knows can be parked, since it resumes from that conversation. Parking a parked session changes nothing. list_sessions reports when a session was parked as parkedAt.",
-            schema(&[("sessionId", string())], &["sessionId"]),
+            "Park one exact Claude or Codex session to pick up later: its agent stops, and its row stays in the sidebar, marked parked, until the user or unpark_session resumes its conversation. A parked session is saved and stays parked across a restart or crash of agtk, and it keeps its worktree in use. Only an agent whose conversation agtk knows can be parked, since it resumes from that conversation. until gives the day it comes back to the user in Your Turn, such as 2027-01-04; its agent stays stopped until the user resumes it. Parking a parked session only changes that day. When you, an agent, park a session with an open question for the user, it stays in Your Turn, as only the user can put a question away. list_sessions reports when a session was parked as parkedAt, and that day as parkedUntil.",
+            schema(
+                &[("sessionId", string()), ("until", string())],
+                &["sessionId"],
+            ),
         ),
         tool(
             "unpark_session",

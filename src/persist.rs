@@ -50,6 +50,15 @@ pub struct SessionRecord {
     /// When the user parked the session: its agent stopped, its row kept for later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_at: Option<u64>,
+    /// The day the user wants a parked session back, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked_until: Option<u64>,
+    /// An agent parked it, not the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked_by_agent: bool,
+    /// Its agent was in the middle of a turn when it was parked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parked_at_work: bool,
     /// When the agent's last turn ended, in Unix milliseconds. Looking at the
     /// session leaves it alone; only new work for the agent moves it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +169,9 @@ impl SessionRecord {
             position: 0,
             renamed: false,
             parked_at: None,
+            parked_until: None,
+            parked_by_agent: false,
+            parked_at_work: false,
             waiting_since: None,
             turn_mark: None,
             open_question: None,

@@ -68,6 +68,7 @@ mod menus;
 mod merged_reviews_ui;
 mod modal;
 mod model_picker;
+mod park_ui;
 mod pinned_ui;
 mod pr_news_ui;
 mod preferences_ui;

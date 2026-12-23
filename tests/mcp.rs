@@ -6,9 +6,9 @@ use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams,
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
     NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionReportTurnEndParams,
-    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams, TurnOutcome,
-    WorktreeCreateParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
+    SessionReportTurnEndParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
+    SetSessionWorktreeParams, TurnOutcome, WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -310,7 +310,10 @@ fn parking_and_unparking_map_to_the_typed_local_control_protocol() {
     assert_eq!(
         server.backend().calls.borrow().as_slice(),
         [
-            ControlCommand::SessionPark(session()),
+            ControlCommand::SessionPark(SessionParkParams {
+                session_id: "claude-1".to_owned(),
+                until: None
+            }),
             ControlCommand::SessionUnpark(session()),
         ]
     );

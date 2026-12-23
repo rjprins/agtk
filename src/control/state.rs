@@ -111,6 +111,8 @@ pub struct SessionSummary {
     pub position: i64,
     /// When the user parked the session; it then has no process until resumed.
     pub parked_at: Option<u64>,
+    /// When a parked session comes back to the user.
+    pub parked_until: Option<u64>,
     /// When the agent's last turn ended; looking at the session leaves it alone.
     pub waiting_since: Option<u64>,
     /// The session whose agent started this one through agtk.

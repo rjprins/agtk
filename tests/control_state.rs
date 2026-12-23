@@ -64,6 +64,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
             state_changed_at: 0,
             position: 0,
             parked_at: None,
+            parked_until: None,
             waiting_since: None,
             started_by: None,
             waiting_on_others: Some(agtk::control::WaitingOnOthersSummary {
@@ -144,6 +145,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "stateChangedAt": 0,
                 "position": 0,
                 "parkedAt": null,
+                "parkedUntil": null,
                 "waitingSince": null,
                 "startedBy": null,
                 "waitingOnOthers": {

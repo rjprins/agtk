@@ -13,11 +13,11 @@ use agtk::control::{
     FocusEnterParams, GetTextParams, NudgePostParams, PrAcknowledgeParams, PrLaunchReviewParams,
     PrListParams, PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams,
     RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionReportTurnEndParams,
-    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionState, SessionVisitsParams,
-    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope,
-    UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface, WaitCondition,
-    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
+    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
+    SessionState, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
+    StateHookSetParams, TurnOutcome, UiDiffScope, UiOpenDiffParams, UiOpenFileParams, UiShowParams,
+    UiSurface, WaitCondition, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::history::submitted_prompt;
 use agtk::instance::{InstanceName, InstancePaths};
@@ -553,9 +553,16 @@ fn parse_session_command(action: &str, arguments: &[String]) -> Result<ControlCo
             _ => Err(usage_failure()),
         },
         "park" => match arguments {
-            [session_id] => Ok(ControlCommand::SessionPark(SessionIdParams {
+            [session_id] => Ok(ControlCommand::SessionPark(SessionParkParams {
                 session_id: session_id.clone(),
+                until: None,
             })),
+            [session_id, flag, until] if flag == "--until" => {
+                Ok(ControlCommand::SessionPark(SessionParkParams {
+                    session_id: session_id.clone(),
+                    until: Some(until.clone()),
+                }))
+            }
             _ => Err(usage_failure()),
         },
         "unpark" => match arguments {
@@ -1316,7 +1323,7 @@ fn usage_failure() -> Failure {
 }
 
 fn usage() -> &'static str {
-    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID|session unpark ID|session state ID STATE [--hook-input]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|none|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
+    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID [--until DAY]|session unpark ID|session state ID STATE [--hook-input]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|none|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
 }
 
 fn client_exit_code(error: &ClientError) -> u8 {

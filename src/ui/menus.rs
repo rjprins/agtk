@@ -212,6 +212,12 @@ impl Workspace {
         });
         self.add_target_action("session-close", |workspace, id| workspace.close_session(id));
         self.add_target_action("session-park", |workspace, id| workspace.toggle_park(id));
+        self.add_target_action("session-park-until", |workspace, id| {
+            workspace.ask_park_until(id)
+        });
+        self.add_target_action("session-keep-parked", |workspace, id| {
+            workspace.keep_parked(id)
+        });
         self.add_target_action("session-always-on", |workspace, id| {
             workspace.toggle_always_on(id)
         });

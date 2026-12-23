@@ -69,6 +69,18 @@ say what ends its wait, and agtk brings the session to Your Turn when:
 agtk does not wake the agent itself. Whether the wait is really over is for the
 user or the agent to say, and a wake-up costs a turn.
 
+## Parked
+
+Parked had become both "later" and "finished", and it hid questions: of 28 parked
+sessions, at least 7 ended with a question and 6 were done. It stays a silent
+group all the same, with only its count in sight. What changes is that:
+
+- each row says how the session stood when it was parked. For sessions parked
+  before this, agtk looks once in their logs for the question they ended with;
+- a session can be parked until a day. It comes back stopped, because starting an
+  agent costs a turn and the user may only want to put it off again;
+- an agent that parks a session does not silence its question.
+
 ## How good the guess is
 
 Tried on 2026-12-23 with `qwen3:4b` on the last messages of real conversations,
