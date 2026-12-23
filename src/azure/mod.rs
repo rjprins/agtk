@@ -316,10 +316,9 @@ mod tests {
 
     #[test]
     fn ssh_remotes_decode_spaces_in_project_and_repository() {
-        let reference = parse_azure_remote(
-            "git@ssh.dev.azure.com:v3/example/Sample%20Project/Sample%20App",
-        )
-        .unwrap();
+        let reference =
+            parse_azure_remote("git@ssh.dev.azure.com:v3/example/Sample%20Project/Sample%20App")
+                .unwrap();
         assert_eq!(reference.org_url, "https://dev.azure.com/example");
         assert_eq!(reference.project, "Sample Project");
         assert_eq!(reference.repository, "Sample App");
