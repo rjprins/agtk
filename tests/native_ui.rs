@@ -6709,6 +6709,93 @@ fn ctrl_scroll_over_the_reader_resizes_only_the_reader() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn the_reader_toggle_takes_a_click_at_the_bottom_edge_of_the_screen() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let app = App::maximized();
+    let id = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":app.directory.path(),"name":"reader"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.request("session.select", json!({"sessionId":id}));
+    let toggle = || {
+        let inspection = app.request("ui.inspect", json!({}));
+        find_node(&inspection["root"], "reader-toggle")
+            .unwrap()
+            .clone()
+    };
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let send = |path: &str, interface: &str, method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            path,
+            interface,
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap()
+    };
+    let remote = send(
+        "/org/gnome/Mutter/RemoteDesktop",
+        destination,
+        "CreateSession",
+        None,
+    );
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        send(
+            &remote_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters,
+        );
+        thread::sleep(Duration::from_millis(60));
+    };
+    call("Start", None);
+    thread::sleep(Duration::from_millis(1_000));
+
+    // Near both ends of the button, with the pointer pushed down until the
+    // screen stops it.
+    for from_left in [true, false] {
+        let before = toggle();
+        assert_eq!(before["isVisible"], true);
+        let left = before["bounds"]["x"].as_f64().unwrap();
+        let width = before["bounds"]["width"].as_f64().unwrap();
+        let x = left + if from_left { 2.0 } else { width - 2.0 };
+        for motion in [(-10000.0, -10000.0), (x, 0.0), (0.0, 10000.0)] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+        }
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while toggle()["isSelected"] == before["isSelected"] {
+            assert!(
+                Instant::now() < deadline,
+                "a click at the bottom edge missed {before}"
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+    call("Stop", None);
+    app.request("session.close", json!({"sessionId":id}));
+}
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn text_selected_in_an_agent_terminal_takes_a_comment_for_that_session() {
     use glib::variant::ToVariant;
 

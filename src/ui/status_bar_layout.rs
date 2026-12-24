@@ -68,7 +68,7 @@ mod imp {
                 .min(width / 3)
                 .min((width - desired - center_min / 2).max(right_min));
             let center_width = natural(&center)
-                .min(width / 3)
+                .min(width * 2 / 5)
                 .min((width - right_width - desired).max(0) * 2)
                 .min(desired.max(0) * 2);
             let center_x = desired - center_width / 2;

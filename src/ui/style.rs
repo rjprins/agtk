@@ -116,14 +116,19 @@ const CHROME_CSS: &str = r#"
   border-top: 1px solid var(--border-color);
   background: var(--headerbar-bg-color);
   font-size: 0.85em;
-  padding: 2px 6px;
+  padding: 0 6px;
 }
+/* The buttons fill the bar to the window's bottom edge, square, so a pointer
+   pushed all the way down is on one. */
 .usage-status-bar menubutton > button, .usage-status-bar button.toggle,
 .usage-status-bar #share-clipboard {
-  min-height: 24px;
+  min-height: 28px;
   padding: 0 6px;
+  border-radius: 0;
   font-variant-numeric: tabular-nums;
 }
+.usage-status-bar #reader-toggle { min-width: 60px; }
+.usage-status-bar #share-clipboard { min-width: 36px; }
 .usage-status-bar image { -gtk-icon-size: 14px; }
 .context-meter.warning { color: var(--warning-color); }
 quota-chart { color: var(--accent-color); }
