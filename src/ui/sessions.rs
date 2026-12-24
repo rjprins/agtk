@@ -1550,7 +1550,7 @@ impl Workspace {
 
     /// Rows drag their session id; dropping on another row moves the session
     /// there, into that row's project if it can join it.
-    fn enable_session_drag(&self, row: &gtk::ListBoxRow, id: &str) {
+    pub(super) fn enable_session_drag(&self, row: &gtk::ListBoxRow, id: &str) {
         let source = gtk::DragSource::new();
         source.set_actions(gtk::gdk::DragAction::MOVE);
         let drag_id = id.to_owned();

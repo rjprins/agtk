@@ -8,6 +8,7 @@ pub mod agent_models;
 pub mod agent_news;
 pub mod agent_status;
 pub mod appearance;
+pub mod ask;
 pub mod azure;
 pub mod board;
 pub mod brief;

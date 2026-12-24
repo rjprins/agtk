@@ -2,13 +2,14 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 
+use agtk::ask::AskLink;
 use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams, BriefSession};
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
-    NudgePostParams, PrListParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
-    SessionReportTurnEndParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
-    SetSessionWorktreeParams, TurnOutcome, WorktreeCreateParams,
+    NudgePostParams, PrListParams, SendInputParams, SessionAskUserParams, SessionCloseAsksParams,
+    SessionIdParams, SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams,
+    SessionParkParams, SessionReportTurnEndParams, SessionSetWaitingOnOthersParams,
+    SessionVisitsParams, SetSessionWorktreeParams, TurnOutcome, WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -105,6 +106,8 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "capture_ui",
             "set_session_state",
             "set_waiting_on_others",
+            "ask_user",
+            "close_asks",
             "report_turn_end",
             "notify_when_done",
             "message_manager",
@@ -351,6 +354,56 @@ fn reporting_how_a_turn_ended_maps_to_the_typed_local_control_protocol() {
         [
             report(TurnOutcome::Question, Some("Merge it?")),
             report(TurnOutcome::Done, None),
+        ]
+    );
+}
+
+#[test]
+fn asks_map_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, name, arguments) in [
+        (
+            10,
+            "ask_user",
+            json!({
+                "sessionId":"claude-1","title":"Merge it?","about":"PR 7","ifYes":"It merges",
+                "links":[{"label":"PR 7","url":"https://example.org/7"}],"tickets":["12"]
+            }),
+        ),
+        (
+            11,
+            "close_asks",
+            json!({"sessionId":"claude-1","askIds":["ask-7"]}),
+        ),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":name,"arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [
+            ControlCommand::SessionAskUser(SessionAskUserParams {
+                session_id: "claude-1".to_owned(),
+                title: Some("Merge it?".to_owned()),
+                about: Some("PR 7".to_owned()),
+                if_yes: Some("It merges".to_owned()),
+                links: Some(vec![AskLink {
+                    label: "PR 7".to_owned(),
+                    url: "https://example.org/7".to_owned(),
+                }]),
+                tickets: Some(vec!["12".to_owned()]),
+                ..SessionAskUserParams::default()
+            }),
+            ControlCommand::SessionCloseAsks(SessionCloseAsksParams {
+                session_id: "claude-1".to_owned(),
+                ask_ids: vec!["ask-7".to_owned()],
+            }),
         ]
     );
 }

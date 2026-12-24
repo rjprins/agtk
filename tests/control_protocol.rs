@@ -218,6 +218,16 @@ fn every_core_method_decodes_to_a_typed_command() {
             "SessionReportTurnEnd",
         ),
         (
+            "session.ask_user",
+            r#"{"sessionId":"claude-1","title":"Merge it?","about":"PR 7"}"#,
+            "SessionAskUser",
+        ),
+        (
+            "session.close_asks",
+            r#"{"sessionId":"claude-1","askIds":["ask-7"]}"#,
+            "SessionCloseAsks",
+        ),
+        (
             "session.notify_when_done",
             r#"{"sessionId":"claude-1","notify":false}"#,
             "SessionNotifyWhenDone",
@@ -360,6 +370,9 @@ fn provider_commands_are_bounded_and_typed() {
             conversation_id: None,
             prompt: None,
             prompt_id: None,
+            last_message: None,
+            has_background_work: false,
+            takes_note: false,
         })
     );
     // A hook-reported prompt is kept as sent, minus surrounding whitespace.
@@ -373,6 +386,9 @@ fn provider_commands_are_bounded_and_typed() {
             conversation_id: Some("a3030a89".to_owned()),
             prompt: Some("fix the build\nthen test".to_owned()),
             prompt_id: None,
+            last_message: None,
+            has_background_work: false,
+            takes_note: false,
         })
     );
     assert_eq!(
@@ -385,6 +401,9 @@ fn provider_commands_are_bounded_and_typed() {
             conversation_id: None,
             prompt: None,
             prompt_id: None,
+            last_message: None,
+            has_background_work: false,
+            takes_note: false,
         })
     );
 
@@ -936,6 +955,59 @@ fn a_wait_and_a_park_take_a_time_that_can_be_read() {
 }
 
 #[test]
+fn an_ask_needs_enough_to_decide_on() {
+    let decode = |method: &str, params: serde_json::Value| {
+        let request = serde_json::json!({
+            "version": 1, "id": "agent", "method": method, "params": params,
+        });
+        decode_request(request.to_string().as_bytes()).map(|request| request.command)
+    };
+    let ask = |params: serde_json::Value| decode("session.ask_user", params);
+    let full = serde_json::json!({
+        "sessionId":"claude-1", "title":" May the PRs\n open? ", "about":" Two PRs.\n\n- One ",
+        "advice":"Yes", "ifYes":"They open", "ifNo":"  ",
+        "links":[{"label":"PR 7","url":"https://example.org/7"},{"label":"Notes","url":"/tmp/n.md"}],
+        "tickets":["250582"]
+    });
+    let ControlCommand::SessionAskUser(params) = ask(full.clone()).unwrap() else {
+        panic!("not an ask");
+    };
+    assert_eq!(params.title.as_deref(), Some("May the PRs open?"));
+    assert_eq!(params.about.as_deref(), Some("Two PRs.\n\n- One"));
+    assert_eq!(params.if_no, None);
+
+    // Without context the user would have to read the conversation back.
+    let refused = ask(serde_json::json!({"sessionId":"claude-1","title":"Merge it?"}));
+    let error = refused.unwrap_err();
+    assert!(error.message.contains("needs about"), "{}", error.message);
+    // One that is known already keeps what it had.
+    let again = serde_json::json!({"sessionId":"claude-1","askId":"ask-7"});
+    assert!(ask(again).is_ok());
+
+    for (field, value) in [
+        ("title", serde_json::json!("x".repeat(201))),
+        ("about", serde_json::json!("x".repeat(4_001))),
+        (
+            "links",
+            serde_json::json!([{"label":"PR","url":"javascript:1"}]),
+        ),
+        (
+            "links",
+            serde_json::json!([{"label":"","url":"https://example.org"}]),
+        ),
+        ("tickets", serde_json::json!(["two words"])),
+        ("askId", serde_json::json!("not an id")),
+    ] {
+        let mut params = full.clone();
+        params[field] = value;
+        let error = ask(params).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams, "{field}");
+    }
+    let none = serde_json::json!({"sessionId":"claude-1","askIds":[]});
+    assert!(decode("session.close_asks", none).is_err());
+}
+
+#[test]
 fn a_turn_report_has_a_question_only_when_it_asks_one() {
     let decode = |params: serde_json::Value| {
         let request = serde_json::json!({
@@ -960,6 +1032,7 @@ fn a_turn_report_has_a_question_only_when_it_asks_one() {
             report(TurnOutcome::Question, Some("Merge PR 7 now?")),
         ),
         ("done", None, report(TurnOutcome::Done, None)),
+        ("read", None, report(TurnOutcome::Read, None)),
         ("none", None, report(TurnOutcome::None, None)),
     ] {
         let mut params = serde_json::json!({"sessionId":"claude-1","outcome":outcome});

@@ -71,6 +71,18 @@ impl Workspace {
     }
 
     pub(super) fn set_session_state(&self, params: SessionSetStateParams, pending: PendingRequest) {
+        let note = self.hook_note(&params);
+        if let Some(note) = &note
+            && params.state == AgentSignalState::Ready
+        {
+            // The turn goes on, so the session stays at work until it ends again.
+            let id = pending.request.id.clone();
+            let _ = pending.respond(ControlResponse::success(
+                id,
+                serde_json::json!({ "note": note }),
+            ));
+            return;
+        }
         let signal = match params.state {
             AgentSignalState::Busy => Signal::Working,
             AgentSignalState::Ready => Signal::Finished,
@@ -95,8 +107,9 @@ impl Workspace {
             {
                 // What the agent reported belongs to the conversation it was in.
                 if session.record.conversation_id.is_some() {
-                    session.record.open_question = None;
+                    session.record.asks.clear();
                     session.record.done_at = None;
+                    session.record.read_at = None;
                 }
                 session.record.conversation_id = Some(conversation_id);
                 changed_record = Some(session.record.clone());
@@ -130,7 +143,10 @@ impl Workspace {
                     .session_summary(&session_id)
                     .and_then(|summary| serde_json::to_value(summary).map_err(|e| e.to_string()));
                 match response {
-                    Ok(response) => {
+                    Ok(mut response) => {
+                        if let Some(note) = note {
+                            response["note"] = note.into();
+                        }
                         let id = pending.request.id.clone();
                         let _ = pending.respond(ControlResponse::success(id, response));
                     }
@@ -238,6 +254,13 @@ impl Workspace {
         }
     }
 
+    /// Whether the user has the session in front of them in one of the windows.
+    pub(super) fn is_watched(&self, id: &str) -> bool {
+        self.all_windows()
+            .iter()
+            .any(|window| window.has_viewed(id))
+    }
+
     /// Whether the user has stayed on this session long enough for it to count as viewed.
     fn has_viewed(&self, id: &str) -> bool {
         if self.in_panel(id) {
@@ -286,12 +309,15 @@ impl Workspace {
                 queue_ui::waiting_since_after(previous, next, session.record.waiting_since, now);
             session.record.turn_mark =
                 queue_ui::turn_mark_after(previous, next, session.record.turn_mark.take());
-            session.record.done_at =
-                turn_end_ui::done_after(previous, next, session.record.done_at);
+            for report in [&mut session.record.done_at, &mut session.record.read_at] {
+                *report = turn_end_ui::done_after(previous, next, *report);
+            }
             session.record.state = next;
             session.record.state_changed_at = now;
             if turn_end_ui::ends_turn(previous, next) {
                 session.prompt_watch.note_turn_end(now);
+                // What the agent did not close is still open.
+                crate::ask::end_reply(&mut session.record.asks);
             }
             (session.record.clone(), previous)
         };

@@ -2,6 +2,7 @@
 //! in the main area in place of a session.
 
 use super::*;
+use crate::ask::Ask;
 use crate::azure::PrAttention;
 use crate::board::{
     self, Board, Card, EpicChoice, Move, SessionTask, Stage, Standing, TicketSystem, shorten,
@@ -114,6 +115,7 @@ struct ColumnView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LooseQuestion {
     session_id: String,
+    ask_id: String,
     name: String,
     text: String,
 }
@@ -126,9 +128,19 @@ struct TaskSession {
     is_parked: bool,
 }
 
+/// What an agent asks about a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskAsk {
+    session_id: String,
+    name: String,
+    ask: Ask,
+}
+
 /// What is going on with the tasks of a project.
 struct BoardStandings {
     sessions: HashMap<String, Vec<TaskSession>>,
+    /// By task, the oldest first. One ask can be about several.
+    asks: HashMap<String, Vec<TaskAsk>>,
     questions: Vec<LooseQuestion>,
     /// Those of the sessions and the pull requests, by task.
     standings: HashMap<String, Vec<Standing>>,
@@ -170,6 +182,7 @@ struct DetailView {
     after: Vec<(String, String)>,
     /// The other tasks that wait for this one, also through others.
     further: usize,
+    asks: Vec<TaskAsk>,
     sessions: Vec<TaskSession>,
     past: Vec<PastSession>,
     can_start: bool,
@@ -1499,6 +1512,7 @@ impl Workspace {
     fn board_view(&self, read: &ReadBoard, board: &Board, state: &BoardState) -> View {
         let BoardStandings {
             sessions,
+            mut asks,
             questions,
             standings,
         } = self.board_standings(board, &state.root);
@@ -1622,6 +1636,7 @@ impl Workspace {
                     && whose_move != Move::Done
                     && (whose_move == Move::CanStart || past.is_empty()),
                 past,
+                asks: asks.remove(&task.id).unwrap_or_default(),
                 sessions: own,
                 whose_move,
             }
@@ -1642,39 +1657,71 @@ impl Workspace {
         let sessions = self.sessions.borrow();
         let mut by_task = HashMap::<String, Vec<TaskSession>>::new();
         let mut questions = Vec::new();
+        let mut asks = HashMap::<String, Vec<TaskAsk>>::new();
+        let mut standings = HashMap::<String, Vec<Standing>>::new();
         for record in project_agents(&sessions, root) {
-            let standing = standing(record, facts.get(&record.id).copied().unwrap_or_default());
-            if let Some(task) = task_of_session(board, record) {
+            let facts = facts.get(&record.id).copied().unwrap_or_default();
+            let own_task = task_of_session(board, record);
+            for ask in board_asks(record, facts) {
+                let mut tasks = tasks_of_ask(board, ask).collect::<BTreeSet<_>>();
+                if tasks.is_empty() {
+                    tasks.extend(own_task);
+                }
+                if tasks.is_empty() {
+                    questions.push(LooseQuestion {
+                        session_id: record.id.clone(),
+                        ask_id: ask.id.clone(),
+                        name: record.name.clone(),
+                        text: ask.title.clone(),
+                    });
+                }
+                for task in tasks {
+                    asks.entry(task.to_owned()).or_default().push(TaskAsk {
+                        session_id: record.id.clone(),
+                        name: record.name.clone(),
+                        ask: ask.clone(),
+                    });
+                }
+            }
+            if let Some(task) = own_task {
+                standings
+                    .entry(task.to_owned())
+                    .or_default()
+                    .push(standing_besides_asks(record, facts));
                 by_task
                     .entry(task.to_owned())
                     .or_default()
                     .push(TaskSession {
                         id: record.id.clone(),
                         name: record.name.clone(),
-                        standing,
+                        standing: standing(record, facts),
                         is_parked: record.is_parked(),
                     });
-            } else if let Standing::Asks(text) = standing {
-                questions.push(LooseQuestion {
-                    session_id: record.id.clone(),
-                    name: record.name.clone(),
-                    text,
-                });
             }
         }
-        let mut standings = by_task
-            .iter()
-            .map(|(task, sessions)| {
-                let standings = sessions.iter().map(|session| session.standing.clone());
-                (task.clone(), standings.collect())
-            })
-            .collect::<HashMap<_, Vec<_>>>();
+        for asks in asks.values_mut() {
+            asks.sort_by_key(|ask| ask.ask.at);
+        }
+        for (task, asks) in &asks {
+            // The first one stands on the card, with how many more there are.
+            let Some(first) = asks.first() else {
+                continue;
+            };
+            let title = &first.ask.title;
+            let standing = Standing::Asks(match asks.len() {
+                1 => title.clone(),
+                count => format!("{title} (and {} more)", count - 1),
+            });
+            let standings = standings.entry(task.clone()).or_default();
+            standings.insert(0, standing);
+        }
         for (task, standing) in self.pull_request_standings(board, root) {
             standings.entry(task).or_default().push(standing);
         }
         BoardStandings {
             sessions: by_task,
             questions,
+            asks,
             standings,
         }
     }
@@ -1761,7 +1808,47 @@ impl Workspace {
             &["caption", "dim-label"],
         ));
         row.append(&text);
-        row.append(&self.session_button("Answer", &question.session_id, true));
+        row.append(&self.answer_button(&question.session_id, &question.ask_id));
+        row
+    }
+
+    /// Goes to an ask in its session.
+    fn answer_button(&self, session_id: &str, ask_id: &str) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label("Answer")
+            .valign(gtk::Align::Center)
+            .build();
+        button.add_css_class("suggested-action");
+        let workspace = self.clone();
+        let (session_id, ask_id) = (session_id.to_owned(), ask_id.to_owned());
+        button.connect_clicked(move |_| workspace.show_ask(&session_id, &ask_id));
+        button
+    }
+
+    /// An ask about the opened task, with its context.
+    fn task_ask(&self, asks: &TaskAsk) -> gtk::Box {
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        row.add_css_class("board-question");
+        row.add_css_class(Filter::Yours.css_class());
+        row.append(&wrapped(&asks.ask.title, &["board-move"]));
+        row.append(&wrapped(
+            &format!("{} asks", asks.name),
+            &["caption", "dim-label"],
+        ));
+        // Its long lines would ask for a wide panel.
+        let width = DETAIL_WIDTH - 4 * DETAIL_MARGIN;
+        for part in self.ask_context_widgets(&asks.session_id, &asks.ask) {
+            row.append(
+                &adw::Clamp::builder()
+                    .maximum_size(width)
+                    .tightening_threshold(width)
+                    .child(&part)
+                    .build(),
+            );
+        }
+        let answer = self.answer_button(&asks.session_id, &asks.ask.id);
+        answer.set_halign(gtk::Align::Start);
+        row.append(&answer);
         row
     }
 
@@ -1915,7 +2002,12 @@ impl Workspace {
         }
         content.append(&top);
 
-        if let Some(line) = move_line(&detail.whose_move) {
+        for asks in &detail.asks {
+            content.append(&self.task_ask(asks));
+        }
+        // An ask says whose move it is already.
+        let line = move_line(&detail.whose_move).filter(|_| detail.asks.is_empty());
+        if let Some(line) = line {
             let row = gtk::Box::new(gtk::Orientation::Vertical, 8);
             row.add_css_class("board-question");
             if let Some(filter) = Filter::of(&detail.whose_move) {
@@ -2141,10 +2233,41 @@ fn relation(board: &Board, opened: &board::Task, id: &str) -> Relation {
     }
 }
 
-/// What the session says about its task.
+/// The asks of a session that show on the board. One the user parked is quiet in
+/// the queue, but the board is about the task.
+fn board_asks(record: &SessionRecord, facts: QueueFacts) -> impl Iterator<Item = &Ask> + '_ {
+    let facts = QueueFacts {
+        park_over: true,
+        ..facts
+    };
+    asks_ui::user_asks(record, facts)
+}
+
+/// The tickets an ask names that are on this board. Agents write an ID as the
+/// ticket system shows it, such as `#1234` or `AB#1234`.
+fn tasks_of_ask<'a>(board: &'a Board, ask: &'a Ask) -> impl Iterator<Item = &'a str> {
+    ask.context.tickets.iter().filter_map(|ticket| {
+        let id = ticket.trim_start_matches("AB").trim_start_matches('#');
+        [ticket.as_str(), id]
+            .into_iter()
+            .find_map(|id| board.task(id))
+            .map(|task| task.id.as_str())
+    })
+}
+
+/// How the session stands, with what it asks before what it does.
 fn standing(record: &SessionRecord, facts: QueueFacts) -> Standing {
-    if let Some(question) = turn_end_ui::open_question(record) {
-        return Standing::Asks(question.text.clone());
+    board_asks(record, facts).next().map_or_else(
+        || standing_besides_asks(record, facts),
+        |ask| Standing::Asks(ask.title.clone()),
+    )
+}
+
+/// What the session says about its task, apart from what it asks the user: an
+/// ask can be about other tasks.
+fn standing_besides_asks(record: &SessionRecord, facts: QueueFacts) -> Standing {
+    if let Some(ask) = asks_ui::manager_asks(record, facts).next() {
+        return Standing::Waits(Some(format!("its manager, about: {}", ask.title)));
     }
     if record.is_parked() {
         let mark = record.turn_mark.as_ref().filter(|mark| mark.on_others);

@@ -73,7 +73,17 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 until: None,
                 awaited_session_id: None,
             }),
-            open_question: None,
+            asks: vec![agtk::control::AskSummary {
+                id: "ask-7".to_owned(),
+                title: "Merge it?".to_owned(),
+                since: 7,
+                is_for_manager: false,
+                put_off_until: None,
+                context: agtk::ask::AskContext {
+                    about: Some("PR 7".to_owned()),
+                    ..agtk::ask::AskContext::default()
+                },
+            }],
             done_at: None,
             notifies_when_done: vec!["claude-2".to_owned()],
             id: "shell-1".to_owned(),
@@ -151,7 +161,10 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "waitingOnOthers": {
                     "since": 5, "reason": "review of PR 7", "until": null, "awaitedSessionId": null
                 },
-                "openQuestion": null,
+                "asks": [{
+                    "id": "ask-7", "title": "Merge it?", "since": 7, "isForManager": false,
+                    "putOffUntil": null, "about": "PR 7"
+                }],
                 "doneAt": null,
                 "notifiesWhenDone": ["claude-2"]
             }],

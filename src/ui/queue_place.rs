@@ -16,6 +16,10 @@ pub(super) struct QueuePlace {
     pub(super) group: QueueGroup,
     /// Since when the session waits there; the queue sorts on it.
     pub(super) since: u64,
+    /// Only its asks put the session there, and their rows stand for it.
+    by_asks: bool,
+    /// How many asks it has in Your Turn.
+    asks: usize,
     /// Since when the session belongs in another group.
     leaving: Option<Instant>,
 }
@@ -23,16 +27,28 @@ pub(super) struct QueuePlace {
 impl QueuePlace {
     /// Where the session belongs now.
     pub(super) fn of(record: &SessionRecord, facts: QueueFacts) -> Self {
+        let (group, by_asks) = QueueGroup::with_reason(record, facts);
         Self {
-            group: QueueGroup::of(record, facts),
+            group,
             since: queue_since(record, facts),
+            by_asks,
+            asks: asks_ui::user_asks(record, facts).count(),
             leaving: None,
         }
     }
 
+    /// Whether the rows of its asks stand for the session.
+    pub(super) const fn is_shown_by_asks(self) -> bool {
+        self.by_asks && self.asks > 0
+    }
+
     /// The place after `self` for a session that now belongs in `target`.
     fn toward(self, target: Self, now: Instant) -> Self {
+        // Without its asks the session would be nowhere, and once they are there
+        // it needs no row of its own.
+        let changes_rows = self.by_asks && target.asks == 0 || target.by_asks;
         if self.group == target.group
+            || changes_rows
             || !self.group.follows_agent()
             || !target.group.follows_agent()
         {
@@ -44,14 +60,21 @@ impl QueuePlace {
         }
         Self {
             leaving: Some(leaving),
+            asks: target.asks,
             ..self
         }
     }
 
+    /// The place of a session the user looks at. One in To Read stays there
+    /// until they go on to another, so its row does not move while they read it.
+    fn while_shown(self, target: Self) -> Option<Self> {
+        (self.group == QueueGroup::ToRead && target.group == QueueGroup::Idle).then_some(self)
+    }
+
     /// The Queue view's order: by group, then the longest waiting first. Parked
-    /// sessions wait on nothing, so there the last one parked comes first.
+    /// and idle sessions wait on nothing, so there the last one comes first.
     pub(super) fn rank(self, position: i64) -> (QueueGroup, u64, i64) {
-        let order = if self.group == QueueGroup::Parked {
+        let order = if matches!(self.group, QueueGroup::Parked | QueueGroup::Idle) {
             u64::MAX - self.since
         } else {
             self.since
@@ -74,13 +97,27 @@ impl Workspace {
     /// whether one changed group.
     pub(super) fn update_queue_places(&self, facts: &HashMap<String, QueueFacts>) -> bool {
         let now = Instant::now();
+        let shown = self
+            .all_windows()
+            .iter()
+            .filter_map(Workspace::selected_session_id)
+            .collect::<Vec<_>>();
         let mut has_moved = false;
         for session in self.sessions.borrow().values() {
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
             let target = QueuePlace::of(&session.record, facts);
             let previous = session.queue_place.get();
-            let place = previous.map_or(target, |place| place.toward(target, now));
-            has_moved |= previous.is_some_and(|previous| previous.group != place.group);
+            let is_shown = shown.contains(&session.record.id);
+            let place = previous.map_or(target, |place| {
+                place
+                    .while_shown(target)
+                    .filter(|_| is_shown)
+                    .unwrap_or_else(|| place.toward(target, now))
+            });
+            has_moved |= previous.is_some_and(|previous| {
+                (previous.group, previous.asks, previous.by_asks)
+                    != (place.group, place.asks, place.by_asks)
+            });
             // The state a session has once agtk is connected again is no move.
             session
                 .queue_place
@@ -107,7 +144,35 @@ mod tests {
         QueuePlace {
             group,
             since,
+            by_asks: false,
+            asks: 0,
             leaving: None,
+        }
+    }
+
+    #[test]
+    fn a_session_shown_by_its_asks_never_drops_out_of_the_queue() {
+        let now = Instant::now();
+        let asks = QueuePlace {
+            by_asks: true,
+            asks: 1,
+            ..place(QueueGroup::YourTurn, 100)
+        };
+        // Answered, so its rows are gone: it needs one of its own at once.
+        let work = place(QueueGroup::Working, 200);
+        assert_eq!(asks.toward(work, now), work);
+        // It works while the ask stays: the usual delay.
+        let work = QueuePlace { asks: 1, ..work };
+        assert!(asks.toward(work, now).is_shown_by_asks());
+        assert_eq!(work.toward(asks, now), asks);
+    }
+
+    #[test]
+    fn a_session_stays_in_to_read_while_the_user_looks_at_it() {
+        let read = place(QueueGroup::ToRead, 100);
+        assert_eq!(read.while_shown(place(QueueGroup::Idle, 100)), Some(read));
+        for next in [QueueGroup::Working, QueueGroup::YourTurn] {
+            assert_eq!(read.while_shown(place(next, 200)), None);
         }
     }
 

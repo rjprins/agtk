@@ -563,6 +563,59 @@ fn the_last_agent_message_skips_tools_thinking_and_subagents() {
 }
 
 #[test]
+fn what_an_agent_answers_agtk_is_not_its_last_message() {
+    let fixture = tempfile::tempdir().unwrap();
+    let claude = fixture.path().join("claude");
+    fs::create_dir_all(claude.join("projects/demo")).unwrap();
+    let user = |text: &str, is_meta: bool| serde_json::json!({"type":"user","isMeta":is_meta,"message":{"role":"user","content":text}});
+    let assistant = |text: &str| serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+    let request = format!("Stop hook feedback:\n{}", agtk::agent_hooks::REPORT_REQUEST);
+    let write = |name: &str, entries: &[serde_json::Value]| {
+        let lines = entries.iter().map(|entry| format!("{entry}\n"));
+        let path = claude.join(format!("projects/demo/{name}.jsonl"));
+        fs::write(path, lines.collect::<String>()).unwrap();
+    };
+    write(
+        "asked",
+        &[
+            user("Fix it", false),
+            assistant("It is fixed."),
+            user(&request, true),
+            assistant("Reported."),
+        ],
+    );
+    // The turn after it counts as any other.
+    write(
+        "later",
+        &[
+            user("Fix it", false),
+            assistant("It is fixed."),
+            user(&request, true),
+            assistant("Reported."),
+            user("Thanks", false),
+            assistant("You are welcome."),
+        ],
+    );
+    let discovery = ProviderDiscovery::new(
+        DiscoveryRoots {
+            claude_config_dir: claude.clone(),
+            codex_home_dir: fixture.path().join("codex"),
+        },
+        50,
+        90 * 24 * 60 * 60 * 1_000,
+    );
+    for (name, expected) in [("asked", "It is fixed."), ("later", "You are welcome.")] {
+        let key = (AgentProvider::Claude, name.to_owned());
+        let messages = discovery
+            .last_agent_messages(std::slice::from_ref(&key), 500)
+            .unwrap();
+        assert_eq!(messages[&key].text, expected);
+        let turn = discovery.last_turn(AgentProvider::Claude, name).unwrap();
+        assert_eq!(turn.unwrap().answer, expected);
+    }
+}
+
+#[test]
 fn the_last_turn_pairs_the_answer_with_its_prompt() {
     let fixture = tempfile::tempdir().unwrap();
     let claude = fixture.path().join("claude");

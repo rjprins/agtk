@@ -1,16 +1,24 @@
-//! How an agent reported that its turn ended: with a question for the user,
-//! which stands until they answer it, or with its work done. See
-//! docs/decisions/0012-turn-reports.md.
+//! How an agent's turn ended: what it reported, what agtk finds in its message
+//! when it reported nothing, and who sent it a prompt. See
+//! docs/decisions/0012-turn-reports.md and 0014-asks.md.
 
 use super::queue_ui::{QueueFacts, standing_mark};
 use super::*;
+use crate::agent_hooks::REPORT_REQUEST;
+use crate::ask::{self, Ask, open_asks};
 use crate::control::MAX_QUESTION_CHARS;
-use crate::control::{OpenQuestionSummary, SessionReportTurnEndParams, TurnOutcome};
-use crate::persist::{OpenQuestion, TurnMark, now_millis};
+use crate::control::{
+    AgentSignalState, SessionReportTurnEndParams, SessionSetStateParams, TurnOutcome,
+};
+use crate::launch_model::NO_AGTK_TOOLS;
+use crate::persist::{TurnMark, now_millis};
 use crate::providers::{AgentProvider, PromptOrigin};
 use crate::reply_suggestions::closing_question;
 use crate::text::truncate_chars;
 use std::time::Instant;
+
+/// How long after a reply closed an ask the prompt that did so can come in.
+const JUST_ANSWERED: Duration = Duration::from_secs(15);
 
 /// How often to look in the log for a prompt, once a second. Claude writes it
 /// a moment after its hook reports it.
@@ -20,51 +28,34 @@ const MAX_LOOKUPS: u8 = 15;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct KeptTurn {
     mark: Option<TurnMark>,
-    question: Option<OpenQuestion>,
+    asks: Vec<Ask>,
     done_at: Option<u64>,
+    read_at: Option<u64>,
 }
 
 impl KeptTurn {
     pub(super) const NONE: Self = Self {
         mark: None,
-        question: None,
+        asks: Vec::new(),
         done_at: None,
+        read_at: None,
     };
 
     pub(super) fn of(record: &SessionRecord) -> Self {
         Self {
             mark: record.turn_mark.clone(),
-            question: record.open_question.clone(),
+            asks: record.asks.clone(),
             done_at: record.done_at,
+            read_at: record.read_at,
         }
     }
 
     pub(super) fn apply(self, record: &mut SessionRecord) {
         record.turn_mark = self.mark;
-        record.open_question = self.question;
+        record.asks = self.asks;
         record.done_at = self.done_at;
+        record.read_at = self.read_at;
     }
-}
-
-/// What the agent asked the user and still waits for. While the turn that asked
-/// it goes on, the agent is still writing its message.
-pub(super) fn open_question(record: &SessionRecord) -> Option<&OpenQuestion> {
-    record.open_question.as_ref().filter(|question| {
-        let works = matches!(record.state, SessionState::Busy | SessionState::Running);
-        !(works && question.at >= status_ui::state_since(record))
-    })
-}
-
-/// The open question that puts the session in Your Turn. The user can still
-/// hand it to others: then their word counts.
-pub(super) fn standing_question(
-    record: &SessionRecord,
-    facts: QueueFacts,
-) -> Option<&OpenQuestion> {
-    open_question(record).filter(|question| {
-        !standing_mark(record, facts)
-            .is_some_and(|mark| mark.on_others && mark.report.is_none() && mark.at > question.at)
-    })
 }
 
 /// What speaks against a report that the work is done.
@@ -76,11 +67,10 @@ fn done_refusal(record: &SessionRecord, facts: QueueFacts) -> Option<String> {
                 .to_owned(),
         );
     }
-    if let Some(question) = &record.open_question {
+    if let Some(ask) = open_asks(&record.asks).next() {
         return Some(format!(
-            "your question to the user is still open: \"{}\". When it was settled, report outcome \
-             none first",
-            question.text
+            "your ask {} is still open: \"{}\". When it was settled, close it with close_asks first",
+            ask.id, ask.title
         ));
     }
     if let Some(pr) = facts.pr.filter(|pr| pr.is_own && pr.is_open) {
@@ -123,8 +113,8 @@ pub(super) fn is_done(record: &SessionRecord, facts: QueueFacts) -> bool {
     DoneMark::of(record, facts) == DoneMark::Reported
 }
 
-/// What a report of finished work becomes as a session goes from `previous` to
-/// `next`: new work ends it. The agent reports from within a turn, so the end of
+/// What a report of finished work, or of something to read, becomes as a session
+/// goes from `previous` to `next`: new work ends it. The agent reports from within a turn, so the end of
 /// that turn, or a permission it asks for in it, leaves it alone.
 pub(super) fn done_after(
     previous: SessionState,
@@ -149,20 +139,55 @@ pub(super) fn ends_turn(previous: SessionState, next: SessionState) -> bool {
     previous == SessionState::Busy && matches!(next, SessionState::Ready | SessionState::Idle)
 }
 
-/// Whether a question found in the message that ended the turn stands. What the
-/// agent reported itself goes before it. So does a question from before, which
-/// this message would hide; the new one is in plain sight.
-fn takes_found_question(record: &SessionRecord, turn_ended_at: u64) -> bool {
-    let reported = record.done_at.is_some()
-        || record.open_question.is_some()
+/// Whether the agent said how its turn ended: what the user has to do, whom it
+/// waits for, or that there is nothing to do. An ask from before counts, as the
+/// user sees that one anyway.
+fn has_reported(record: &SessionRecord) -> bool {
+    record.done_at.is_some()
+        || record.read_at.is_some()
+        || open_asks(&record.asks).next().is_some()
         || record
             .turn_mark
             .as_ref()
-            .is_some_and(|mark| mark.report.is_some());
-    !reported
+            .is_some_and(|mark| mark.report.is_some())
+}
+
+/// Whether a question found in the message that ended the turn becomes an ask.
+/// What the agent reported itself goes before it.
+fn takes_found_question(record: &SessionRecord, turn_ended_at: u64) -> bool {
+    !has_reported(record)
         && !record.is_parked()
         && record.waiting_since == Some(turn_ended_at)
         && matches!(record.state, SessionState::Ready | SessionState::Idle)
+}
+
+/// An ask without context that an agent reported in one line. The end of its
+/// message says more, once the turn is over.
+fn lacks_context(ask: &Ask) -> bool {
+    ask.is_open() && ask.is_found && ask.context.about.is_none()
+}
+
+/// How a turn stopped, for whether the agent has to say more about it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StoppedTurn {
+    /// The user has the session in front of them.
+    is_watched: bool,
+    /// Something it left running can start its next turn.
+    has_background_work: bool,
+    /// Its message ends with a question.
+    asks_in_message: bool,
+}
+
+/// Whether to ask the agent how its turn ended. That takes it another step, so
+/// only when it matters: nobody sees the message now, and it says nothing itself.
+fn needs_report(record: &SessionRecord, turn: StoppedTurn) -> bool {
+    record.kind == SessionKind::Claude
+        && !has_reported(record)
+        && !turn.is_watched
+        && !turn.has_background_work
+        // An always-on one ends turns all day, mostly with nothing to tell.
+        && (!record.always_on || turn.asks_in_message)
+        && !record.args.iter().any(|arg| arg == NO_AGTK_TOOLS)
 }
 
 /// Whether a line typed into the agent can be the answer to its question. A
@@ -200,6 +225,8 @@ pub(super) struct PromptWatch {
     /// agtk sent the agent a prompt on its own, which its hook will report.
     sent_by_agtk: Cell<bool>,
     unknown: RefCell<Option<UnknownPrompt>>,
+    /// The ask that the user's last reply closed, and when.
+    answered: RefCell<Option<(String, Instant)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +253,11 @@ impl PromptWatch {
 
     pub(super) fn note_turn_end(&self, at: u64) {
         self.turn_ended_at.set(Some(at));
+    }
+
+    /// The user's reply closed this ask, or none.
+    pub(super) fn note_answered(&self, ask: Option<String>) {
+        self.answered.replace(ask.map(|ask| (ask, Instant::now())));
     }
 
     /// A prompt went in while the agent was at work or not. What the user adds
@@ -295,23 +327,58 @@ impl Workspace {
         }
         let now = now_millis();
         record.done_at = (params.outcome == TurnOutcome::Done).then_some(now);
-        record.open_question = params.question.map(|text| OpenQuestion { text, at: now });
+        record.read_at = (params.outcome == TurnOutcome::Read).then_some(now);
+        if params.outcome != TurnOutcome::Read {
+            // An agent that asks this way knows of one question at a time: a new
+            // one takes the place of the last, and `none` takes it back.
+            let bare = open_asks(&record.asks)
+                .filter(|ask| ask.is_found)
+                .map(|ask| ask.id.clone())
+                .collect::<Vec<_>>();
+            ask::close(&mut record.asks, &bare, now);
+        }
+        let asked = params.question.map(|title| {
+            let to_user = self.is_turn_by_user(&session_id);
+            ask::add_found(&mut record.asks, title, None, to_user, now)
+        });
         if params.outcome != TurnOutcome::None {
-            // The next step is the user's now, whatever the agent said before.
+            // Others no longer have the next step, whatever the agent said before.
             record.turn_mark = record.turn_mark.filter(|mark| mark.report.is_none());
         }
         self.save_turn(record);
+        if let Some(ask_id) = asked {
+            self.tell_manager_of_ask(&session_id, &ask_id);
+        }
         self.refresh_queue();
         self.respond_session_summary(pending, session_id, "Could not report the session");
     }
 
+    /// Whether Claude Code knows agtk's MCP server, so that its agents can report
+    /// anything at all. Read once: it changes when agtk is installed.
+    fn claude_has_agtk_tools(&self) -> bool {
+        *self
+            .claude_has_agtk_tools
+            .get_or_init(crate::agent_hooks::claude_has_agtk_tools)
+    }
+
+    /// Whether the user started the turn that runs or ended last in the session.
+    pub(super) fn is_turn_by_user(&self, id: &str) -> bool {
+        let sessions = self.sessions.borrow();
+        sessions
+            .get(id)
+            .is_some_and(|session| session.prompt_watch.is_by_user())
+    }
+
     /// Agents forget to report a question. So when one ends its turn without a
-    /// report, the question near the end of its message counts as reported.
+    /// report, the question near the end of its message becomes an ask. One that
+    /// was asked without any context gets the end of the message too.
     pub(super) fn look_for_question(&self, id: &str, read: u8) {
         let target = self.sessions.borrow().get(id).and_then(|session| {
             let record = &session.record;
             let ended_at = record.waiting_since?;
-            takes_found_question(record, ended_at).then_some(())?;
+            let is_wanted =
+                takes_found_question(record, ended_at) || record.asks.iter().any(lacks_context);
+            is_wanted.then_some(())?;
             Some((
                 AgentProvider::from_kind(record.kind)?,
                 record.conversation_id.clone()?,
@@ -324,7 +391,7 @@ impl Workspace {
         let discovery = self.provider_discovery();
         let work = gio::spawn_blocking(move || {
             let turn = discovery.last_turn(provider, &conversation).ok()??;
-            Some(closing_question(&turn.answer).map(plain_question))
+            Some(turn.answer)
         });
         let workspace = self.clone();
         let id = id.to_owned();
@@ -342,25 +409,40 @@ impl Workspace {
                         workspace.look_for_question(&id, read + 1);
                     }
                 }
-                Some(Some(text)) => workspace.keep_found_question(&id, text, ended_at),
-                None | Some(None) => {}
+                Some(message) => workspace.keep_found_question(&id, &message, ended_at),
+                None => {}
             }
         });
     }
 
-    fn keep_found_question(&self, id: &str, text: String, ended_at: u64) {
-        let record = self
-            .sessions
-            .borrow()
-            .get(id)
-            .filter(|session| takes_found_question(&session.record, ended_at))
-            .map(|session| session.record.clone());
-        if let Some(mut record) = record {
-            record.open_question = Some(OpenQuestion { text, at: ended_at });
-            self.save_turn(record);
-            self.show_park_state(id);
-            self.refresh_queue();
+    fn keep_found_question(&self, id: &str, message: &str, ended_at: u64) {
+        let to_user = self.is_turn_by_user(id);
+        let Some(mut record) = self.record_of(id) else {
+            return;
+        };
+        let mut found = None;
+        if takes_found_question(&record, ended_at) {
+            let Some(question) = closing_question(message).map(plain_question) else {
+                return;
+            };
+            found = Some(ask::add_found(
+                &mut record.asks,
+                question,
+                Some(message),
+                to_user,
+                ended_at,
+            ));
+        } else {
+            for bare in record.asks.iter_mut().filter(|ask| lacks_context(ask)) {
+                bare.context.about = ask::end_of_message(message);
+            }
         }
+        self.save_turn(record);
+        if let Some(ask_id) = found {
+            self.tell_manager_of_ask(id, &ask_id);
+        }
+        self.show_park_state(id);
+        self.refresh_queue();
     }
 
     /// The user, or an agent that supervises this one, typed a line into it.
@@ -371,23 +453,68 @@ impl Workspace {
             .get(id)
             .is_some_and(|session| can_answer(input, session.record.state));
         if answers {
-            self.close_question(id);
+            self.note_reply(id);
         }
     }
 
-    /// The question in the session is answered, or no longer matters.
-    pub(super) fn close_question(&self, id: &str) {
-        let record = self
-            .sessions
-            .borrow()
-            .get(id)
-            .filter(|session| session.record.open_question.is_some())
-            .map(|session| session.record.clone());
-        if let Some(mut record) = record {
-            record.open_question = None;
-            self.save_turn(record);
-            self.show_park_state(id);
-            self.refresh_queue();
+    /// The prompt that starts a turn, with what the agent has to know about its
+    /// asks, for its hook to pass on.
+    fn prompt_note(&self, id: &str) -> Option<String> {
+        let sessions = self.sessions.borrow();
+        let session = sessions.get(id)?;
+        // What agtk sends has the same in its text already.
+        if session.prompt_watch.sent_by_agtk.get() {
+            return None;
+        }
+        let record = &session.record;
+        let open = open_asks(&record.asks).collect::<Vec<_>>();
+        if !open.is_empty() {
+            return Some(format!("agtk: {}", queue_ui::open_asks_note(&open)));
+        }
+        let (closed, at) = session.prompt_watch.answered.take()?;
+        let answered = record
+            .asks
+            .iter()
+            .find(|ask| ask.id == closed && at.elapsed() < JUST_ANSWERED)?;
+        Some(format!(
+            "agtk took this message as the answer to your ask {}, \"{}\", and closed it. If it \
+             is not an answer, such as a question back, open the ask again at the end of your \
+             turn: call ask_user with this askId and only what changed.",
+            answered.id, answered.title
+        ))
+    }
+
+    /// Asks an agent that is about to stop to say how its turn ended, once, when
+    /// nobody could tell from the list. `None` lets it stop.
+    fn stop_note(&self, id: &str, params: &SessionSetStateParams) -> Option<String> {
+        if !self.claude_has_agtk_tools() {
+            return None;
+        }
+        let sessions = self.sessions.borrow();
+        let session = sessions.get(id)?;
+        let turn = StoppedTurn {
+            is_watched: self.is_watched(id),
+            has_background_work: params.has_background_work,
+            asks_in_message: params
+                .last_message
+                .as_deref()
+                .is_some_and(|message| closing_question(message).is_some()),
+        };
+        needs_report(&session.record, turn).then(|| REPORT_REQUEST.to_owned())
+    }
+
+    /// What the agent's hook has to pass on to it, when its prompt was reported
+    /// or its turn is about to end.
+    pub(super) fn hook_note(&self, params: &SessionSetStateParams) -> Option<String> {
+        if !params.takes_note {
+            return None;
+        }
+        match params.state {
+            AgentSignalState::Busy if params.prompt.is_some() => {
+                self.prompt_note(&params.session_id)
+            }
+            AgentSignalState::Ready => self.stop_note(&params.session_id, params),
+            _ => None,
         }
     }
 
@@ -436,7 +563,7 @@ impl Workspace {
         };
         let watch = &session.prompt_watch;
         watch.note_reported();
-        if watch.sent_by_agtk.take() || session.record.open_question.is_none() {
+        if watch.sent_by_agtk.take() || open_asks(&session.record.asks).next().is_none() {
             return;
         }
         watch.unknown.replace(prompt_id.map(|id| UnknownPrompt {
@@ -497,7 +624,7 @@ impl Workspace {
             *unknown = None;
         }
         if origin == Some(PromptOrigin::User) {
-            self.close_question(id);
+            self.note_reply(id);
         }
     }
 
@@ -535,19 +662,9 @@ impl Workspace {
     }
 }
 
-pub(super) fn question_summary(record: &SessionRecord) -> Option<OpenQuestionSummary> {
-    record
-        .open_question
-        .as_ref()
-        .map(|question| OpenQuestionSummary {
-            since: question.at,
-            text: question.text.clone(),
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::queue_ui::{PrTurn, QueueGroup, queue_since};
+    use super::super::queue_ui::PrTurn;
     use super::*;
 
     fn agent(state: SessionState, state_changed_at: u64) -> SessionRecord {
@@ -582,13 +699,10 @@ mod tests {
     }
 
     fn asks(state: SessionState, state_changed_at: u64) -> SessionRecord {
-        SessionRecord {
-            open_question: Some(OpenQuestion {
-                text: "Merge it?".to_owned(),
-                at: 50,
-            }),
-            ..agent(state, state_changed_at)
-        }
+        let mut record = agent(state, state_changed_at);
+        let title = "Merge it?".to_owned();
+        ask::add_found(&mut record.asks, title, None, false, 50);
+        record
     }
 
     fn own_pr(is_open: bool) -> QueueFacts {
@@ -596,6 +710,7 @@ mod tests {
             pr: Some(PrTurn {
                 id: 7,
                 waits_on_others: is_open,
+                need: None,
                 is_open,
                 activity_at: 10,
                 approvals: 0,
@@ -607,63 +722,56 @@ mod tests {
     }
 
     #[test]
-    fn a_question_keeps_the_session_in_your_turn_until_it_is_answered() {
-        let facts = own_pr(true);
-        // The turn that asked it has not ended yet.
-        assert_eq!(
-            QueueGroup::of(&asks(SessionState::Busy, 40), facts),
-            QueueGroup::Working
-        );
-        for record in [
-            asks(SessionState::Ready, 60),
-            // Seen, and its PR is out for review.
-            asks(SessionState::Idle, 60),
-            // A timer started another turn.
-            asks(SessionState::Busy, 70),
+    fn an_agent_has_to_report_only_when_nobody_could_tell() {
+        let quiet = agent(SessionState::Busy, 60);
+        let unseen = StoppedTurn::default();
+        assert!(needs_report(&quiet, unseen));
+        for turn in [
+            StoppedTurn {
+                is_watched: true,
+                ..unseen
+            },
+            StoppedTurn {
+                has_background_work: true,
+                ..unseen
+            },
         ] {
-            assert_eq!(QueueGroup::of(&record, facts), QueueGroup::YourTurn);
-            assert_eq!(queue_since(&record, facts), 50);
+            assert!(!needs_report(&quiet, turn), "{turn:?}");
         }
-    }
-
-    #[test]
-    fn a_question_brings_an_always_on_session_to_your_turn_but_not_a_parked_one() {
-        let mut record = asks(SessionState::Idle, 60);
-        record.always_on = true;
-        let group = |record: &SessionRecord| QueueGroup::of(record, QueueFacts::default());
-        assert_eq!(group(&record), QueueGroup::YourTurn);
-        record.open_question = None;
-        assert_eq!(group(&record), QueueGroup::AlwaysOn);
-        let mut parked = asks(SessionState::Exited, 60);
-        parked.parked_at = Some(70);
-        assert_eq!(group(&parked), QueueGroup::Parked);
-    }
-
-    #[test]
-    fn a_later_report_that_it_waits_leaves_the_question_and_a_drag_does_not() {
-        let mut record = asks(SessionState::Idle, 60);
-        let mark = TurnMark {
-            on_others: true,
-            at: 80,
-            pr_id: None,
-            report: Some(crate::persist::WaitReport::default()),
-            reason: None,
+        // What it reported says enough, and an ask from before still stands.
+        for reported in [
+            SessionRecord {
+                done_at: Some(70),
+                ..quiet.clone()
+            },
+            SessionRecord {
+                read_at: Some(70),
+                ..quiet.clone()
+            },
+            asks(SessionState::Busy, 60),
+        ] {
+            assert!(!needs_report(&reported, unseen));
+        }
+        // A review of someone else's code has no tools of agtk, and Codex no hook.
+        let review = SessionRecord {
+            args: vec![NO_AGTK_TOOLS.to_owned()],
+            ..quiet.clone()
         };
-        record.turn_mark = Some(mark.clone());
-        let group = |record: &SessionRecord| QueueGroup::of(record, QueueFacts::default());
-        assert_eq!(group(&record), QueueGroup::YourTurn);
-        record.turn_mark = Some(TurnMark {
-            report: None,
-            ..mark.clone()
-        });
-        assert_eq!(group(&record), QueueGroup::WaitingOnOthers);
-        // Asked again after the drag.
-        record.turn_mark = Some(TurnMark {
-            report: None,
-            at: 40,
-            ..mark
-        });
-        assert_eq!(group(&record), QueueGroup::YourTurn);
+        let codex = SessionRecord {
+            kind: SessionKind::Codex,
+            ..quiet.clone()
+        };
+        assert!(!needs_report(&review, unseen) && !needs_report(&codex, unseen));
+        let assistant = SessionRecord {
+            always_on: true,
+            ..quiet
+        };
+        assert!(!needs_report(&assistant, unseen));
+        let asking = StoppedTurn {
+            asks_in_message: true,
+            ..unseen
+        };
+        assert!(needs_report(&assistant, asking));
     }
 
     #[test]
@@ -701,10 +809,6 @@ mod tests {
         let mark = |facts| DoneMark::of(&quiet, facts);
         assert_eq!(mark(QueueFacts::default()), DoneMark::Possible);
         assert_eq!(mark(own_pr(true)), DoneMark::No);
-        assert_eq!(
-            QueueGroup::of(&done, QueueFacts::default()),
-            QueueGroup::YourTurn
-        );
     }
 
     #[test]
@@ -743,8 +847,13 @@ mod tests {
             done_at: Some(55),
             ..quiet.clone()
         };
+        // The question at the end is an offer.
+        let read = SessionRecord {
+            read_at: Some(55),
+            ..quiet.clone()
+        };
         let asked_before = SessionRecord {
-            open_question: asks(SessionState::Ready, 60).open_question,
+            asks: asks(SessionState::Ready, 60).asks,
             ..quiet.clone()
         };
         let waits = SessionRecord {
@@ -757,7 +866,7 @@ mod tests {
             }),
             ..quiet
         };
-        for reported in [done, asked_before, waits] {
+        for reported in [done, read, asked_before, waits] {
             assert!(!takes_found_question(&reported, 60));
         }
     }

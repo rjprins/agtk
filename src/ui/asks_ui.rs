@@ -1,0 +1,1107 @@
+//! Asks in the window: which ones are the user's, their rows in the Queue view,
+//! and the panel above the session with the context of one. See
+//! docs/decisions/0014-asks.md.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use super::queue_ui::QueueFacts;
+use super::*;
+use crate::ask::{self, Ask, AskChange, open_asks};
+use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
+use crate::persist::now_millis;
+
+/// A longer context scrolls, so the conversation keeps most of the window.
+const MAX_CONTEXT_HEIGHT: i32 = 320;
+const MAX_WAITING_NAMES: usize = 4;
+
+/// The open asks whose turn is over. While the turn that asked goes on, the
+/// agent is still writing about it.
+fn asked(record: &SessionRecord) -> impl Iterator<Item = &Ask> {
+    let works = matches!(record.state, SessionState::Busy | SessionState::Running);
+    let since = status_ui::state_since(record);
+    open_asks(&record.asks)
+        .filter(move |ask| !(works && (ask.at >= since || ask.replied_at.is_some())))
+}
+
+const fn is_for_manager(ask: &Ask, facts: QueueFacts) -> bool {
+    facts.has_manager && !ask.to_user
+}
+
+/// The asks of the session that are in Your Turn, the oldest first.
+pub(super) fn user_asks(
+    record: &SessionRecord,
+    facts: QueueFacts,
+) -> impl Iterator<Item = &Ask> + '_ {
+    // The user parked it, so it is quiet until its day has come.
+    let is_silent = record.is_parked() && !record.parked_by_agent && !facts.park_over;
+    // The user handed what was asked before that to others.
+    let handed_over = record
+        .turn_mark
+        .as_ref()
+        .filter(|mark| mark.on_others && mark.report.is_none() && queue_ui::mark_holds(mark, facts))
+        .map(|mark| mark.at);
+    asked(record).filter(move |ask| {
+        !is_silent
+            && !is_for_manager(ask, facts)
+            && !ask.is_put_off(facts.now)
+            && handed_over.is_none_or(|at| ask.at > at)
+    })
+}
+
+/// The asks of the session that the agent that started it has to answer.
+pub(super) fn manager_asks(
+    record: &SessionRecord,
+    facts: QueueFacts,
+) -> impl Iterator<Item = &Ask> + '_ {
+    asked(record).filter(move |ask| is_for_manager(ask, facts))
+}
+
+pub(super) fn summaries(record: &SessionRecord, facts: QueueFacts) -> Vec<AskSummary> {
+    open_asks(&record.asks)
+        .map(|ask| AskSummary {
+            id: ask.id.clone(),
+            title: ask.title.clone(),
+            since: ask.at,
+            is_for_manager: is_for_manager(ask, facts),
+            put_off_until: ask.put_off_until.filter(|until| *until > facts.now),
+            context: ask.context.clone(),
+        })
+        .collect()
+}
+
+/// An ask by its session and its own ID.
+type AskKey = (String, String);
+
+/// Names an ask in a row or a menu item.
+fn target_of(session: &str, ask: &str) -> String {
+    format!("{session}/{ask}")
+}
+
+fn parse_target(target: &str) -> Option<AskKey> {
+    let (session, ask) = target.split_once('/')?;
+    Some((session.to_owned(), ask.to_owned()))
+}
+
+const ROW_PREFIX: &str = "ask:";
+
+struct AskRow {
+    row: gtk::ListBoxRow,
+    age_label: gtk::Label,
+    since: u64,
+}
+
+/// One window's rows and panel for asks.
+#[derive(Clone)]
+pub(super) struct AskViews {
+    rows: Rc<RefCell<HashMap<AskKey, AskRow>>>,
+    /// The ask the user opened last, by its row or in the panel.
+    shown: Rc<RefCell<Option<AskKey>>>,
+    panel: AskPanel,
+}
+
+impl AskViews {
+    pub(super) fn new() -> Self {
+        Self {
+            rows: Rc::default(),
+            shown: Rc::default(),
+            panel: AskPanel::new(),
+        }
+    }
+
+    pub(super) fn panel(&self) -> &gtk::Box {
+        &self.panel.root
+    }
+
+    pub(super) fn refresh_ages(&self) {
+        for row in self.rows.borrow().values() {
+            queue_ui::refresh_age_label(&row.age_label, row.since);
+        }
+    }
+}
+
+/// The context of an ask, above the session that asked it.
+#[derive(Clone)]
+struct AskPanel {
+    root: gtk::Box,
+    fold: gtk::Button,
+    title: gtk::Label,
+    caption: gtk::Label,
+    /// Such as "1 of 2", with the buttons around it.
+    pages: gtk::Box,
+    page: gtk::Label,
+    earlier: gtk::Button,
+    later: gtk::Button,
+    put_off: gtk::Button,
+    answered: gtk::Button,
+    scrolled: gtk::ScrolledWindow,
+    context: gtk::Box,
+    drawn: Rc<RefCell<Option<Face>>>,
+}
+
+/// All that the panel shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Face {
+    session: String,
+    ask: Ask,
+    index: usize,
+    count: usize,
+    caption: String,
+    /// The sessions that wait for the one that asks.
+    waiting: Vec<String>,
+}
+
+impl AskPanel {
+    fn new() -> Self {
+        let icon_button = |icon: &str, tooltip: &str| {
+            let button = gtk::Button::builder()
+                .icon_name(icon)
+                .tooltip_text(tooltip)
+                .valign(gtk::Align::Center)
+                .build();
+            button.add_css_class("flat");
+            button
+        };
+        let fold = icon_button("pan-down-symbolic", "Hide or show the context");
+        fold.set_valign(gtk::Align::Start);
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .focus_on_click(false)
+            .build();
+        title.add_css_class("heading");
+        let caption = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        caption.add_css_class("caption");
+        caption.add_css_class("dim-label");
+        let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        names.set_hexpand(true);
+        names.set_valign(gtk::Align::Center);
+        names.append(&title);
+        names.append(&caption);
+        let earlier = icon_button("go-previous-symbolic", "The ask before this one");
+        let later = icon_button("go-next-symbolic", "The next ask");
+        let page = gtk::Label::new(None);
+        page.add_css_class("caption");
+        page.add_css_class("numeric");
+        let pages = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        pages.set_valign(gtk::Align::Start);
+        pages.append(&earlier);
+        pages.append(&page);
+        pages.append(&later);
+        let text_button = |label: &str, tooltip: &str| {
+            let button = gtk::Button::builder()
+                .label(label)
+                .tooltip_text(tooltip)
+                .valign(gtk::Align::Start)
+                .build();
+            button.add_css_class("flat");
+            button
+        };
+        let put_off = text_button("Later…", "Take it out of Your Turn until a day");
+        let answered = text_button(
+            "Answered",
+            "Close this ask without a message, such as when you answered it elsewhere",
+        );
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.append(&fold);
+        header.append(&names);
+        header.append(&pages);
+        header.append(&put_off);
+        header.append(&answered);
+        let context = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        context.add_css_class("ask-context");
+        let scrolled = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(MAX_CONTEXT_HEIGHT)
+            .child(&context)
+            .build();
+        let folded = scrolled.clone();
+        fold.connect_clicked(move |fold| {
+            let is_open = !gtk::prelude::WidgetExt::is_visible(&folded);
+            folded.set_visible(is_open);
+            fold.set_icon_name(if is_open {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            });
+        });
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.add_css_class("ask-panel");
+        root.set_visible(false);
+        root.append(&header);
+        root.append(&scrolled);
+        Self {
+            root,
+            fold,
+            title,
+            caption,
+            pages,
+            page,
+            earlier,
+            later,
+            put_off,
+            answered,
+            scrolled,
+            context,
+            drawn: Rc::default(),
+        }
+    }
+}
+
+/// A named part of the context.
+fn section(name: &str, content: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let label = gtk::Label::new(Some(name));
+    label.set_xalign(0.0);
+    label.add_css_class("caption-heading");
+    label.add_css_class("ask-part");
+    let section = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    section.append(&label);
+    section.append(content);
+    section
+}
+
+/// When it was asked: the time today, or the day before that.
+fn asked_at(at: u64) -> String {
+    let now = glib::DateTime::now_local().ok();
+    i64::try_from(at / 1_000)
+        .ok()
+        .and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok())
+        .and_then(|time| {
+            let is_today = now.is_some_and(|now| now.ymd() == time.ymd());
+            time.format(if is_today { "%H:%M" } else { "%-e %B, %H:%M" })
+                .ok()
+        })
+        .map_or_else(String::new, |text| text.trim().to_owned())
+}
+
+impl Workspace {
+    /// The session's record as it is now.
+    pub(super) fn record_of(&self, id: &str) -> Option<SessionRecord> {
+        let sessions = self.sessions.borrow();
+        sessions.get(id).map(|session| session.record.clone())
+    }
+
+    pub(super) fn install_asks(&self) {
+        let panel = &self.asks.panel;
+        for (button, step) in [(&panel.earlier, false), (&panel.later, true)] {
+            let workspace = self.clone();
+            button.connect_clicked(move |_| workspace.turn_ask_page(step));
+        }
+        let workspace = self.clone();
+        self.stack.connect_visible_child_name_notify(move |_| {
+            // The page changes halfway through other work.
+            let workspace = workspace.clone();
+            glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                workspace.highlight_selected_session();
+                workspace.refresh_ask_panel();
+                glib::ControlFlow::Break
+            });
+        });
+        let workspace = self.clone();
+        panel.answered.connect_clicked(move |_| {
+            if let Some((session, ask)) = workspace.asks.drawn_key() {
+                workspace.close_ask(&session, &ask);
+            }
+        });
+        let workspace = self.clone();
+        panel.put_off.connect_clicked(move |button| {
+            if let Some((session, ask)) = workspace.asks.drawn_key() {
+                workspace.choose_ask_day(button, &session, &ask);
+            }
+        });
+        self.add_target_action("ask-answered", |workspace, target| {
+            if let Some((session, ask)) = parse_target(target) {
+                workspace.close_ask(&session, &ask);
+            }
+        });
+        self.add_target_action("ask-put-off", |workspace, target| {
+            let Some(key) = parse_target(target) else {
+                return;
+            };
+            let row = workspace
+                .asks
+                .rows
+                .borrow()
+                .get(&key)
+                .map(|row| row.row.clone());
+            if let Some(row) = row {
+                workspace.choose_ask_day(&row, &key.0, &key.1);
+            }
+        });
+    }
+
+    pub(super) fn has_user_asks(&self, id: &str) -> bool {
+        let facts = self.queue_facts().remove(id).unwrap_or_default();
+        let sessions = self.sessions.borrow();
+        sessions
+            .get(id)
+            .is_some_and(|session| user_asks(&session.record, facts).next().is_some())
+    }
+
+    /// Answers `session.ask_user`.
+    pub(super) fn ask_user(&self, params: SessionAskUserParams, pending: PendingRequest) {
+        let session_id = params.session_id;
+        let Some(mut record) = self.record_of(&session_id) else {
+            let id = pending.request.id.clone();
+            let _ = pending.respond(session_not_found(id, &session_id));
+            return;
+        };
+        let refuse = |pending, reason: String| {
+            self.report_failure(
+                Some(pending),
+                ErrorCode::OperationRefused,
+                "Could not ask the user",
+                reason,
+            );
+        };
+        if !status_ui::is_agent(record.kind) {
+            return refuse(
+                pending,
+                "only an agent's session can ask something".to_owned(),
+            );
+        }
+        if record.state == SessionState::Exited {
+            return refuse(pending, "session has exited".to_owned());
+        }
+        let now = now_millis();
+        let to_user = self.is_turn_by_user(&session_id);
+        let change = AskChange {
+            title: params.title,
+            about: params.about,
+            advice: params.advice,
+            if_yes: params.if_yes,
+            if_no: params.if_no,
+            links: params.links,
+            tickets: params.tickets,
+        };
+        let ask_id = match params.ask_id {
+            Some(ask_id) => {
+                if !ask::change(&mut record.asks, &ask_id, change, to_user, now) {
+                    let reason = format!(
+                        "this session has no ask {ask_id} any more: ask again without askId, with \
+                         a title and about"
+                    );
+                    return refuse(pending, reason);
+                }
+                ask_id
+            }
+            None => ask::add(&mut record.asks, change, to_user, now),
+        };
+        // Work that needs an answer is not finished.
+        record.done_at = None;
+        record.read_at = None;
+        self.save_turn(record);
+        self.tell_manager_of_ask(&session_id, &ask_id);
+        self.show_park_state(&session_id);
+        self.refresh_queue();
+        self.respond_with_asks(pending, session_id, Some(ask_id));
+    }
+
+    /// Answers `session.close_asks`.
+    pub(super) fn close_asks(&self, params: SessionCloseAsksParams, pending: PendingRequest) {
+        let session_id = params.session_id;
+        let Some(mut record) = self.record_of(&session_id) else {
+            let id = pending.request.id.clone();
+            let _ = pending.respond(session_not_found(id, &session_id));
+            return;
+        };
+        // One that is closed already is what the agent wants, not a mistake.
+        let is_known = |id: &String| record.asks.iter().any(|ask| ask.id == *id);
+        if let Some(unknown) = params.ask_ids.iter().find(|id| !is_known(id)) {
+            self.report_failure(
+                Some(pending),
+                ErrorCode::OperationRefused,
+                "Could not close the ask",
+                format!("this session has no ask {unknown}"),
+            );
+            return;
+        }
+        ask::close(&mut record.asks, &params.ask_ids, now_millis());
+        self.save_turn(record);
+        self.show_park_state(&session_id);
+        self.refresh_queue();
+        self.respond_with_asks(pending, session_id, None);
+    }
+
+    /// Answers with the session's open asks. It queues behind the save, so the
+    /// caller observes a durable change.
+    fn respond_with_asks(&self, pending: PendingRequest, id: String, ask_id: Option<String>) {
+        self.run_io(
+            || Ok(()),
+            move |workspace, _| {
+                let facts = workspace.queue_facts().remove(&id).unwrap_or_default();
+                let record = workspace.record_of(&id);
+                let asks = record.map_or_else(Vec::new, |record| summaries(&record, facts));
+                let mut result = serde_json::json!({ "sessionId": id, "asks": asks });
+                if let Some(ask_id) = ask_id {
+                    result["askId"] = ask_id.into();
+                }
+                let request = pending.request.id.clone();
+                let _ = pending.respond(ControlResponse::success(request, result));
+            },
+        );
+    }
+
+    /// Passes an ask on to the agent that started the session, when it is for
+    /// that agent.
+    pub(super) fn tell_manager_of_ask(&self, id: &str, ask_id: &str) {
+        let facts = self.queue_facts().remove(id).unwrap_or_default();
+        let Some(record) = self.record_of(id) else {
+            return;
+        };
+        let Some(ask) = open_asks(&record.asks)
+            .find(|ask| ask.id == ask_id)
+            .filter(|ask| is_for_manager(ask, facts))
+        else {
+            return;
+        };
+        let Some(manager) = record.started_by.as_deref() else {
+            return;
+        };
+        self.agent_news.borrow_mut().send_ask(
+            &record.id,
+            &record.name,
+            manager,
+            &ask.id,
+            &ask.as_text(),
+            now_millis(),
+        );
+        self.save_agent_news();
+    }
+
+    /// The user, or an agent that supervises this one, wrote to the agent.
+    pub(super) fn note_reply(&self, id: &str) {
+        let Some(mut record) = self.record_of(id) else {
+            return;
+        };
+        let answered = match open_asks(&record.asks).collect::<Vec<_>>().as_slice() {
+            [ask] => Some(ask.id.clone()),
+            _ => None,
+        };
+        if !ask::note_reply(&mut record.asks, now_millis()) {
+            return;
+        }
+        if let Some(session) = self.sessions.borrow().get(id) {
+            session.prompt_watch.note_answered(answered);
+        }
+        self.save_turn(record);
+        self.show_park_state(id);
+        self.refresh_queue();
+    }
+
+    /// The user settled the ask without a message.
+    fn close_ask(&self, id: &str, ask_id: &str) {
+        let Some(mut record) = self.record_of(id) else {
+            return;
+        };
+        if ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis()) > 0 {
+            self.save_turn(record);
+            self.show_park_state(id);
+            self.refresh_queue();
+        }
+    }
+
+    /// The user settled all that the session asks. Its row in the project list
+    /// does not show the asks apart.
+    pub(super) fn close_all_asks(&self, id: &str) {
+        let Some(record) = self.record_of(id) else {
+            return;
+        };
+        for ask in open_asks(&record.asks) {
+            self.close_ask(id, &ask.id);
+        }
+    }
+
+    fn choose_ask_day(&self, parent: &impl IsA<gtk::Widget>, id: &str, ask_id: &str) {
+        let workspace = self.clone();
+        let (id, ask_id) = (id.to_owned(), ask_id.to_owned());
+        self.choose_day(parent, "Show it again on this day", move |until| {
+            let Some(mut record) = workspace.record_of(&id) else {
+                return;
+            };
+            let Some(ask) = record.asks.iter_mut().find(|ask| ask.id == ask_id) else {
+                return;
+            };
+            ask.put_off_until = Some(until);
+            workspace.save_turn(record);
+            workspace.show_park_state(&id);
+            workspace.refresh_queue();
+        });
+    }
+
+    /// What the row of an ask shows changes its key, so that the list draws it
+    /// again.
+    pub(super) fn ask_row_digest(&self, id: &str, ask_id: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        if let Some((record, ask)) = self.find_ask(id, ask_id) {
+            (&ask.title, ask.at, &ask.context.about, &record.name).hash(&mut hasher);
+            record.project_root.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    fn find_ask(&self, id: &str, ask_id: &str) -> Option<(SessionRecord, Ask)> {
+        let record = self.record_of(id)?;
+        let ask = record.asks.iter().find(|ask| ask.id == ask_id)?.clone();
+        Some((record, ask))
+    }
+
+    /// The row of an ask in the Queue view.
+    pub(super) fn ask_row(&self, id: &str, ask_id: &str) -> gtk::ListBoxRow {
+        let row = gtk::ListBoxRow::new();
+        let Some((record, ask)) = self.find_ask(id, ask_id) else {
+            return row;
+        };
+        let target = target_of(id, ask_id);
+        row.set_widget_name(&format!("{ROW_PREFIX}{target}"));
+        row.set_focus_on_click(false);
+        row.add_css_class("ask-row");
+        let tooltip = match &ask.context.about {
+            Some(about) => format!("{}\n\n{}", ask.title, truncated(about)),
+            None => ask.title.clone(),
+        };
+        row.set_tooltip_text(Some(&tooltip));
+        let kind = provider_icons::session_icon(record.kind, &record.program);
+        kind.set_valign(gtk::Align::Center);
+        kind.set_margin_end(8);
+        let title = gtk::Label::builder()
+            .label(&ask.title)
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        title.add_css_class("session-title");
+        let caption = gtk::Label::builder()
+            .label(ask_caption(&record))
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let age_label = gtk::Label::new(None);
+        age_label.add_css_class("numeric");
+        age_label.set_tooltip_text(Some("How long it has waited"));
+        let below = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        for label in [&caption, &age_label] {
+            label.add_css_class("caption");
+            label.add_css_class("dim-label");
+            below.append(label);
+        }
+        queue_ui::refresh_age_label(&age_label, ask.at);
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        lines.set_valign(gtk::Align::Center);
+        lines.append(&title);
+        lines.append(&below);
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        content.add_css_class("session-row");
+        content.append(&kind);
+        content.append(&lines);
+        let actions = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&ask_menu(id, &target))
+            .valign(gtk::Align::Center)
+            .tooltip_text("Ask actions")
+            .build();
+        actions.add_css_class("flat");
+        actions.add_css_class("session-actions");
+        content.append(&actions);
+        row.set_child(Some(&content));
+        menus::open_menu_on_right_click(&row, &actions);
+        self.enable_session_drag(&row, id);
+        self.asks.rows.borrow_mut().insert(
+            (id.to_owned(), ask_id.to_owned()),
+            AskRow {
+                row: row.clone(),
+                age_label,
+                since: ask.at,
+            },
+        );
+        row
+    }
+
+    /// Forgets the rows that this window no longer lists.
+    pub(super) fn drop_ask_rows(&self) {
+        self.asks
+            .rows
+            .borrow_mut()
+            .retain(|_, row| row.row.parent().is_some());
+    }
+
+    /// Follows a click on a row of the list, which is a session's or an ask's.
+    pub(super) fn activate_sidebar_row(&self, name: &str) {
+        let key = name.strip_prefix(ROW_PREFIX).and_then(parse_target);
+        let Some((id, ask_id)) = key else {
+            self.asks.shown.take();
+            self.activate_session(name);
+            return;
+        };
+        let title = self.find_ask(&id, &ask_id).map(|(_, ask)| ask.title);
+        self.asks.shown.replace(Some((id.clone(), ask_id)));
+        self.activate_session(&id);
+        self.refresh_ask_panel();
+        if let (Some(session), Some(title)) = (self.sessions.borrow().get(&id), title)
+            && let Some(reader) = &session.reader
+        {
+            reader.show_ask(&title);
+        }
+    }
+
+    /// Goes to an ask in its session, such as from the board.
+    pub(super) fn show_ask(&self, id: &str, ask_id: &str) {
+        self.activate_sidebar_row(&format!("{ROW_PREFIX}{}", target_of(id, ask_id)));
+        self.window_rebuild_sidebar();
+    }
+
+    /// The row to highlight for the session: its own, or that of its ask when
+    /// the user came by that or it has no other.
+    pub(super) fn listed_row_of(&self, id: &str) -> Option<gtk::ListBoxRow> {
+        let own = self.session_row(id).map(|row| row.row);
+        let rows = self.asks.rows.borrow();
+        let shown = self.asks.shown.borrow();
+        if let Some(row) = shown
+            .as_ref()
+            .filter(|(session, _)| session == id)
+            .and_then(|key| rows.get(key))
+        {
+            return Some(row.row.clone());
+        }
+        if own.as_ref().is_some_and(|row| row.parent().is_some()) {
+            return own;
+        }
+        rows.iter()
+            .filter(|((session, _), _)| session == id)
+            .min_by_key(|(_, row)| row.since)
+            .map(|(_, row)| row.row.clone())
+            .or(own)
+    }
+
+    fn turn_ask_page(&self, forward: bool) {
+        let Some(face) = self.asks.panel.drawn.borrow().clone() else {
+            return;
+        };
+        let facts = self.queue_facts().remove(&face.session).unwrap_or_default();
+        let Some(record) = self.record_of(&face.session) else {
+            return;
+        };
+        let ids = panel_asks(&record, facts)
+            .map(|ask| ask.id.clone())
+            .collect::<Vec<_>>();
+        let next = if forward {
+            face.index + 1
+        } else {
+            face.index.saturating_sub(1)
+        };
+        if let Some(ask_id) = ids.get(next) {
+            self.asks
+                .shown
+                .replace(Some((face.session, ask_id.clone())));
+            // Its row stands out in the list too.
+            self.window_rebuild_sidebar();
+            self.refresh_ask_panel();
+        }
+    }
+
+    /// Shows the asks of the session in view above it, or hides the panel.
+    pub(super) fn refresh_ask_panel(&self) {
+        let face = self.ask_in_view();
+        let panel = &self.asks.panel;
+        if *panel.drawn.borrow() == face {
+            return;
+        }
+        if let Some(face) = &face {
+            self.draw_ask(face);
+        }
+        panel.root.set_visible(face.is_some());
+        panel.drawn.replace(face);
+    }
+
+    fn ask_in_view(&self) -> Option<Face> {
+        let id = self
+            .selected_session_id()
+            .filter(|id| self.stack.visible_child_name().as_deref() == Some(id))?;
+        let facts = self.queue_facts().remove(&id).unwrap_or_default();
+        let sessions = self.sessions.borrow();
+        let record = &sessions.get(&id)?.record;
+        let asks = panel_asks(record, facts).collect::<Vec<_>>();
+        let shown = self.asks.shown.borrow();
+        let index = shown
+            .as_ref()
+            .filter(|(session, _)| *session == id)
+            .and_then(|(_, ask_id)| asks.iter().position(|ask| ask.id == *ask_id))
+            .unwrap_or(0);
+        let ask = (*asks.get(index)?).clone();
+        let waiting = sessions
+            .values()
+            .filter(|session| {
+                let mark = session.record.turn_mark.as_ref();
+                let report = mark.and_then(|mark| mark.report.as_ref());
+                report.is_some_and(|report| report.session_id.as_deref() == Some(id.as_str()))
+            })
+            .map(|session| session.record.name.clone())
+            .collect::<BTreeSet<_>>();
+        let mut caption = format!("{} · asked at {}", ask_caption(record), asked_at(ask.at));
+        if is_for_manager(&ask, facts) {
+            let manager = record.started_by.as_deref().and_then(|id| sessions.get(id));
+            if let Some(manager) = manager {
+                caption.push_str(&format!(" · for {}", manager.record.name));
+            }
+        }
+        if let Some(until) = ask.put_off_until.filter(|until| *until > facts.now) {
+            caption.push_str(&format!(" · put off until {}", park_ui::day_name(until)));
+        }
+        Some(Face {
+            session: id,
+            ask,
+            index,
+            count: asks.len(),
+            caption,
+            waiting: waiting.into_iter().collect(),
+        })
+    }
+
+    fn draw_ask(&self, face: &Face) {
+        let panel = &self.asks.panel;
+        let ask = &face.ask;
+        panel.title.set_text(&ask.title);
+        panel.caption.set_text(&face.caption);
+        panel.pages.set_visible(face.count > 1);
+        panel
+            .page
+            .set_text(&format!("{} of {}", face.index + 1, face.count));
+        panel.earlier.set_sensitive(face.index > 0);
+        panel.later.set_sensitive(face.index + 1 < face.count);
+        while let Some(child) = panel.context.first_child() {
+            panel.context.remove(&child);
+        }
+        for part in self.ask_context_widgets(&face.session, ask) {
+            panel.context.append(&part);
+        }
+        if !face.waiting.is_empty() {
+            let names = gtk::Label::builder()
+                .label(name_list(&face.waiting))
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            panel
+                .context
+                .append(&section("These sessions wait for this one", &names));
+        }
+        let has_context = panel.context.first_child().is_some();
+        panel.fold.set_visible(has_context);
+        panel.scrolled.vadjustment().set_value(0.0);
+    }
+
+    /// The parts of an ask's context, for the panel and for a card on the board.
+    pub(super) fn ask_context_widgets(&self, session: &str, ask: &Ask) -> Vec<gtk::Widget> {
+        let text = |markdown: &str| {
+            let workspace = self.clone();
+            reader_ui::message_widget(markdown, move |href| workspace.open_pr_link(href))
+        };
+        let context = &ask.context;
+        let mut parts = Vec::<gtk::Widget>::new();
+        if ask.is_found && context.about.is_some() {
+            let note = gtk::Label::builder()
+                .label("The agent wrote no context for this. This is how its message ended:")
+                .xalign(0.0)
+                .wrap(true)
+                .build();
+            note.add_css_class("caption");
+            note.add_css_class("dim-label");
+            parts.push(note.upcast());
+        }
+        if let Some(about) = &context.about {
+            parts.push(text(about));
+        }
+        for (name, part) in [
+            ("Advice", &context.advice),
+            ("If yes", &context.if_yes),
+            ("If no", &context.if_no),
+        ] {
+            if let Some(part) = part {
+                parts.push(section(name, &text(part)).upcast());
+            }
+        }
+        if !context.links.is_empty() {
+            let links = adw::WrapBox::builder()
+                .child_spacing(6)
+                .line_spacing(4)
+                .build();
+            for link in &context.links {
+                let button = gtk::Button::with_label(&link.label);
+                button.add_css_class("flat");
+                button.add_css_class("ask-link");
+                button.set_tooltip_text(Some(&link.url));
+                let workspace = self.clone();
+                let (session, url) = (session.to_owned(), link.url.clone());
+                button.connect_clicked(move |_| workspace.open_ask_link(&session, &url));
+                links.append(&button);
+            }
+            parts.push(section("Look at", &links).upcast());
+        }
+        if !context.tickets.is_empty() {
+            let tickets = gtk::Label::builder()
+                .label(context.tickets.join(", "))
+                .xalign(0.0)
+                .wrap(true)
+                .selectable(true)
+                .focus_on_click(false)
+                .build();
+            parts.push(section("Tickets", &tickets).upcast());
+        }
+        parts
+    }
+
+    fn open_ask_link(&self, session: &str, url: &str) {
+        if url.starts_with('/') {
+            let path = PathBuf::from(url);
+            if path.exists() {
+                self.open_file_from_session(Some(session.to_owned()), path, None, None);
+            } else {
+                self.show_error(&format!("{url} does not exist"));
+            }
+        } else {
+            self.open_pr_link(url);
+        }
+    }
+
+    /// The rows of asks and the panel, for UI tests.
+    pub(super) fn ask_nodes(&self) -> Vec<UiNode> {
+        let rows = self.asks.rows.borrow();
+        let mut keys = rows.keys().cloned().collect::<Vec<_>>();
+        keys.sort();
+        let selected = self.list.selected_row();
+        let mut nodes = keys
+            .iter()
+            .filter_map(|key| {
+                let row = &rows.get(key)?.row;
+                let (record, ask) = self.find_ask(&key.0, &key.1)?;
+                Some(UiNode {
+                    id: format!("ask-row-{}", target_of(&key.0, &key.1)),
+                    role: "listitem".to_owned(),
+                    label: Some(format!("{} | {}", ask.title, ask_caption(&record))),
+                    is_visible: row.is_mapped(),
+                    is_enabled: row.is_sensitive(),
+                    is_selected: selected.as_ref() == Some(row),
+                    bounds: widget_bounds(row, &self.window),
+                    children: Vec::new(),
+                })
+            })
+            .collect::<Vec<_>>();
+        let panel = &self.asks.panel;
+        let drawn = panel.drawn.borrow();
+        let button = |id: &str, button: &gtk::Button| UiNode {
+            id: id.to_owned(),
+            role: "button".to_owned(),
+            label: button.label().map(String::from),
+            is_visible: button.is_mapped(),
+            is_enabled: button.is_sensitive(),
+            is_selected: false,
+            bounds: widget_bounds(button, &self.window),
+            children: Vec::new(),
+        };
+        nodes.push(UiNode {
+            id: "ask-panel".to_owned(),
+            role: "region".to_owned(),
+            label: drawn.as_ref().map(|face| {
+                format!(
+                    "{} | {} | {} of {}",
+                    face.ask.title,
+                    face.caption,
+                    face.index + 1,
+                    face.count
+                )
+            }),
+            is_visible: panel.root.is_mapped(),
+            is_enabled: true,
+            is_selected: false,
+            bounds: widget_bounds(&panel.root, &self.window),
+            children: vec![
+                button("ask-earlier", &panel.earlier),
+                button("ask-later", &panel.later),
+                button("ask-put-off", &panel.put_off),
+                button("ask-answered", &panel.answered),
+            ],
+        });
+        nodes
+    }
+}
+
+impl AskViews {
+    /// The ask in the panel.
+    fn drawn_key(&self) -> Option<AskKey> {
+        let drawn = self.panel.drawn.borrow();
+        drawn
+            .as_ref()
+            .map(|face| (face.session.clone(), face.ask.id.clone()))
+    }
+}
+
+/// What the panel goes through: also what is put off or for a manager, as the
+/// user went to the session to see how it stands.
+fn panel_asks(record: &SessionRecord, facts: QueueFacts) -> impl Iterator<Item = &Ask> + '_ {
+    let is_first = move |ask: &&Ask| !is_for_manager(ask, facts) && !ask.is_put_off(facts.now);
+    asked(record)
+        .filter(is_first)
+        .chain(asked(record).filter(move |ask| !is_first(ask)))
+}
+
+/// The project and the agent, under the title of an ask.
+fn ask_caption(record: &SessionRecord) -> String {
+    let project = record
+        .project_root
+        .as_deref()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    match project.filter(|project| *project != record.name) {
+        Some(project) => format!("{project} · {}", record.name),
+        None => record.name.clone(),
+    }
+}
+
+fn ask_menu(id: &str, target: &str) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let ask = gio::Menu::new();
+    ask.append_item(&menus::targeted_item(
+        "Mark as Answered",
+        "win.ask-answered",
+        target,
+    ));
+    ask.append_item(&menus::targeted_item(
+        "Put Off Until…",
+        "win.ask-put-off",
+        target,
+    ));
+    menu.append_section(None, &ask);
+    let session = gio::Menu::new();
+    session.append_item(&menus::targeted_item(
+        "Park Session",
+        "win.session-park",
+        id,
+    ));
+    session.append_item(&menus::targeted_item(
+        "Close Session",
+        "win.session-close",
+        id,
+    ));
+    menu.append_section(None, &session);
+    menu
+}
+
+fn name_list(names: &[String]) -> String {
+    if names.len() <= MAX_WAITING_NAMES {
+        return names.join(", ");
+    }
+    format!(
+        "{} and {} more",
+        names[..MAX_WAITING_NAMES].join(", "),
+        names.len() - MAX_WAITING_NAMES
+    )
+}
+
+fn truncated(text: &str) -> String {
+    crate::text::truncate_chars(text, 400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::TurnMark;
+
+    fn asking(state: SessionState, titles: &[&str]) -> SessionRecord {
+        let mut record = SessionRecord {
+            kind: SessionKind::Claude,
+            state,
+            state_changed_at: 100,
+            ..SessionRecord::discovered("claude-1", PathBuf::from("/unused"))
+        };
+        for (index, title) in titles.iter().enumerate() {
+            let change = AskChange {
+                title: Some((*title).to_owned()),
+                about: Some("Why".to_owned()),
+                ..AskChange::default()
+            };
+            ask::add(&mut record.asks, change, false, 50 + index as u64);
+        }
+        record
+    }
+
+    fn titles(record: &SessionRecord, facts: QueueFacts) -> Vec<&str> {
+        user_asks(record, facts)
+            .map(|ask| ask.title.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn an_ask_stands_while_the_agent_works_on_something_else() {
+        let facts = QueueFacts::default();
+        assert_eq!(titles(&asking(SessionState::Busy, &["A?"]), facts), ["A?"]);
+        // The turn that asks it goes on.
+        let mut record = asking(SessionState::Busy, &["A?", "B?"]);
+        record.state_changed_at = 51;
+        assert_eq!(titles(&record, facts), ["A?"]);
+        // The user has just replied to it.
+        record.state_changed_at = 100;
+        ask::note_reply(&mut record.asks, 100);
+        assert!(titles(&record, facts).is_empty());
+        record.state = SessionState::Ready;
+        assert_eq!(titles(&record, facts), ["A?", "B?"]);
+    }
+
+    #[test]
+    fn an_agent_with_a_manager_asks_that_one_unless_the_user_was_there() {
+        let mut record = asking(SessionState::Ready, &["A?", "B?"]);
+        record.asks[1].to_user = true;
+        let managed = QueueFacts {
+            has_manager: true,
+            ..QueueFacts::default()
+        };
+        assert_eq!(titles(&record, managed), ["B?"]);
+        let for_manager = manager_asks(&record, managed).map(|ask| ask.title.as_str());
+        assert_eq!(for_manager.collect::<Vec<_>>(), ["A?"]);
+        // The manager is closed or parked.
+        assert_eq!(titles(&record, QueueFacts::default()), ["A?", "B?"]);
+    }
+
+    #[test]
+    fn what_the_user_put_off_parked_or_handed_over_is_quiet() {
+        let mut record = asking(SessionState::Idle, &["A?", "B?"]);
+        record.asks[0].put_off_until = Some(500);
+        let at = |now| QueueFacts {
+            now,
+            ..QueueFacts::default()
+        };
+        assert_eq!(titles(&record, at(400)), ["B?"]);
+        assert_eq!(titles(&record, at(500)), ["A?", "B?"]);
+
+        record.turn_mark = Some(TurnMark {
+            on_others: true,
+            at: 50,
+            pr_id: None,
+            report: None,
+            reason: None,
+        });
+        // Asked after the user handed it over.
+        assert_eq!(titles(&record, at(600)), ["B?"]);
+        record.turn_mark = None;
+
+        record.parked_at = Some(300);
+        record.state = SessionState::Exited;
+        assert!(titles(&record, at(600)).is_empty());
+        record.parked_by_agent = true;
+        assert_eq!(titles(&record, at(600)), ["A?", "B?"]);
+    }
+
+    #[test]
+    fn long_lists_of_names_end_in_a_number() {
+        let names = ["a", "b", "c", "d", "e", "f"].map(str::to_owned);
+        assert_eq!(name_list(&names[..2]), "a, b");
+        assert_eq!(name_list(&names), "a, b, c, d and 2 more");
+    }
+}

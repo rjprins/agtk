@@ -9,6 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ask::Ask;
 use crate::instance::ensure_private_dir;
 use crate::session::{SessionKind, SessionState};
 
@@ -67,14 +68,24 @@ pub struct SessionRecord {
     /// or its agent reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_mark: Option<TurnMark>,
-    /// What the agent asked the user when it reported how its turn ended. It
-    /// stays until the user answers, also when the agent works or says more.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub open_question: Option<OpenQuestion>,
+    /// What the agent needs from the user or from the agent that started it.
+    /// Each stays until it is settled, also when the agent works or says more.
+    /// The last few closed ones are kept, so that the agent can open one again.
+    #[serde(
+        default,
+        alias = "openQuestion",
+        deserialize_with = "crate::ask::read_saved",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub asks: Vec<Ask>,
     /// When the agent reported that its work is done, in Unix milliseconds,
     /// until it gets new work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_at: Option<u64>,
+    /// When the agent reported that its turn left something to read and nothing
+    /// else, until it gets new work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<u64>,
     /// The session whose agent started this one through agtk, such as a review
     /// it asked for. That session waits on others while this one works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,16 +128,6 @@ impl TurnMark {
             .and_then(|report| report.reason.as_deref());
         reported.or(self.reason.as_deref())
     }
-}
-
-/// A question an agent reported for the user.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenQuestion {
-    /// The question in one line, in the agent's words.
-    pub text: String,
-    /// When the agent asked it, in Unix milliseconds.
-    pub at: u64,
 }
 
 /// An agent's own report that it waits on others.
@@ -174,8 +175,9 @@ impl SessionRecord {
             parked_at_work: false,
             waiting_since: None,
             turn_mark: None,
-            open_question: None,
+            asks: Vec::new(),
             done_at: None,
+            read_at: None,
             started_by: None,
             always_on: false,
         }

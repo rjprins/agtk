@@ -22,7 +22,7 @@ use crate::file_links::{self, FileLink};
 use crate::providers::DiscoveryRoots;
 use crate::reader::markdown::{self, FileHref, MdBlock};
 use crate::reader::rewind::Target;
-use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript};
+use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript, block_of_ask};
 use crate::reader::{find_claude_transcript, prompt_history};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -1092,6 +1092,34 @@ impl Reader {
         self.clear_attachments();
         // Your own message always brings the view to the end.
         self.scroll_to_bottom();
+    }
+
+    /// Brings the message in which the agent asked this to the top of the view.
+    /// The last message is where the view opens anyway.
+    pub(super) fn show_ask(&self, title: &str) {
+        let inner = &self.0;
+        let stop = {
+            let rendered = inner.rendered.borrow();
+            let blocks = rendered
+                .iter()
+                .map(|rendered| rendered.block.clone())
+                .collect::<Vec<_>>();
+            let Some(index) = block_of_ask(&blocks, title) else {
+                return;
+            };
+            let is_last = !blocks[index + 1..]
+                .iter()
+                .any(|block| matches!(block, Block::Prose { .. }));
+            if is_last {
+                return;
+            }
+            let origin = gtk::graphene::Point::new(0.0, 0.0);
+            let Some(point) = rendered[index].widget.compute_point(&inner.column, &origin) else {
+                return;
+            };
+            (f64::from(point.y()) - PROMPT_ROOM).max(0.0)
+        };
+        inner.scrolled.vadjustment().set_value(stop);
     }
 
     /// Goes to the end, and keeps up with it from there.

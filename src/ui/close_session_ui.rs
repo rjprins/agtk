@@ -87,9 +87,40 @@ impl ClosePrompt {
 }
 
 impl Workspace {
-    /// Closes a session from the UI. The last session in a linked worktree is asked
-    /// whether the worktree goes too; everything else stops right away.
+    /// Closes a session from the UI, after a question when that loses something:
+    /// what it still asks the user, or the last session in a linked worktree.
     pub(super) fn close_session(&self, id: &str) {
+        let asks = self.record_of(id).map_or_else(Vec::new, |record| {
+            crate::ask::open_asks(&record.asks)
+                .map(|ask| ask.title.clone())
+                .collect()
+        });
+        if asks.is_empty() {
+            self.close_settled_session(id);
+            return;
+        }
+        let dialog = adw::AlertDialog::new(
+            Some("Close a Session With Open Asks?"),
+            Some(&format!(
+                "Its agent still asks:\n\n{}\n\nThis goes with the session.",
+                asks.join("\n")
+            )),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("close", "Close Session")]);
+        dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let workspace = self.clone();
+        let id = id.to_owned();
+        dialog.connect_response(Some("close"), move |_, _| {
+            workspace.close_settled_session(&id);
+        });
+        dialog.present(Some(&self.window));
+    }
+
+    /// The last session in a linked worktree is asked whether the worktree goes
+    /// too; everything else stops right away.
+    fn close_settled_session(&self, id: &str) {
         if !self.offer_worktree_removal(id) {
             self.stop_session(id, None);
         }

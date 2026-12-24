@@ -11,6 +11,7 @@ use std::sync::Arc;
 use base64::Engine;
 use serde_json::Value;
 
+use crate::agent_hooks::is_report_request;
 use crate::text::{truncate_chars, unescape_xml, unwrap_pasted_content};
 
 const MAX_NOTICE_CHARS: usize = 200;
@@ -95,6 +96,10 @@ enum Part {
     },
     Notice(String),
     TurnEnd(u64),
+    /// agtk asked how the turn ended. The rest of the turn only answers that.
+    ReportRequest,
+    /// A turn that nobody typed a prompt for starts, such as a timer's.
+    NewTurn,
 }
 
 #[derive(Debug)]
@@ -266,11 +271,58 @@ impl Transcript {
     }
 }
 
+/// The block with the message in which the agent asked this: what it wrote after
+/// it reported the ask, or before that when nothing came after it.
+pub fn block_of_ask(blocks: &[Block], title: &str) -> Option<usize> {
+    let asks_it = |step: &Step| {
+        let Step::Tool(call) = step else {
+            return false;
+        };
+        let field = |name: &str| call.input.get(name).and_then(Value::as_str);
+        call.name.ends_with("ask_user") && field("title") == Some(title)
+            || call.name.ends_with("report_turn_end") && field("question") == Some(title)
+    };
+    let is_prose = |block: &Block| matches!(block, Block::Prose { .. });
+    let reported = blocks
+        .iter()
+        .rposition(|block| matches!(block, Block::Activity { steps } if steps.iter().any(asks_it)));
+    if let Some(reported) = reported {
+        let turn = blocks[reported + 1..]
+            .iter()
+            .take_while(|block| !matches!(block, Block::Prompt { .. } | Block::TurnEnd { .. }));
+        let after = turn.clone().position(is_prose);
+        return Some(after.map_or_else(
+            || {
+                blocks[..reported]
+                    .iter()
+                    .rposition(is_prose)
+                    .unwrap_or(reported)
+            },
+            |after| reported + 1 + after,
+        ));
+    }
+    // agtk found it in the message, and left out the marks.
+    let plain = |markdown: &str| markdown.replace("**", "").replace('`', "");
+    blocks.iter().rposition(
+        |block| matches!(block, Block::Prose { markdown } if plain(markdown).contains(title)),
+    )
+}
+
 fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut tool_slots: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut answers_agtk = false;
     for part in parts {
         match part {
+            Part::ReportRequest => answers_agtk = true,
+            Part::Text(_) | Part::Thinking(_) | Part::ToolUse { .. } | Part::ToolResult { .. } => {}
+            _ => answers_agtk = false,
+        }
+        if answers_agtk {
+            continue;
+        }
+        match part {
+            Part::ReportRequest | Part::NewTurn => {}
             Part::Prompt { id, text, images } => blocks.push(Block::Prompt {
                 id: id.clone(),
                 text: text.clone(),
@@ -366,7 +418,11 @@ fn user_parts(value: &Value) -> Vec<Part> {
         return Vec::new();
     };
     if let Some(text) = content.as_str() {
-        return if is_meta {
+        return if is_meta && is_report_request(text) {
+            vec![Part::ReportRequest]
+        } else if is_meta && value.get("turnOrigin").is_some_and(Value::is_string) {
+            vec![Part::NewTurn]
+        } else if is_meta {
             Vec::new()
         } else {
             prompt_parts(text, Vec::new())
@@ -1037,6 +1093,87 @@ mod tests {
             tool_title("mcp__agtk__list_sessions", &json!({"filter": "x"})),
             ("agtk: list_sessions".to_owned(), "x".to_owned())
         );
+    }
+
+    fn read(entries: &[Value]) -> Vec<Block> {
+        let mut transcript = Transcript::default();
+        let mut parent = Value::Null;
+        for (index, entry) in entries.iter().enumerate() {
+            let mut entry = entry.clone();
+            let uuid = format!("entry-{index}");
+            entry["uuid"] = uuid.as_str().into();
+            entry["parentUuid"] = parent;
+            parent = uuid.into();
+            transcript.push_bytes(format!("{entry}\n").as_bytes());
+        }
+        transcript.blocks()
+    }
+
+    fn says(text: &str) -> Value {
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}})
+    }
+
+    fn uses(name: &str, input: Value) -> Value {
+        json!({"type":"assistant","message":{"content":[
+            {"type":"tool_use","id":name,"name":name,"input":input}
+        ]}})
+    }
+
+    #[test]
+    fn what_the_agent_answers_agtk_stays_out_of_the_conversation() {
+        let request = format!(
+            "Stop hook feedback:\n{}",
+            crate::agent_hooks::REPORT_REQUEST
+        );
+        let timer = json!({
+            "type":"user","isMeta":true,"turnOrigin":"scheduled","message":{"content":"Check it"}
+        });
+        let blocks = read(&[
+            json!({"type":"user","message":{"content":"Fix it"}}),
+            says("It is fixed."),
+            json!({"type":"user","isMeta":true,"message":{"content":request}}),
+            uses("mcp__agtk__report_turn_end", json!({"outcome":"done"})),
+            says("Reported."),
+            // Nobody typed this one, so nothing on screen starts its turn.
+            timer,
+            says("Nothing changed."),
+        ]);
+        let shown = blocks.iter().map(|block| match block {
+            Block::Prompt { text, .. } => text.as_str(),
+            Block::Prose { markdown } => markdown.as_str(),
+            _ => "other",
+        });
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            ["Fix it", "It is fixed.\n\nNothing changed."]
+        );
+    }
+
+    #[test]
+    fn an_ask_leads_to_the_message_it_was_asked_in() {
+        let prompt = |text: &str| json!({"type":"user","message":{"content":text}});
+        let blocks = read(&[
+            prompt("Go"),
+            says("Working on it."),
+            uses("mcp__agtk__ask_user", json!({"title":"Merge it?"})),
+            says("Shall I merge it?"),
+            prompt("Later"),
+            says("Fine. Is **red** or `blue` better?"),
+        ]);
+        let text_at = |index: Option<usize>| match &blocks[index.unwrap()] {
+            Block::Prose { markdown } => markdown.clone(),
+            block => panic!("{block:?}"),
+        };
+        assert_eq!(
+            text_at(block_of_ask(&blocks, "Merge it?")),
+            "Shall I merge it?"
+        );
+        // One that agtk found in the message has no marks.
+        assert_eq!(
+            text_at(block_of_ask(&blocks, "Is red or blue better?")),
+            "Fine. Is **red** or `blue` better?"
+        );
+        assert_eq!(block_of_ask(&blocks, "Something else?"), None);
     }
 
     #[test]

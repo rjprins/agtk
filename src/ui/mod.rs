@@ -45,6 +45,7 @@ use crate::terminal_text::{bounded_terminal_text, copyable_selection};
 mod agent_news_ui;
 mod agents_ui;
 mod appearance_ui;
+mod asks_ui;
 mod azure_ui;
 mod board_ui;
 mod brief_ui;
@@ -252,6 +253,10 @@ struct Workspace {
     inactive_projects_expanded: Rc<Cell<bool>>,
     /// The sidebar's choice between projects and the queue, per window.
     queue: queue_ui::QueueSidebar,
+    /// Claude Code has agtk's MCP server; None until that was looked up.
+    claude_has_agtk_tools: Rc<std::cell::OnceCell<bool>>,
+    /// The rows and the panel of what agents ask, per window.
+    asks: asks_ui::AskViews,
     /// Sending an agent work goes on to the session that has waited longest.
     auto_advance: Rc<Cell<bool>>,
     /// A further window's own collapsed projects; the main window keeps them
@@ -712,6 +717,7 @@ fn build_window(shared: SharedState) -> Workspace {
     diff_page.append(&diff_viewer_host);
     stack.add_named(&diff_page, Some("changes-diff"));
     let board = board_ui::BoardPage::new();
+    let asks = asks_ui::AskViews::new();
     stack.add_named(&board.page, Some(board_ui::BOARD_PAGE));
 
     let center_tabs = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -813,6 +819,7 @@ fn build_window(shared: SharedState) -> Workspace {
     main_pane.add_top_bar(&tabs_bar);
     main_pane.add_top_bar(board.ticket_bar());
     main_pane.add_top_bar(&context_pr);
+    main_pane.add_top_bar(asks.panel());
     let center_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     center_content.append(&stack);
     main_pane.set_content(Some(&center_content));
@@ -992,6 +999,8 @@ fn build_window(shared: SharedState) -> Workspace {
         projects: shared.projects,
         inactive_projects_expanded: Rc::default(),
         queue: queue.clone(),
+        claude_has_agtk_tools: Rc::default(),
+        asks,
         auto_advance: shared.auto_advance,
         collapsed_projects: Rc::default(),
         quick_launch: shared.quick_launch,
@@ -1106,6 +1115,7 @@ fn build_window(shared: SharedState) -> Workspace {
 
     workspace.install_claude_menus();
     workspace.install_queue_sidebar();
+    workspace.install_asks();
     let dialog_workspace = workspace.clone();
     workspace
         .status_bar
@@ -1197,12 +1207,12 @@ fn build_window(shared: SharedState) -> Workspace {
     list.connect_row_selected(move |_, row| {
         let Some(row) = row else { return };
         if !selected_workspace.suppress_session_activation.get() {
-            selected_workspace.activate_session(&row.widget_name());
+            selected_workspace.activate_sidebar_row(&row.widget_name());
         }
     });
     let activated_workspace = workspace.clone();
     list.connect_row_activated(move |_, row| {
-        activated_workspace.activate_session(&row.widget_name());
+        activated_workspace.activate_sidebar_row(&row.widget_name());
     });
     let changes_workspace = workspace.clone();
     changes

@@ -38,6 +38,22 @@ pub(super) fn manager_of<'a>(
     manager
 }
 
+/// The agent that started the session, while it can still answer it: it works
+/// in the same project, and is neither parked nor exited.
+pub(super) fn live_starter_of<'a>(
+    record: &'a SessionRecord,
+    find: impl Fn(&str) -> Option<&'a SessionRecord>,
+) -> Option<&'a SessionRecord> {
+    let starter = record.started_by.as_deref().and_then(find)?;
+    let can_answer = starter.id != record.id
+        && status_ui::is_agent(starter.kind)
+        && starter.project_root.is_some()
+        && starter.project_root == record.project_root
+        && !starter.is_parked()
+        && starter.state != SessionState::Exited;
+    can_answer.then_some(starter)
+}
+
 /// How the agents an always-on session started stand, such as "5 your turn · 3
 /// working". `None` when none is left. Parked sessions wait on nothing.
 pub(super) fn started_summary(groups: impl IntoIterator<Item = QueueGroup>) -> Option<String> {
@@ -47,7 +63,11 @@ pub(super) fn started_summary(groups: impl IntoIterator<Item = QueueGroup>) -> O
             QueueGroup::YourTurn => your_turn += 1,
             QueueGroup::Working => working += 1,
             QueueGroup::WaitingOnOthers => on_others += 1,
-            QueueGroup::AlwaysOn | QueueGroup::Terminals | QueueGroup::Parked => {}
+            QueueGroup::AlwaysOn
+            | QueueGroup::ToRead
+            | QueueGroup::Idle
+            | QueueGroup::Terminals
+            | QueueGroup::Parked => {}
         }
     }
     let parts = [

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use super::*;
 use crate::projects::ProjectSettings;
-use queue_ui::QueueGroup;
+use queue_ui::{QueueGroup, QueueItem};
 
 pub(super) const INACTIVE_PROJECTS_PREFERENCE: &str = "inactiveProjectsExpanded";
 
@@ -281,6 +281,7 @@ impl Workspace {
             Some(SidebarKey::Session(id)) => {
                 self.session_row(id).map(|row| row.row).unwrap_or_default()
             }
+            Some(SidebarKey::Ask { session, ask }) => self.ask_row(session, ask),
             Some(SidebarKey::Project {
                 root,
                 name,
@@ -402,12 +403,24 @@ impl Workspace {
         }
         self.splice_sidebar(&keys);
         self.splice_inactive_sidebar(&inactive_keys);
+        self.drop_ask_rows();
 
         self.refresh_focus_banner();
+        self.highlight_selected_session();
+        self.refresh_launch_project_choices();
+        self.refresh_board_controls();
+        self.refresh_ask_panel();
+        if self.has_unchecked_projects(&roots) {
+            self.poll_pull_requests();
+        }
+    }
+
+    /// Selects the row that stands for the session in view.
+    pub(super) fn highlight_selected_session(&self) {
         let selected = self
             .selected_session_id()
-            .filter(|id| visible_board.is_none() && !self.focus_hides(id))
-            .and_then(|id| self.session_row(&id).map(|row| row.row));
+            .filter(|id| self.visible_board().is_none() && !self.focus_hides(id))
+            .and_then(|id| self.listed_row_of(&id));
         if let Some(row) = selected
             && self.list.selected_row().as_ref() != Some(&row)
         {
@@ -415,11 +428,6 @@ impl Workspace {
             self.suppress_session_activation.set(true);
             self.list.select_row(Some(&row));
             self.suppress_session_activation.set(false);
-        }
-        self.refresh_launch_project_choices();
-        self.refresh_board_controls();
-        if self.has_unchecked_projects(&roots) {
-            self.poll_pull_requests();
         }
     }
 
@@ -558,24 +566,28 @@ impl Workspace {
         Some(position + 1)
     }
 
-    /// The Queue view's rows: each group's header, then its sessions in queue order.
+    /// The Queue view's rows: each group's header, then what is in it in queue order.
     fn queue_sidebar_keys(&self) -> Vec<String> {
         let mut keys = Vec::new();
-        for (group, ids) in self.queue_groups() {
+        for (group, items) in self.queue_groups() {
             let is_expanded = self.is_queue_group_expanded(group);
-            keys.push(SidebarKey::queue_group_key(group, ids.len(), is_expanded));
+            keys.push(SidebarKey::queue_group_key(group, items.len(), is_expanded));
             if !is_expanded {
                 continue;
             }
-            let sessions = self.sessions.borrow();
-            for id in ids {
-                if let Some(row) = sessions
-                    .get(&id)
-                    .and_then(|session| session.row(self.window_id))
-                {
-                    row.row.set_visible(true);
+            for item in items {
+                match item {
+                    QueueItem::Session(id) => {
+                        if let Some(row) = self.session_row(&id) {
+                            row.row.set_visible(true);
+                        }
+                        keys.push(SidebarKey::session_key(&id));
+                    }
+                    QueueItem::Ask(session, ask) => {
+                        let digest = self.ask_row_digest(&session, &ask);
+                        keys.push(SidebarKey::ask_key(&session, &ask, digest));
+                    }
                 }
-                keys.push(SidebarKey::session_key(&id));
             }
         }
         keys
@@ -1091,6 +1103,11 @@ enum SidebarKey<'a> {
         has_open_board: bool,
     },
     Session(&'a str),
+    /// One ask of a session in the Queue view.
+    Ask {
+        session: &'a str,
+        ask: &'a str,
+    },
     Other,
     /// The header above the projects without sessions.
     Inactive {
@@ -1133,6 +1150,11 @@ impl<'a> SidebarKey<'a> {
         format!("session{KEY_SEPARATOR}{id}")
     }
 
+    /// `digest` stands for what the row shows, so changing that rebuilds it.
+    fn ask_key(session: &str, ask: &str, digest: u64) -> String {
+        format!("ask{KEY_SEPARATOR}{session}{KEY_SEPARATOR}{ask}{KEY_SEPARATOR}{digest:x}")
+    }
+
     /// The count and expansion are part of the key, so changing them rebuilds the header.
     fn inactive_key(count: usize, is_expanded: bool) -> String {
         format!(
@@ -1161,6 +1183,10 @@ impl<'a> SidebarKey<'a> {
         let mut parts = key.splitn(8, KEY_SEPARATOR);
         match parts.next()? {
             "session" => Some(Self::Session(parts.next()?)),
+            "ask" => Some(Self::Ask {
+                session: parts.next()?,
+                ask: parts.next()?,
+            }),
             "inactive" => {
                 let is_expanded = parts.next()? == "1";
                 Some(Self::Inactive {

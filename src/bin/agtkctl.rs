@@ -12,8 +12,8 @@ use agtk::control::{
     ControlClient, ControlCommand, ControlRequest, CreateSessionParams, ErrorCode,
     FocusEnterParams, GetTextParams, NudgePostParams, PrAcknowledgeParams, PrLaunchReviewParams,
     PrListParams, PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams,
-    RenameSessionParams, ResponseBody, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
+    RenameSessionParams, ResponseBody, SendInputParams, SessionCloseAsksParams, SessionIdParams,
+    SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
     SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
     SessionState, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
     StateHookSetParams, TurnOutcome, UiDiffScope, UiOpenBoardParams, UiOpenDiffParams,
@@ -156,6 +156,15 @@ fn run() -> Result<(), Failure> {
             return Err(Failure::Usage(usage().to_owned()));
         }
     };
+    // What a hook prints goes to the agent, so only a note may.
+    let hook_state = match &command {
+        ControlCommand::SessionSetState(params)
+            if arguments.last().is_some_and(|flag| flag == HOOK_NOTE) =>
+        {
+            Some(params.state)
+        }
+        _ => None,
+    };
     let response = client
         .send(&ControlRequest::new(
             format!("ctl-{}", std::process::id()),
@@ -163,6 +172,14 @@ fn run() -> Result<(), Failure> {
         ))
         .map_err(Failure::Client)?;
 
+    if let Some(state) = hook_state {
+        if let ResponseBody::Success(result) = &response.body
+            && let Some(note) = result["note"].as_str()
+        {
+            println!("{}", hook_output(state, note));
+        }
+        return Ok(());
+    }
     match response.body {
         ResponseBody::Success(result) => {
             println!(
@@ -599,8 +616,11 @@ fn parse_session_command(action: &str, arguments: &[String]) -> Result<ControlCo
                 conversation_id: None,
                 prompt: None,
                 prompt_id: None,
+                last_message: None,
+                has_background_work: false,
+                takes_note: false,
             })),
-            [session_id, state, flag] if flag == "--hook-input" => {
+            [session_id, state, flag] if flag == "--hook-input" || flag == HOOK_NOTE => {
                 let hook = HookInput::read(std::io::stdin().lock());
                 Ok(ControlCommand::SessionSetState(SessionSetStateParams {
                     session_id: session_id.clone(),
@@ -608,6 +628,10 @@ fn parse_session_command(action: &str, arguments: &[String]) -> Result<ControlCo
                     conversation_id: hook.session_id,
                     prompt: hook.prompt,
                     prompt_id: hook.prompt_id,
+                    last_message: hook.last_message,
+                    has_background_work: hook.has_background_work,
+                    // An agent that goes on because of a hook is not sent back again.
+                    takes_note: flag == HOOK_NOTE && !hook.is_going_on,
                 }))
             }
             _ => Err(usage_failure()),
@@ -646,6 +670,7 @@ fn parse_session_command(action: &str, arguments: &[String]) -> Result<ControlCo
         "report-turn" => {
             let (session_id, outcome, question) = match arguments {
                 [session_id, outcome] if outcome == "done" => (session_id, TurnOutcome::Done, None),
+                [session_id, outcome] if outcome == "read" => (session_id, TurnOutcome::Read, None),
                 [session_id, outcome] if outcome == "none" => (session_id, TurnOutcome::None, None),
                 [session_id, outcome, question] if outcome == "question" => {
                     (session_id, TurnOutcome::Question, Some(question.clone()))
@@ -660,6 +685,29 @@ fn parse_session_command(action: &str, arguments: &[String]) -> Result<ControlCo
                 },
             ))
         }
+        "ask" => {
+            let [session_id, flag, value] = arguments else {
+                return Err(usage_failure());
+            };
+            if flag != "--json" {
+                return Err(usage_failure());
+            }
+            let mut ask = serde_json::from_str::<serde_json::Value>(value)
+                .map_err(|error| Failure::Usage(format!("invalid ask JSON: {error}")))?;
+            ask["sessionId"] = session_id.as_str().into();
+            serde_json::from_value(ask)
+                .map(ControlCommand::SessionAskUser)
+                .map_err(|error| Failure::Usage(format!("invalid ask JSON: {error}")))
+        }
+        "close-asks" => match arguments {
+            [session_id, ask_ids @ ..] if !ask_ids.is_empty() => {
+                Ok(ControlCommand::SessionCloseAsks(SessionCloseAsksParams {
+                    session_id: session_id.clone(),
+                    ask_ids: ask_ids.to_vec(),
+                }))
+            }
+            _ => Err(usage_failure()),
+        },
         "notify-when-done" => {
             let (session_id, notify) = match arguments {
                 [session_id] => (session_id, true),
@@ -1302,6 +1350,32 @@ struct HookInput {
     /// Which prompt in Claude's log that is. Every event carries the id of the
     /// prompt being worked on, so it only counts next to the prompt itself.
     prompt_id: Option<String>,
+    /// The end of the message a turn stopped with.
+    last_message: Option<String>,
+    /// The agent left shells or agents running.
+    has_background_work: bool,
+    /// A Stop hook sent the agent back already in this turn.
+    is_going_on: bool,
+}
+
+/// Prints agtk's note as the hook's own output, which Claude Code gives its agent.
+const HOOK_NOTE: &str = "--hook-note";
+/// The question is at the end of a message, so that part is enough.
+const MAX_LAST_MESSAGE_CHARS: usize = 8_000;
+
+/// What a hook prints so that Claude Code passes `note` on: at the end of a turn
+/// that makes the agent go on, with a prompt it goes along.
+fn hook_output(state: AgentSignalState, note: &str) -> serde_json::Value {
+    if state == AgentSignalState::Ready {
+        serde_json::json!({ "decision": "block", "reason": note })
+    } else {
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": note,
+            }
+        })
+    }
 }
 
 impl HookInput {
@@ -1325,10 +1399,29 @@ impl HookInput {
             .get("prompt")
             .and_then(serde_json::Value::as_str)
             .and_then(submitted_prompt);
+        let last_message = value
+            .get("last_assistant_message")
+            .and_then(serde_json::Value::as_str)
+            .map(|message| {
+                let skipped = message
+                    .chars()
+                    .count()
+                    .saturating_sub(MAX_LAST_MESSAGE_CHARS);
+                message.chars().skip(skipped).collect()
+            });
+        let background = value.get("background_tasks");
         Self {
             session_id: id("session_id"),
             prompt_id: prompt.as_ref().and_then(|_| id("prompt_id")),
             prompt,
+            last_message,
+            has_background_work: background
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|tasks| !tasks.is_empty()),
+            is_going_on: value
+                .get("stop_hook_active")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
         }
     }
 }
@@ -1338,7 +1431,7 @@ fn usage_failure() -> Failure {
 }
 
 fn usage() -> &'static str {
-    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|ui board PROJECT_ROOT [TASK_ID]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID [--until DAY]|session unpark ID|session state ID STATE [--hook-input]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|none|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
+    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|ui board PROJECT_ROOT [TASK_ID]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID [--until DAY]|session unpark ID|session state ID STATE [--hook-input|--hook-note]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|read|none|session ask ID --json JSON|session close-asks ID ASK_ID...|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
 }
 
 fn client_exit_code(error: &ClientError) -> u8 {
@@ -1368,7 +1461,7 @@ enum Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::HookInput;
+    use super::{AgentSignalState, HookInput, MAX_LAST_MESSAGE_CHARS, hook_output};
 
     #[test]
     fn hook_input_yields_the_claude_session_id() {
@@ -1391,6 +1484,38 @@ mod tests {
             Some("fix the build\nthen run tests")
         );
         assert_eq!(HookInput::read(&br#"{"prompt":"   "}"#[..]).prompt, None);
+    }
+
+    #[test]
+    fn a_stop_brings_the_end_of_the_message_and_what_still_runs() {
+        let input = br#"{"session_id":"a","last_assistant_message":"Shall I merge it?","stop_hook_active":false,"background_tasks":[{"id":"b"}]}"#;
+        let hook = HookInput::read(&input[..]);
+        assert_eq!(hook.last_message.as_deref(), Some("Shall I merge it?"));
+        assert!(hook.has_background_work && !hook.is_going_on);
+        let again = br#"{"session_id":"a","stop_hook_active":true,"background_tasks":[]}"#;
+        let hook = HookInput::read(&again[..]);
+        assert!(hook.is_going_on && !hook.has_background_work);
+        let long =
+            serde_json::json!({"last_assistant_message": format!("{}end", "x".repeat(9_000))});
+        let message = HookInput::read(long.to_string().as_bytes())
+            .last_message
+            .unwrap();
+        assert_eq!(message.chars().count(), MAX_LAST_MESSAGE_CHARS);
+        assert!(message.ends_with("end"));
+    }
+
+    #[test]
+    fn a_note_makes_an_agent_that_stops_go_on_and_goes_along_with_a_prompt() {
+        assert_eq!(
+            hook_output(AgentSignalState::Ready, "Report it"),
+            serde_json::json!({"decision":"block","reason":"Report it"})
+        );
+        let output = hook_output(AgentSignalState::Busy, "One ask is open");
+        assert_eq!(
+            output["hookSpecificOutput"]["additionalContext"],
+            "One ask is open"
+        );
+        assert_eq!(output["decision"], serde_json::Value::Null);
     }
 
     #[test]

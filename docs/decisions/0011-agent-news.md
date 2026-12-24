@@ -49,6 +49,9 @@ wants to hear about; agtk only carries the news.
 10. When the reader had reported that it waits on others, the prompt says that it
    ended that report; see [PR news](0004-pr-agent-notifications.md#news-ends-a-report-that-the-agent-waits-on-others).
 
+11. What an agent asks goes to the agent that started it, also when that one does not
+   follow it; see [asks](0014-asks.md). It is never held back.
+
 ## Stops that are held back
 
 On its first day this woke one manager with nine agents 73 times in seven hours.

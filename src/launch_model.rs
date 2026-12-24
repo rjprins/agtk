@@ -281,6 +281,9 @@ fn codex_mode_chosen(args: &[String]) -> bool {
     false
 }
 
+/// Keeps agtk's tools away from a Claude session.
+pub const NO_AGTK_TOOLS: &str = "--disallowedTools=mcp__agtk";
+
 /// Arguments that turn off the agtk MCP server for one launch. A PR review
 /// reads a tree its author controls, so it gets no tools to start or drive
 /// other sessions. Codex's sandbox already keeps its shell commands off agtk's
@@ -295,7 +298,7 @@ pub fn args_without_agtk_mcp(kind: SessionKind) -> Vec<String> {
             "mcp_servers.agtk.enabled=false",
         ],
         // The inline value keeps the variadic flag from taking later arguments.
-        SessionKind::Claude => &["--disallowedTools=mcp__agtk"],
+        SessionKind::Claude => &[NO_AGTK_TOOLS],
         _ => &[],
     };
     args.iter().copied().map(str::to_owned).collect()

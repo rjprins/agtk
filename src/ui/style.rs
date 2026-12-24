@@ -265,6 +265,16 @@ button.board-card.board-dimmed { opacity: 0.5; }
 .board-question.board-waiting { --board-color: color-mix(in srgb, currentColor 65%, transparent); }
 .board-detail { border-left: 1px solid var(--border-color); background: var(--sidebar-bg-color); }
 button.board-link { padding: 4px 6px; font-weight: normal; }
+/* What an agent asks, above its session. Green says it is the user's turn, as on the board. */
+.ask-panel {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--success-color) 12%, transparent);
+}
+.ask-context { padding: 2px 12px 8px 40px; }
+.ask-part { color: var(--success-color); }
+button.ask-link { padding: 2px 10px; font-weight: normal; background: color-mix(in srgb, currentColor 8%, transparent); }
+.session-list row.ask-row .session-title { font-weight: normal; }
 .workspace-tab-agent:not(:checked) {
   color: var(--accent-color);
   background: color-mix(in srgb, var(--accent-bg-color) 10%, transparent);

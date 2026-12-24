@@ -383,14 +383,15 @@ impl Board {
             ColumnKind::Review => Move::Yours("review it".to_owned()),
             ColumnKind::Later => Move::Waiting("Put away for later".to_owned()),
             _ if task.is_for_person => Move::Yours(String::new()),
+            // An agent that needs the user asks. Without that there is a result
+            // to read, which can wait.
             _ if standings.contains(&Standing::Finished) => {
-                Move::Yours("its agent is done".to_owned())
+                Move::Waiting("Its agent is done".to_owned())
             }
             _ if standings.first() == Some(&Standing::AlwaysOn) => {
                 Move::Waiting("Always on".to_owned())
             }
-            // The agent did something, and nobody has said yet what comes next.
-            _ if !standings.is_empty() => Move::Yours("its agent has stopped".to_owned()),
+            _ if !standings.is_empty() => Move::Waiting("Its agent has stopped".to_owned()),
             ColumnKind::Started => Move::Yours("no agent works on it".to_owned()),
             _ => Move::CanStart,
         }
@@ -704,7 +705,11 @@ mod tests {
         );
         assert_eq!(
             move_of(&board, "p-1.4", &[Standing::Rests]),
-            Move::Yours("its agent has stopped".to_owned())
+            Move::Waiting("Its agent has stopped".to_owned())
+        );
+        assert_eq!(
+            move_of(&board, "p-1.4", &[Standing::Rests, Standing::Finished]),
+            Move::Waiting("Its agent is done".to_owned())
         );
         assert_eq!(move_of(&board, "p-1.5", &[asks]), Move::Done);
         assert_eq!(move_of(&board, "p-1.6", &[]), Move::Yours(String::new()));

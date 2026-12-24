@@ -10,12 +10,12 @@ use agtk::control::{
     ClaudePresetApplyParams, ClaudePresetsSetParams, CloseSessionParams, ControlCommand,
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
-    RenameSessionParams, SendInputParams, SessionIdParams, SessionKind,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
-    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
-    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
-    TurnOutcome, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
-    WorktreeReapParams,
+    RenameSessionParams, SendInputParams, SessionAskUserParams, SessionCloseAsksParams,
+    SessionIdParams, SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams,
+    SessionParkParams, SessionReportTurnEndParams, SessionSetStateParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
+    ShortcutSetParams, StateHookSetParams, TurnOutcome, UiShowParams, UiSurface,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -722,6 +722,31 @@ fn agent_and_readiness_commands_have_typed_protocol_mappings() {
             conversation_id: None,
             prompt: None,
             prompt_id: None,
+            last_message: None,
+            has_background_work: false,
+            takes_note: false,
+        }),
+    );
+    assert_fixture_command(
+        &["session", "close-asks", "claude-1", "ask-7", "ask-8"],
+        ControlCommand::SessionCloseAsks(SessionCloseAsksParams {
+            session_id: "claude-1".to_owned(),
+            ask_ids: vec!["ask-7".to_owned(), "ask-8".to_owned()],
+        }),
+    );
+    assert_fixture_command(
+        &[
+            "session",
+            "ask",
+            "claude-1",
+            "--json",
+            r#"{"title":"Merge it?","about":"PR 7"}"#,
+        ],
+        ControlCommand::SessionAskUser(SessionAskUserParams {
+            session_id: "claude-1".to_owned(),
+            title: Some("Merge it?".to_owned()),
+            about: Some("PR 7".to_owned()),
+            ..SessionAskUserParams::default()
         }),
     );
 }

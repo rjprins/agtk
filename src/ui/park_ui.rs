@@ -2,9 +2,10 @@
 //! docs/decisions/0012-turn-reports.md.
 
 use super::queue_ui::QueueFacts;
-use super::turn_end_ui::{open_question, plain_question};
+use super::turn_end_ui::plain_question;
 use super::*;
-use crate::persist::{OpenQuestion, TurnMark};
+use crate::ask::{add_found, open_asks};
+use crate::persist::TurnMark;
 use crate::providers::AgentProvider;
 use crate::reply_suggestions::closing_question;
 
@@ -15,21 +16,21 @@ const QUESTIONS_READ_PREFERENCE: &str = "parkedQuestionsRead";
 /// an agent parked it while it had a question for the user. Only the user can
 /// say "not now" to a question.
 pub(super) fn is_back(record: &SessionRecord, facts: QueueFacts) -> bool {
-    facts.park_over || (record.parked_by_agent && open_question(record).is_some())
+    facts.park_over || asks_ui::user_asks(record, facts).next().is_some()
 }
 
 /// Since when a parked session is back.
 pub(super) fn back_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
     let day = record.parked_until.filter(|_| facts.park_over);
-    let question = open_question(record).map(|question| question.at);
-    day.or(question).unwrap_or_default()
+    let ask = asks_ui::user_asks(record, facts).map(|ask| ask.at).min();
+    day.or(ask).unwrap_or_default()
 }
 
 /// How a parked session stood when its agent stopped, so the user need not open
 /// it to know. `None` when nothing tells.
 fn standing(record: &SessionRecord) -> Option<String> {
-    if let Some(question) = &record.open_question {
-        return Some(format!("Asks: {}", question.text));
+    if let Some(ask) = open_asks(&record.asks).next() {
+        return Some(format!("Asks: {}", ask.title));
     }
     if record.parked_at_work {
         return Some("Stopped mid-work".to_owned());
@@ -62,7 +63,7 @@ pub(super) fn describe(record: &SessionRecord, facts: QueueFacts) -> Option<Stri
 }
 
 /// Such as "1 January", with the year when it is another one.
-fn day_name(millis: u64) -> String {
+pub(super) fn day_name(millis: u64) -> String {
     let now = glib::DateTime::now_local().ok();
     i64::try_from(millis / 1_000)
         .ok()
@@ -85,17 +86,53 @@ impl Workspace {
     /// Asks until which day to park the session, next to its row. A parked one
     /// keeps its place and only gets another day.
     pub(super) fn ask_park_until(&self, id: &str) {
-        let Some(row) = self.session_row(id) else {
+        // The row of its ask, when that stands for the session in the list.
+        let Some(row) = self.listed_row_of(id) else {
             return;
         };
-        let Some(bounds) = row.row.compute_bounds(&self.sidebar_panel) else {
+        let workspace = self.clone();
+        let id = id.to_owned();
+        self.choose_day(&row, "Park until this day", move |until| {
+            if let Err(error) = workspace.park_session(&id, Some(until), false) {
+                workspace.show_error(error);
+            }
+        });
+    }
+
+    /// Asks for a day next to `anchor`, and gives the start of it to `on_day`.
+    /// `label` says what the button under the calendar does.
+    pub(super) fn choose_day(
+        &self,
+        anchor: &impl IsA<gtk::Widget>,
+        label: &str,
+        on_day: impl Fn(u64) + 'static,
+    ) {
+        // The sidebar's panel stays when a rebuild replaces the rows in it.
+        let in_sidebar = anchor.is_ancestor(&self.sidebar_panel);
+        let parent = if in_sidebar {
+            self.sidebar_panel.clone().upcast::<gtk::Widget>()
+        } else {
+            anchor.clone().upcast()
+        };
+        let Some(bounds) = anchor.compute_bounds(&parent) else {
             return;
         };
+        let workspace = self.clone();
+        let choose = Rc::new(move |day: Option<glib::DateTime>| {
+            let until = day
+                .and_then(|day| u64::try_from(day.to_unix()).ok())
+                .map(|seconds| seconds * 1_000)
+                .filter(|until| *until > crate::persist::now_millis());
+            match until {
+                Some(until) => on_day(until),
+                None => workspace.show_error("Choose a day after today"),
+            }
+        });
         let calendar = gtk::Calendar::new();
         if let Some(tomorrow) = days_from_now(1) {
             calendar.set_date(&tomorrow);
         }
-        let park = gtk::Button::with_label("Park until this day");
+        let park = gtk::Button::with_label(label);
         park.add_css_class("suggested-action");
         let quick = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         quick.set_homogeneous(true);
@@ -104,7 +141,7 @@ impl Workspace {
         contents.append(&calendar);
         contents.append(&park);
         let popover = gtk::Popover::builder().child(&contents).build();
-        popover.set_parent(&self.sidebar_panel);
+        popover.set_parent(&parent);
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
             bounds.x() as i32,
             bounds.y() as i32,
@@ -116,19 +153,16 @@ impl Workspace {
         let to_monday = glib::DateTime::now_local().map_or(7, |now| 8 - now.day_of_week());
         for (label, days) in [("Tomorrow", 1), ("Monday", to_monday)] {
             let button = gtk::Button::with_label(label);
-            let workspace = self.clone();
-            let id = id.to_owned();
+            let choose = choose.clone();
             let closing = popover.downgrade();
             button.connect_clicked(move |_| {
                 if let Some(popover) = closing.upgrade() {
                     popover.popdown();
                 }
-                workspace.park_until_day(&id, days_from_now(days));
+                choose(days_from_now(days));
             });
             quick.append(&button);
         }
-        let workspace = self.clone();
-        let parked_id = id.to_owned();
         let closing = popover.downgrade();
         park.connect_clicked(move |_| {
             if let Some(popover) = closing.upgrade() {
@@ -137,27 +171,13 @@ impl Workspace {
             let day = calendar.date();
             let start =
                 glib::DateTime::from_local(day.year(), day.month(), day.day_of_month(), 0, 0, 0.0);
-            workspace.park_until_day(&parked_id, start.ok());
+            choose(start.ok());
         });
         popover.connect_closed(|popover| {
             let popover = popover.clone();
             glib::idle_add_local_once(move || popover.unparent());
         });
         popover.popup();
-    }
-
-    fn park_until_day(&self, id: &str, day: Option<glib::DateTime>) {
-        let until = day
-            .and_then(|day| u64::try_from(day.to_unix()).ok())
-            .map(|seconds| seconds * 1_000)
-            .filter(|until| *until > crate::persist::now_millis());
-        let Some(until) = until else {
-            self.show_error("Choose a day after today");
-            return;
-        };
-        if let Err(error) = self.park_session(id, Some(until), false) {
-            self.show_error(error);
-        }
     }
 
     /// The user wants the parked session out of the way for good, whoever parked
@@ -206,26 +226,25 @@ impl Workspace {
                     .into_iter()
                     .filter_map(|(id, provider, conversation)| {
                         let turn = discovery.last_turn(provider, &conversation).ok()??;
-                        Some((id, plain_question(closing_question(&turn.answer)?)))
+                        let question = plain_question(closing_question(&turn.answer)?);
+                        Some((id, question, turn.answer))
                     })
                     .collect::<Vec<_>>();
                 store.set_preference(QUESTIONS_READ_PREFERENCE, &serde_json::json!(true))?;
                 Ok(found)
             },
             |workspace, result| {
-                for (id, text) in result.unwrap_or_default() {
+                for (id, question, message) in result.unwrap_or_default() {
                     let record = workspace
                         .sessions
                         .borrow()
                         .get(&id)
                         .map(|session| session.record.clone())
-                        .filter(|record| record.is_parked() && record.open_question.is_none());
+                        .filter(|record| record.is_parked() && record.asks.is_empty());
                     if let Some(mut record) = record {
                         let at = record.waiting_since.or(record.parked_at);
-                        record.open_question = Some(OpenQuestion {
-                            text,
-                            at: at.unwrap_or_default(),
-                        });
+                        let at = at.unwrap_or_default();
+                        add_found(&mut record.asks, question, Some(&message), false, at);
                         workspace.save_turn(record);
                         workspace.show_park_state(&id);
                     }
@@ -250,25 +269,22 @@ mod tests {
         }
     }
 
-    fn asks() -> Option<OpenQuestion> {
-        Some(OpenQuestion {
-            text: "Go with B?".to_owned(),
-            at: 50,
-        })
+    fn asking() -> SessionRecord {
+        let mut record = parked();
+        let title = "Go with B?".to_owned();
+        add_found(&mut record.asks, title, None, false, 50);
+        record
     }
 
     #[test]
     fn a_question_stays_silent_when_the_user_parked_it_but_not_an_agent() {
-        let mut record = SessionRecord {
-            open_question: asks(),
-            ..parked()
-        };
+        let mut record = asking();
         let group = |record: &SessionRecord| QueueGroup::of(record, QueueFacts::default());
         assert_eq!(group(&record), QueueGroup::Parked);
         record.parked_by_agent = true;
         assert_eq!(group(&record), QueueGroup::YourTurn);
         assert_eq!(queue_since(&record, QueueFacts::default()), 50);
-        record.open_question = None;
+        record.asks.clear();
         assert_eq!(group(&record), QueueGroup::Parked);
     }
 
@@ -294,14 +310,7 @@ mod tests {
     fn a_parked_row_says_how_the_session_stood() {
         let says = |record: SessionRecord| describe(&record, QueueFacts::default());
         assert_eq!(says(parked()), None);
-        assert_eq!(
-            says(SessionRecord {
-                open_question: asks(),
-                ..parked()
-            })
-            .as_deref(),
-            Some("Asks: Go with B?")
-        );
+        assert_eq!(says(asking()).as_deref(), Some("Asks: Go with B?"));
         assert_eq!(
             says(SessionRecord {
                 parked_at_work: true,

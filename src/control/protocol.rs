@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::appearance::ThemeKey;
+use crate::ask::{self, AskLink};
 use crate::azure::PrAttention;
 use crate::brief::BriefPostParams;
 use crate::claude_presets::{ClaudeModelPreset, ClaudePresetPreferences};
@@ -119,6 +120,9 @@ pub enum ControlCommand {
     /// An agent's report that it waits on others, or no longer does.
     SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
     SessionReportTurnEnd(SessionReportTurnEndParams),
+    /// What an agent needs from the user, or from the agent that started it.
+    SessionAskUser(SessionAskUserParams),
+    SessionCloseAsks(SessionCloseAsksParams),
     /// The calling agent wants to hear when the session's agent stops, or no longer.
     SessionNotifyWhenDone(SessionNotifyWhenDoneParams),
     /// Text for the agent that started the calling one.
@@ -398,6 +402,16 @@ pub struct SessionSetStateParams {
     /// The id of that prompt in the agent's log, which says who sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_id: Option<String>,
+    /// The agent's closing message, or the end of it, when its turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    /// The agent left something running that can start its next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_background_work: bool,
+    /// The hook passes the `note` in the answer on to the agent. With a note at
+    /// the end of a turn, that turn goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub takes_note: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,10 +447,14 @@ pub struct SessionParkParams {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TurnOutcome {
-    /// The user has to answer something.
+    /// The user has to answer something. How agents asked before there was
+    /// `session.ask_user`.
     Question,
     /// The work is finished and nothing is open.
     Done,
+    /// There is something to read, such as an answer or an offer, and nothing
+    /// waits for the user.
+    Read,
     /// Takes back what was reported.
     None,
 }
@@ -449,6 +467,40 @@ pub struct SessionReportTurnEndParams {
     /// What the user has to answer, as one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+}
+
+/// A new ask, or a change to the one that `ask_id` names, which opens it again
+/// when it was closed. A change keeps what it leaves out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionAskUserParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_id: Option<String>,
+    /// What it asks, as one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What the user has to know to decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_yes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_no: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<AskLink>>,
+    /// The tickets it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionCloseAsksParams {
+    pub session_id: String,
+    pub ask_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -919,7 +971,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
                 (None, TurnOutcome::Question) => {
                     return Err(invalid_params("a question outcome needs the question"));
                 }
-                (Some(_), TurnOutcome::Done | TurnOutcome::None) => {
+                (Some(_), TurnOutcome::Done | TurnOutcome::Read | TurnOutcome::None) => {
                     return Err(invalid_params("question only goes with a question outcome"));
                 }
                 (Some(question), TurnOutcome::Question)
@@ -930,6 +982,22 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
                 _ => {}
             }
             ControlCommand::SessionReportTurnEnd(params)
+        }
+        "session.ask_user" => {
+            let mut params: SessionAskUserParams = decode_params(wire.params)?;
+            validate_ask(&mut params)?;
+            ControlCommand::SessionAskUser(params)
+        }
+        "session.close_asks" => {
+            let params: SessionCloseAsksParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            if params.ask_ids.is_empty() || params.ask_ids.len() > 50 {
+                return Err(invalid_params("askIds needs between 1 and 50 ask IDs"));
+            }
+            for ask_id in &params.ask_ids {
+                validate_id("ask ID", ask_id, 40)?;
+            }
+            ControlCommand::SessionCloseAsks(params)
         }
         "session.notify_when_done" => {
             let params: SessionNotifyWhenDoneParams = decode_params(wire.params)?;
@@ -1102,6 +1170,8 @@ impl ControlCommand {
             Self::SessionSetState(_) => "session.set_state",
             Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
             Self::SessionReportTurnEnd(_) => "session.report_turn_end",
+            Self::SessionAskUser(_) => "session.ask_user",
+            Self::SessionCloseAsks(_) => "session.close_asks",
             Self::SessionNotifyWhenDone(_) => "session.notify_when_done",
             Self::SessionMessageManager(_) => "session.message_manager",
             Self::SessionOpenMagit(_) => "session.open_magit",
@@ -1176,6 +1246,10 @@ impl ControlCommand {
             )),
             Self::SessionReportTurnEnd(params) => {
                 Ok(("session.report_turn_end", serde_json::to_value(params)?))
+            }
+            Self::SessionAskUser(params) => Ok(("session.ask_user", serde_json::to_value(params)?)),
+            Self::SessionCloseAsks(params) => {
+                Ok(("session.close_asks", serde_json::to_value(params)?))
             }
             Self::SessionNotifyWhenDone(params) => {
                 Ok(("session.notify_when_done", serde_json::to_value(params)?))
@@ -1295,6 +1369,72 @@ fn validate_create_session(params: &CreateSessionParams) -> Result<(), ControlEr
 pub fn one_line(text: &str) -> Option<String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!line.is_empty()).then_some(line)
+}
+
+/// Tidies the texts, and refuses an ask that would not help the user decide.
+fn validate_ask(params: &mut SessionAskUserParams) -> Result<(), ControlError> {
+    validate_session_id(&params.session_id)?;
+    if let Some(ask_id) = &params.ask_id {
+        validate_id("ask ID", ask_id, 40)?;
+    }
+    params.title = params.title.as_deref().and_then(one_line);
+    let fields = [
+        ("title", &mut params.title, ask::MAX_TITLE_CHARS),
+        ("about", &mut params.about, ask::MAX_ABOUT_CHARS),
+        ("advice", &mut params.advice, ask::MAX_ADVICE_CHARS),
+        ("ifYes", &mut params.if_yes, ask::MAX_RESULT_CHARS),
+        ("ifNo", &mut params.if_no, ask::MAX_RESULT_CHARS),
+    ];
+    for (name, field, limit) in fields {
+        let text = field.as_deref().map(str::trim).filter(|it| !it.is_empty());
+        *field = text.map(str::to_owned);
+        if field.as_ref().is_some_and(|it| it.chars().count() > limit) {
+            return Err(invalid_params(&format!(
+                "{name} is longer than {limit} characters"
+            )));
+        }
+    }
+    if params.ask_id.is_none() {
+        if params.title.is_none() {
+            return Err(invalid_params(
+                "an ask needs a title: what it asks, in one line",
+            ));
+        }
+        if params.about.is_none() {
+            return Err(invalid_params(
+                "an ask needs about: what it is about, with enough for the user to decide without \
+                 reading the conversation back",
+            ));
+        }
+    }
+    let links = params.links.as_deref().unwrap_or_default();
+    if links.len() > ask::MAX_LINKS {
+        return Err(invalid_params("an ask has at most 8 links"));
+    }
+    for link in links {
+        let is_address = link.url.starts_with("https://") || link.url.starts_with("http://");
+        if !is_address && !link.url.starts_with('/') || link.url.chars().any(char::is_control) {
+            return Err(invalid_params(
+                "a link's url must be an http(s) address or an absolute path",
+            ));
+        }
+        let label = one_line(&link.label);
+        if label.as_ref() != Some(&link.label)
+            || link.label.chars().count() > ask::MAX_LINK_LABEL_CHARS
+        {
+            return Err(invalid_params(
+                "a link's label must be one line of at most 80 characters",
+            ));
+        }
+    }
+    let tickets = params.tickets.as_deref().unwrap_or_default();
+    if tickets.len() > ask::MAX_TICKETS {
+        return Err(invalid_params("an ask names at most 20 tickets"));
+    }
+    for ticket in tickets {
+        validate_id("ticket", ticket, 80)?;
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<(), ControlError> {

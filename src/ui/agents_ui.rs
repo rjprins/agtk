@@ -901,6 +901,8 @@ impl Workspace {
                 self.set_waiting_on_others(params, pending);
             }
             ControlCommand::SessionReportTurnEnd(params) => self.report_turn_end(params, pending),
+            ControlCommand::SessionAskUser(params) => self.ask_user(params, pending),
+            ControlCommand::SessionCloseAsks(params) => self.close_asks(params, pending),
             ControlCommand::SessionNotifyWhenDone(params) => self.notify_when_done(params, pending),
             ControlCommand::SessionMessageManager(params) => self.message_manager(params, pending),
             _ => unreachable!("caller filters agent commands"),

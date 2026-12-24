@@ -119,9 +119,9 @@ mod tests {
                 (
                     "In progress",
                     vec![
-                        card("f", Move::Yours("its agent has stopped".to_owned())),
                         card("a", Move::Working),
                         card("b", Move::Waiting("Waits for Session a".to_owned())),
+                        card("f", Move::Waiting("Its agent has stopped".to_owned())),
                     ]
                 ),
                 (

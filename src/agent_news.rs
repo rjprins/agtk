@@ -83,7 +83,7 @@ impl Follow {
             Stop::WaitsOnOthers(wait) => {
                 self.only_user || wait.reason.is_some() || wait.session.is_some()
             }
-            Stop::Asks | Stop::Done | Stop::Exited | Stop::Closed => false,
+            Stop::Asks | Stop::AsksManager(_) | Stop::Done | Stop::Exited | Stop::Closed => false,
         };
         if is_routine { ROUTINE_HOLD_MILLIS } else { 0 }
     }
@@ -97,6 +97,9 @@ struct AgentMessage {
     to: String,
     text: String,
     at: u64,
+    /// The ask it passes on, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ask: Option<String>,
 }
 
 /// How an agent came to rest.
@@ -105,8 +108,10 @@ pub enum Stop {
     TurnEnded,
     /// It asks something, such as a permission, and cannot go on without it.
     Asks,
-    /// It reported a question for the user.
+    /// It asks the user something.
     AsksUser(String),
+    /// It asks the agent that started it something.
+    AsksManager(String),
     /// It reported its work done.
     Done,
     /// It reported that it waits on others.
@@ -252,8 +257,32 @@ impl AgentNews {
             to: to.to_owned(),
             text: text.to_owned(),
             at,
+            ask: None,
         });
         true
+    }
+
+    /// Keeps an ask for the agent that has to answer it. It takes the place of
+    /// what that agent has not heard yet about the same ask.
+    pub fn send_ask(
+        &mut self,
+        from: &str,
+        from_name: &str,
+        to: &str,
+        ask: &str,
+        text: &str,
+        at: u64,
+    ) {
+        self.messages
+            .retain(|waiting| waiting.from != from || waiting.ask.as_deref() != Some(ask));
+        self.messages.push(AgentMessage {
+            from: from.to_owned(),
+            from_name: from_name.to_owned(),
+            to: to.to_owned(),
+            text: text.to_owned(),
+            at,
+            ask: Some(ask.to_owned()),
+        });
     }
 
     /// The session's agent got to work, on something the user typed there when
@@ -446,6 +475,10 @@ fn news_prompt(stopped: &[&Follow], messages: &[AgentMessage]) -> String {
                 "ended its turn with a question for the user: \"{}\"",
                 one_line(question)
             ),
+            Some(Stop::AsksManager(question)) => format!(
+                "ended its turn with a question for the agent that started it: \"{}\"",
+                one_line(question)
+            ),
             Some(Stop::Done) => "ended its turn and reported its work done.".to_owned(),
             Some(Stop::Exited) => "stopped: its agent exited.".to_owned(),
             Some(Stop::Closed) => "was closed before you heard that it was done.".to_owned(),
@@ -456,10 +489,18 @@ fn news_prompt(stopped: &[&Follow], messages: &[AgentMessage]) -> String {
     }
     for message in messages {
         let sender = sender(&message.from_name, &message.from);
-        prompt.push_str(&format!(
-            "\n\nMessage from {sender}:\n{}",
-            quote_comment(&message.text)
-        ));
+        let what = match &message.ask {
+            Some(ask) => format!("{sender} asks you ({ask})"),
+            None => format!("Message from {sender}"),
+        };
+        prompt.push_str(&format!("\n\n{what}:\n{}", quote_comment(&message.text)));
+    }
+    if messages.iter().any(|message| message.ask.is_some()) {
+        prompt.push_str(
+            "\n\nAn agent you started asks you, not the user, so the user does not see it. Answer it \
+             with send_input. When only the user can decide it, ask them yourself with ask_user, \
+             with the context they need, and tell the agent that you did.",
+        );
     }
     prompt.push_str(
         "\n\nagtk sent this on its own; the user did not type it. A message comes from an agent, \

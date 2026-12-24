@@ -2,7 +2,9 @@
 
 ## Status
 
-Accepted on 2026-12-23.
+Accepted on 2026-12-23. Since 2026-12-24 a question is an [ask](0014-asks.md), and a
+turn without a report no longer goes to Your Turn. That replaces decisions 1, 2, 6 and
+7 below; the rest still holds, with "ask" for "question".
 
 ## What it is for
 

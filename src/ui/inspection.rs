@@ -6,6 +6,7 @@ impl Workspace {
         let selected_session_id = self.selected_session_id();
         let pinned_session_id = self.pinned_session_id();
         let mut waiting_on_others = self.waiting_on_others_summaries();
+        let facts = self.queue_facts();
         let mut sessions = self
             .sessions
             .borrow()
@@ -29,7 +30,10 @@ impl Workspace {
                 waiting_since: session.record.waiting_since,
                 started_by: session.record.started_by.clone(),
                 waiting_on_others: waiting_on_others.remove(id),
-                open_question: turn_end_ui::question_summary(&session.record),
+                asks: asks_ui::summaries(
+                    &session.record,
+                    facts.get(id).copied().unwrap_or_default(),
+                ),
                 done_at: self.standing_done_at(&session.record),
                 notifies_when_done: self.agent_listeners(id),
             })
@@ -58,24 +62,14 @@ impl Workspace {
             worktree_groups: self.worktree_group_summaries(),
             sessions,
             attention: AttentionSummary {
-                count: self
-                    .sessions
-                    .borrow()
-                    .values()
-                    .filter(|session| {
-                        matches!(
-                            session.record.state,
-                            SessionState::Ready | SessionState::Waiting
-                        )
-                    })
-                    .count()
-                    + self.pr_attention_count(),
+                count: self.your_turn_count(&facts) + self.pr_attention_count(),
             },
         }
     }
 
     pub(super) fn session_summary(&self, id: &str) -> Result<SessionSummary, String> {
         let selected_session_id = self.selected_session_id();
+        let facts = self.queue_facts().remove(id).unwrap_or_default();
         let sessions = self.sessions.borrow();
         let session = sessions
             .get(id)
@@ -99,7 +93,7 @@ impl Workspace {
             waiting_since: session.record.waiting_since,
             started_by: session.record.started_by.clone(),
             waiting_on_others: self.waiting_on_others_summaries().remove(id),
-            open_question: turn_end_ui::question_summary(&session.record),
+            asks: asks_ui::summaries(&session.record, facts),
             done_at: self.standing_done_at(&session.record),
             notifies_when_done: self.agent_listeners(id),
         })
@@ -112,7 +106,7 @@ impl Workspace {
         session_ids.sort();
         let is_truncated = session_ids.len() > MAX_INSPECTED_SESSIONS;
 
-        let session_nodes = session_ids
+        let session_nodes: Vec<UiNode> = session_ids
             .into_iter()
             .take(MAX_INSPECTED_SESSIONS)
             .filter_map(|id| {
@@ -122,7 +116,8 @@ impl Workspace {
                     id: format!("session-{id}"),
                     role: "terminal-session".to_owned(),
                     label: Some(session.record.name.clone()),
-                    is_visible: row.row.is_visible(),
+                    // The rows of its asks can stand for it in the queue.
+                    is_visible: row.row.is_visible() && row.row.parent().is_some(),
                     is_enabled: row.row.is_sensitive(),
                     is_selected: selected_session_id.as_deref() == Some(id.as_str()),
                     bounds: widget_bounds(&row.row, &self.window),
@@ -656,7 +651,10 @@ impl Workspace {
                                 is_enabled: self.list.is_sensitive(),
                                 is_selected: false,
                                 bounds: widget_bounds(&self.list, &self.window),
-                                children: session_nodes,
+                                children: session_nodes
+                                    .into_iter()
+                                    .chain(self.ask_nodes())
+                                    .collect(),
                             },
                             UiNode {
                                 id: "sidebar-controls".to_owned(),

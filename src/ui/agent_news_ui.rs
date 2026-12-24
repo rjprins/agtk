@@ -3,7 +3,7 @@
 
 use super::pr_news_ui::{has_rested, takes_news};
 use super::queue_ui::{QueueFacts, standing_report, turn_waiting_since};
-use super::turn_end_ui::{is_done, standing_question};
+use super::turn_end_ui::is_done;
 use super::*;
 use crate::agent_news::{FollowRefusal, SeenSession, Stop, Wait};
 use crate::agent_status;
@@ -26,9 +26,11 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
         SessionState::Exited => Some(Stop::Exited),
         SessionState::Waiting => Some(Stop::Asks),
         SessionState::Ready | SessionState::Idle if facts.started_working => None,
-        SessionState::Ready | SessionState::Idle => {
-            Some(if let Some(question) = standing_question(record, facts) {
-                Stop::AsksUser(question.text.clone())
+        SessionState::Ready | SessionState::Idle => Some(
+            if let Some(ask) = asks_ui::user_asks(record, facts).next() {
+                Stop::AsksUser(ask.title.clone())
+            } else if let Some(ask) = asks_ui::manager_asks(record, facts).next() {
+                Stop::AsksManager(ask.title.clone())
             } else if let Some((_, report)) = standing_report(record, facts) {
                 Stop::WaitsOnOthers(Wait {
                     reason: report.reason.clone(),
@@ -39,8 +41,8 @@ fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> 
                 Stop::Done
             } else {
                 Stop::TurnEnded
-            })
-        }
+            },
+        ),
         SessionState::Busy | SessionState::Running | SessionState::Reconnecting => None,
     }
 }

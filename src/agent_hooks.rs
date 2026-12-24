@@ -25,6 +25,35 @@ const BLOCKING_NOTIFICATIONS: &str = "permission_prompt|elicitation_dialog";
 /// through `|| true` instead of Claude Code killing the hook with a warning.
 pub const HOOK_TIMEOUT_SECONDS: u64 = 10;
 
+/// What agtk says to an agent that stops without a report. Its answer to this is
+/// no part of the message the user reads; see `is_report_request`.
+pub const REPORT_REQUEST: &str = "agtk: you did not report how this turn ended, so the user cannot \
+     see in their list whether you need them. Do it now with one call of an agtk tool. ask_user \
+     when the work waits for a decision or for something only the user can do, with the context \
+     to decide without reading back. set_waiting_on_others when others have the next step. \
+     report_turn_end with outcome done when the work is finished, or read when there is only \
+     something to read, such as an answer to a question or an offer. Then stop: the user has your \
+     message already, so do not repeat or add to it. One word is enough.";
+
+/// Whether a line in Claude's log is `REPORT_REQUEST`, as its Stop hook gave it.
+pub fn is_report_request(text: &str) -> bool {
+    text.strip_prefix("Stop hook feedback:")
+        .is_some_and(|text| text.trim_start().starts_with("agtk: you did not report"))
+}
+
+/// Whether Claude Code has agtk's MCP server among the user's own servers.
+pub fn claude_has_agtk_tools() -> bool {
+    let directory = std::env::var_os("CLAUDE_CONFIG_DIR").or_else(|| std::env::var_os("HOME"));
+    let Some(path) = directory.map(|directory| PathBuf::from(directory).join(".claude.json"))
+    else {
+        return false;
+    };
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|config| config["mcpServers"]["agtk"].is_object())
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
@@ -32,6 +61,15 @@ fn shell_quote(value: &str) -> String {
 fn state_command(agtkctl: &Path, state: &str) -> String {
     format!(
         r#"[ -z "$AGTK_SESSION_ID" ] || {} session state "$AGTK_SESSION_ID" {state} --hook-input >/dev/null 2>&1 || true"#,
+        shell_quote(&agtkctl.to_string_lossy())
+    )
+}
+
+/// Like `state_command`, but what agtk has to say to the agent goes to Claude
+/// Code, which passes it on.
+fn note_command(agtkctl: &Path, state: &str) -> String {
+    format!(
+        r#"[ -z "$AGTK_SESSION_ID" ] || {} session state "$AGTK_SESSION_ID" {state} --hook-note 2>/dev/null || true"#,
         shell_quote(&agtkctl.to_string_lossy())
     )
 }
@@ -91,24 +129,26 @@ pub fn auto_compact_window(
 
 /// With `sessions_dir`, also adds the status line that reports the context window.
 pub fn claude_hook_settings(agtkctl: &Path, sessions_dir: Option<&Path>) -> Value {
-    let report = |matcher: &str, state: &str| {
+    let run = |matcher: &str, command: String| {
         json!([{
             "matcher": matcher,
             "hooks": [{
                 "type": "command",
-                "command": state_command(agtkctl, state),
+                "command": command,
                 "timeout": HOOK_TIMEOUT_SECONDS,
             }],
         }])
     };
+    let report = |matcher: &str, state: &str| run(matcher, state_command(agtkctl, state));
+    let converse = |state: &str| run("", note_command(agtkctl, state));
     let mut settings = json!({
         "hooks": {
-            "UserPromptSubmit": report("", "busy"),
+            "UserPromptSubmit": converse("busy"),
             // Tool hooks bring a session back to busy after a permission prompt.
             "PreToolUse": report("*", "busy"),
             "PostToolUse": report("*", "busy"),
             "Notification": report(BLOCKING_NOTIFICATIONS, "waiting"),
-            "Stop": report("", "ready"),
+            "Stop": converse("ready"),
             "StopFailure": report("rate_limit", "waiting"),
             // compact also fires SessionStart, in the middle of a turn
             "SessionStart": report("startup|resume|clear", "idle"),

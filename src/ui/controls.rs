@@ -198,6 +198,8 @@ impl Workspace {
                 | ControlCommand::SessionSetState(_)
                 | ControlCommand::SessionSetWaitingOnOthers(_)
                 | ControlCommand::SessionReportTurnEnd(_)
+                | ControlCommand::SessionAskUser(_)
+                | ControlCommand::SessionCloseAsks(_)
                 | ControlCommand::SessionNotifyWhenDone(_)
                 | ControlCommand::SessionMessageManager(_)
         ) {
@@ -513,6 +515,8 @@ impl Workspace {
             | ControlCommand::SessionSetState(_)
             | ControlCommand::SessionSetWaitingOnOthers(_)
             | ControlCommand::SessionReportTurnEnd(_)
+            | ControlCommand::SessionAskUser(_)
+            | ControlCommand::SessionCloseAsks(_)
             | ControlCommand::SessionNotifyWhenDone(_)
             | ControlCommand::SessionMessageManager(_)
             | ControlCommand::SessionOpenMagit(_)

@@ -4,7 +4,7 @@
 #
 # Usage: scripts/ui-preview.sh [--dark] [--keep] [--font-size N] [SURFACE...]
 #   SURFACE: main status changes files brief launch appearance shortcuts search worktrees agents
-#            pull-requests review-settings claude-models close-session focus reader (default: all)
+#            pull-requests review-settings claude-models close-session focus reader asks (default: all)
 #   --keep   leave the instance running and print how to drive it
 set -euo pipefail
 
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift
 done
-((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts search worktrees agents pull-requests review-settings claude-models close-session focus reader)
+((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts search worktrees agents pull-requests review-settings claude-models close-session focus reader asks)
 
 command -v mutter >/dev/null || { echo "ui-preview needs mutter" >&2; exit 1; }
 "$repo/scripts/build-viewer.sh"
@@ -224,6 +224,35 @@ capture() {
   echo "$out/$name.png"
 }
 
+# The Queue view with asks, results to read and work, and the panel of one ask.
+show_asks() {
+  local name id
+  for name in "Release manager" "Contract" "Import job" "Old report" "Cost overview"; do
+    ctl session create --kind claude --cwd "$project" --project-root "$project" --name "$name" >/dev/null
+  done
+  for name in "Release manager" "Contract"; do
+    ctl session state "$(id_of "$name")" busy >/dev/null
+  done
+  id=$(id_of "Release manager")
+  ctl session ask "$id" --json '{"title":"May the five PRs open, without auto-complete?",
+    "about":"Five finished parts of the move to the new pipeline. Two can open **now**:\n\n- the change to the deals key, with its jobs\n- writing the schedules of a day again\n\nThe pool deals, the reserve capacity and the day-ahead prices follow as PR slots come free. All tests pass; nothing has run on ACC yet.",
+    "advice":"Yes, in this order. The orders PR has to merge before the one for the capacity, because they touch the same file.",
+    "ifYes":"The first two open right away.","ifNo":"The finished work stays on its branches.",
+    "links":[{"label":"PR 4217","url":"https://dev.azure.com/org/project/_git/demo-service/pullrequest/4217"},{"label":"Release notes","url":"/tmp/notes.md"}],
+    "tickets":["2417","2418"]}' >/dev/null
+  ctl session ask "$id" --json '{"title":"Did the message to the data team go out yesterday?","about":"One date in it is wrong. If it went out I write a correction."}' >/dev/null
+  ctl session ask "$(id_of Contract)" --json '{"title":"Send version 4 of the contract","about":"The PDF does not match the mail that came with it."}' >/dev/null
+  ctl session state "$id" ready >/dev/null
+  ctl session state "$(id_of Contract)" ready >/dev/null
+  ctl session state "$(id_of 'Import job')" busy >/dev/null
+  ctl session state "$(id_of 'Old report')" idle >/dev/null
+  ctl session state "$(id_of 'Cost overview')" busy >/dev/null
+  ctl session state "$(id_of 'Cost overview')" ready >/dev/null
+  printf '%s\n' '{"session_id":"reader-preview-1"}' | ctl session state "$main_id" ready --hook-input >/dev/null
+  ctl session select "$id" >/dev/null
+  sleep 6
+}
+
 for surface in "${surfaces[@]}"; do
   if [[ $surface == status ]]; then
     ctl session select "$codex_id" >/dev/null
@@ -237,6 +266,10 @@ for surface in "${surfaces[@]}"; do
   fi
   # Restart the UI so only one dialog is open; session hosts survive it.
   kill "$ui_pid"; wait "$ui_pid" 2>/dev/null || true
+  if [[ $surface == asks ]]; then
+    sqlite3 "$work/state/agtk/preview/agtk.db" \
+      "insert or replace into preferences(key, data) values ('sidebarQueueView', 'true'), ('readerView', 'true')"
+  fi
   start_ui
   ctl session select "$main_id" >/dev/null
   if [[ $surface == changes || $surface == files ]]; then
@@ -259,6 +292,11 @@ for surface in "${surfaces[@]}"; do
   fi
   if [[ $surface == reader ]]; then
     printf '%s\n' '{"session_id":"reader-preview-1"}' | ctl session state "$main_id" ready --hook-input >/dev/null
+  fi
+  if [[ $surface == asks ]]; then
+    show_asks
+    capture asks
+    continue
   fi
   if [[ $surface == focus ]]; then
     # The banner over the session list, then the dialog over it.

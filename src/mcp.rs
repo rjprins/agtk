@@ -319,9 +319,15 @@ impl<B: ControlBackend> McpServer<B> {
             }
             "set_session_state" => ControlCommand::SessionSetState(parse_args(arguments)?),
             "set_waiting_on_others" => {
-                ControlCommand::SessionSetWaitingOnOthers(parse_args(arguments)?)
+                ControlCommand::SessionSetWaitingOnOthers(parse_args(for_own_session(arguments))?)
             }
-            "report_turn_end" => ControlCommand::SessionReportTurnEnd(parse_args(arguments)?),
+            "report_turn_end" => {
+                ControlCommand::SessionReportTurnEnd(parse_args(for_own_session(arguments))?)
+            }
+            "ask_user" => ControlCommand::SessionAskUser(parse_args(for_own_session(arguments))?),
+            "close_asks" => {
+                ControlCommand::SessionCloseAsks(parse_args(for_own_session(arguments))?)
+            }
             "notify_when_done" => ControlCommand::SessionNotifyWhenDone(parse_args(arguments)?),
             "message_manager" => ControlCommand::SessionMessageManager(parse_args(arguments)?),
             _ => return Err(format!("unknown agtk tool: {name}")),
@@ -623,6 +629,18 @@ fn parse_args<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|error| format!("invalid tool arguments: {error}"))
 }
 
+/// An agent reports on its own session, so it need not look up the ID.
+fn for_own_session(mut arguments: Value) -> Value {
+    if let Some(fields) = arguments.as_object_mut()
+        && !fields.contains_key("sessionId")
+        && let Ok(id) = std::env::var("AGTK_SESSION_ID")
+        && !id.is_empty()
+    {
+        fields.insert("sessionId".to_owned(), id.into());
+    }
+    arguments
+}
+
 fn require_empty(arguments: Value) -> Result<(), String> {
     if arguments.as_object().is_some_and(Map::is_empty) {
         Ok(())
@@ -650,7 +668,7 @@ fn server_info() -> Value {
 }
 
 fn server_instructions() -> &'static str {
-    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that. When the turn ends with a question or decision for the user, or with all work finished, call report_turn_end instead. To hear when an agent you started is done, call notify_when_done with its session ID instead of polling it. When another agent started your session, message_manager sends that agent a result or a question."
+    "Controls one named local agtk instance. Use exact session IDs, inspect before mutation, and only close disposable or explicitly targeted sessions. When you end your turn in an agtk session ($AGTK_SESSION_ID is set) and the next step is not the user's, such as a deploy or pipeline that has to finish, reviewers, another team or another session, call set_waiting_on_others as the last thing in that turn. A shell or monitor you left running to watch it does not tell the user that. When the work waits for the user, call ask_user, with the context they need to decide without reading back. When the turn ends with finished work, an answer or an offer, call report_turn_end. To hear when an agent you started is done, call notify_when_done with its session ID instead of polling it. When another agent started your session, message_manager sends that agent a result or a question."
 }
 
 fn error_code_name(code: crate::control::ErrorCode) -> &'static str {
@@ -1182,7 +1200,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "set_waiting_on_others",
             "Report that a session waits on others",
-            "Report that the next step in your session is not the user's: a deploy or pipeline that has to finish, reviewers, another team, another session. A shell or monitor you left running to watch it does not count as work, so without this report the session goes to Your Turn. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. When the turn ends, the session goes to Waiting on Others in the user's queue right away instead of to Your Turn, so do not use it when your last message has a question or a decision for the user. reason says in a few words what you wait for, at most 120 characters, such as \"review of PR 1234\" or \"deploy to DEV\"; the session's row shows it. Also say what ends the wait when you know it, so that it cannot be forgotten: until, a time such as 2026-12-24T11:05 (local time unless it has an offset), for a timer, a check or a deploy that should be over by then; awaitedSessionId, the agtk session you wait for. When that time has passed without a new turn, or that session is closed, parked or exited, your session comes to Your Turn. So does one that gave neither, once nothing has happened for three days and it has no open pull request or agent at work. The report lasts until the session gets new work, or its pull request has a new comment, approval or vote against it or closes, or an agent it started finishes; report again after a new turn when you still wait, also when that turn only answered news from agtk that needed no work. The user can drag the session back. Give waiting false to take the report back. list_sessions gives a report that stands as waitingOnOthers, with since, reason, until and awaitedSessionId.",
+            "Report that the next step in your session is not the user's: a deploy or pipeline that has to finish, reviewers, another team, another session. A shell or monitor you left running to watch it does not count as work, so without this report nobody sees that you wait. Call it as the last thing in your turn. It is about your own session, so leave sessionId out. When the turn ends, the session goes to Waiting on Others in the user's queue right away instead of to To Read. An ask of yours stays in Your Turn next to it, so use both when both hold. reason says in a few words what you wait for, at most 120 characters, such as \"review of PR 1234\" or \"deploy to DEV\"; the session's row shows it. Also say what ends the wait when you know it, so that it cannot be forgotten: until, a time such as 2026-12-24T11:05 (local time unless it has an offset), for a timer, a check or a deploy that should be over by then; awaitedSessionId, the agtk session you wait for. When that time has passed without a new turn, or that session is closed, parked or exited, your session comes to Your Turn. So does one that gave neither, once nothing has happened for three days and it has no open pull request or agent at work. The report lasts until the session gets new work, or its pull request has a new comment, approval or vote against it or closes, or an agent it started finishes; report again after a new turn when you still wait, also when that turn only answered news from agtk that needed no work. The user can drag the session back. Give waiting false to take the report back. list_sessions gives a report that stands as waitingOnOthers, with since, reason, until and awaitedSessionId.",
             schema(
                 &[
                     ("sessionId", string()),
@@ -1191,20 +1209,71 @@ fn tool_definitions() -> Vec<Value> {
                     ("until", string()),
                     ("awaitedSessionId", string()),
                 ],
-                &["sessionId"],
+                &[],
+            ),
+        ),
+        tool(
+            "ask_user",
+            "Ask the user something",
+            "Ask the user for one thing the work in your session waits for: a decision, an approval, or something only they can do, such as sending a mail or logging in. The user has many sessions and sees the ask in their list, apart from your conversation, so it has to say enough to decide without reading back. Make one ask for each thing that can be answered apart. title is the question in one line of at most 200 characters, such as \"May the five Databricks PRs open, without auto-complete?\". about says what it is about: what each thing is, in words the user knows, what was checked, and what is not sure yet. advice is what you would do, and why. ifYes and ifNo say what happens then, when that is not obvious. links are what to look at first, such as the PR, document or page, each with a label and an http(s) address or absolute path. tickets are the IDs of the tickets it is about, so that their cards on the board show it too. The texts are Markdown; write them in the language you use with the user. Also ask it in your message. An ask stays until it is settled, whatever you or a timer do in between, so never repeat one. The user answers in your session: that closes your only open ask, and with more of them you close the ones the answer settled with close_asks. To change an ask, or open one again that was closed by a message that did not answer it, give its askId and only what changes. Do not use it for an offer, such as something you could also do next: put that in your message and end with report_turn_end and outcome read. When another agent started your session, that agent gets the ask instead, unless the user gave you this work themselves; it answers as a prompt. The result gives askId, and asks, your open ones with since, isForManager and putOffUntil.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    ("askId", string()),
+                    ("title", json!({"type":"string","maxLength":200})),
+                    ("about", json!({"type":"string","maxLength":4000})),
+                    ("advice", json!({"type":"string","maxLength":2000})),
+                    ("ifYes", json!({"type":"string","maxLength":600})),
+                    ("ifNo", json!({"type":"string","maxLength":600})),
+                    (
+                        "links",
+                        json!({
+                            "type":"array",
+                            "maxItems":8,
+                            "items":{
+                                "type":"object",
+                                "properties":{
+                                    "label":{"type":"string","maxLength":80},
+                                    "url":{"type":"string"}
+                                },
+                                "required":["label","url"],
+                                "additionalProperties":false
+                            }
+                        }),
+                    ),
+                    (
+                        "tickets",
+                        json!({"type":"array","maxItems":20,"items":{"type":"string"}}),
+                    ),
+                ],
+                &[],
+            ),
+        ),
+        tool(
+            "close_asks",
+            "Close settled asks",
+            "Close asks that are settled, because the user answered them or they no longer matter. askIds are the ones ask_user gave; list_sessions lists the open ones as asks. The user can close an ask too, and a message from the user closes it when it is your only one. The result gives asks, the ones that are still open.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    (
+                        "askIds",
+                        json!({"type":"array","minItems":1,"maxItems":50,"items":{"type":"string"}}),
+                    ),
+                ],
+                &["askIds"],
             ),
         ),
         tool(
             "report_turn_end",
-            "Report a question or finished work",
-            "Report how your turn ended, so the user can see it without reading your last message. Call it as the last thing in your turn, with your own session ID from $AGTK_SESSION_ID. outcome question: the user has to answer or decide something before the work can go on. question gives that in one line of at most 200 characters, such as \"Merge PR 1234 before the freeze?\"; also ask it in your message, with the details. The session stands in Your Turn with the question on its row until the user answers, also when a timer, agtk news or another agent starts a new turn in between, so you need not repeat it. A new question replaces it. outcome done: the work the user gave you is finished and nothing is open, so the user can close the session. An answer to a question or a half-finished task is not done. Refused while your question is open, while the session's own pull request is open, or while an agent it started still works. done lasts until the session gets new work. outcome none takes back what you reported: use it when a question was settled in another way. When others have the next step, use set_waiting_on_others instead. list_sessions gives openQuestion, with since and text, and doneAt.",
+            "Report how your turn ended",
+            "Report how your turn ended, so the user can see from the list whether you need them. Call it as the last thing in your turn. It is about your own session, so leave sessionId out. outcome done: the work the user gave you is finished and nothing is open, so the user can close the session. A half-finished task is not done. Refused while one of your asks is open, while the session's own pull request is open, or while an agent it started still works. done lasts until the session gets new work. outcome read: there is something to read and nothing waits for the user, such as an answer, a status or an offer of what you could do next. outcome none takes back what you reported. When the work waits for the user, use ask_user instead, and when others have the next step, set_waiting_on_others. An open ask or a wait is a report by itself, so then you need not call this. An agent that ends its turn without any of these is asked once how it ended. list_sessions gives doneAt.",
             schema(
                 &[
                     ("sessionId", string()),
-                    ("outcome", enum_values(&["question", "done", "none"])),
-                    ("question", json!({"type":"string","maxLength":200})),
+                    ("outcome", enum_values(&["done", "read", "none"])),
                 ],
-                &["sessionId", "outcome"],
+                &["outcome"],
             ),
         ),
         tool(

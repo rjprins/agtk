@@ -524,6 +524,37 @@ fn the_board_shows_the_chosen_epics_of_azure_devops_and_the_users_other_work() {
         columns == expected("Your turn: Which bank?")
     });
 
+    // A manager without a ticket of its own asks about two of them at once.
+    let manager = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"manager"}),
+    );
+    let ask = app.request(
+        "session.ask_user",
+        json!({"sessionId":manager["id"],"title":"May both start?","about":"They are ready.",
+            "tickets":["#14","AB#12"]}),
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    let first_of = |columns: &[(String, Vec<String>)], column: usize| {
+        columns
+            .get(column)
+            .and_then(|(_, cards)| cards.first().cloned())
+            .unwrap_or_default()
+    };
+    wait_board(&app, "the ask on both cards", |columns| {
+        first_of(columns, 0) == "Print the prices | Your turn: May both start? | 0"
+            && first_of(columns, 1) == "Pay by card | Your turn: Which bank? (and 1 more) | 1"
+    });
+    // One answer settles it on both.
+    app.request(
+        "session.close_asks",
+        json!({"sessionId":manager["id"],"askIds":[ask["askId"]]}),
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "the cards after the answer", |columns| {
+        columns == expected("Your turn: Which bank?")
+    });
+
     // An opened card brings what waits for it to the top of the other columns.
     app.request(
         "ui.open_board",
@@ -2927,7 +2958,7 @@ fn news_from_agtk_does_not_answer_an_open_question() {
             .unwrap()
             .iter()
             .find(|session| session["id"] == manager.as_str())
-            .unwrap()["openQuestion"]["text"]
+            .unwrap()["asks"][0]["title"]
             .clone()
     };
     assert_eq!(question(), "May PR 7 open?");
@@ -3585,14 +3616,15 @@ fn next_goes_to_every_waiting_session_also_in_collapsed_projects() {
     );
     app.request("session.select", json!({"sessionId":idle}));
 
-    // The one that waits longest first; after the last it starts over.
+    // What needs the user comes first and then what there is to read, each with
+    // the longest waiting first. After the last it starts over. The idle one has
+    // nothing new.
     for expected in [
-        &hidden_ready,
         &hidden_waiting,
-        &visible_ready,
         &visible_waiting,
-        &idle,
         &hidden_ready,
+        &visible_ready,
+        &hidden_waiting,
     ] {
         app.activate_action("next-ready-session");
         assert_eq!(
@@ -4299,12 +4331,13 @@ fn recent_agent_surface_uses_isolated_logs_and_readiness_survives_restart() {
     let other_id = other["id"].as_str().unwrap();
     let busy = app.request("session.set_state", json!({"sessionId":id,"state":"busy"}));
     assert_eq!(busy["state"], "busy");
-    let ready = app.request("session.set_state", json!({"sessionId":id,"state":"ready"}));
-    assert_eq!(ready["state"], "ready");
-    assert_eq!(
-        app.request("app.get_state", json!({}))["attention"]["count"],
-        1
-    );
+    // Only what needs the user asks for attention, not a result to read.
+    for (state, count) in [("waiting", 1), ("ready", 0)] {
+        let session = app.request("session.set_state", json!({"sessionId":id,"state":state}));
+        assert_eq!(session["state"], state);
+        let attention = app.request("app.get_state", json!({}))["attention"].clone();
+        assert_eq!(attention["count"], count, "{state}");
+    }
     app.stop();
     app.start();
     let state = app.request("app.get_state", json!({}));
@@ -7780,12 +7813,17 @@ fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
     app.wait_text(&main, "__READY__");
     let agent = |name: &str| {
         let id = create(name, "codex", json!(["-c", "exec sleep 60"]));
-        app.request("session.set_state", json!({"sessionId":id,"state":"idle"}));
+        // To Read has both, right above Waiting on Others.
+        for state in ["busy", "ready"] {
+            app.request("session.set_state", json!({"sessionId":id,"state":state}));
+        }
         id
     };
     let first = agent("first");
     let second = agent("second");
     app.request("session.select", json!({"sessionId":main}));
+    // A session moves to another group once its state has lasted.
+    thread::sleep(Duration::from_secs(6));
 
     let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
     let destination = "org.gnome.Mutter.RemoteDesktop";
@@ -7889,7 +7927,7 @@ fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
     pause(300);
     tap(SHIFT);
 
-    // On the group's header, which comes right after the last of Your Turn.
+    // On the group's header, which comes right after the last of To Read.
     let below = [&first, &second]
         .map(|id| bounds_of(id))
         .map(|(_, y, _, height)| y + height)
@@ -8019,7 +8057,7 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
             .clone()
     };
     let ask = json!({"outcome":"question","question":"Merge PR 7 now?"});
-    let is_open = |app: &App| session(app)["openQuestion"]["text"] == "Merge PR 7 now?";
+    let is_open = |app: &App| session(app)["asks"][0]["title"] == "Merge PR 7 now?";
     // Longer than agtk needs to look a prompt up.
     let settle = || thread::sleep(Duration::from_millis(2_500));
 
@@ -8052,7 +8090,7 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
     log("phone-1", "human");
     prompted(&app, "phone-1");
     settle();
-    assert_eq!(session(&app)["openQuestion"], Value::Null);
+    assert_eq!(session(&app)["asks"], json!([]));
 
     // An answer in agtk itself closes it at once.
     report(&app, ask);
@@ -8062,7 +8100,7 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
         "session.send_input",
         json!({"sessionId":id,"text":"Yes, merge it"}),
     );
-    assert_eq!(session(&app)["openQuestion"], Value::Null);
+    assert_eq!(session(&app)["asks"], json!([]));
 
     // Finished work stays marked until the next prompt.
     assert!(matches!(
@@ -8085,9 +8123,242 @@ fn a_question_stands_until_the_user_answers_and_finished_work_is_marked() {
     set_state(&app, "ready");
     settle();
     assert_eq!(
-        session(&app)["openQuestion"]["text"],
+        session(&app)["asks"][0]["title"],
         "Shall I remove the branch?"
     );
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
+    let mut app = App::maximized();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference("sidebarQueueView", &json!(true))
+        .unwrap();
+    app.start();
+    let project = app.directory.path().join("asking-project");
+    std::fs::create_dir(&project).unwrap();
+    let create = |app: &App, name: &str| {
+        app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":project,"projectRoot":project,"name":name}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let other = create(&app, "other");
+    let asker = create(&app, "asker");
+    let set_state = |app: &App, id: &str, state: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":state}));
+    };
+    let ask = |app: &App, params: Value| {
+        let mut request = json!({"sessionId":asker});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(params.as_object().unwrap().clone());
+        app.request("session.ask_user", request)
+    };
+    let titles = |app: &App| {
+        let state = app.request("app.get_state", json!({}));
+        let sessions = state["sessions"].as_array().unwrap().clone();
+        let session = sessions
+            .iter()
+            .find(|session| session["id"] == asker.as_str());
+        session.unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|ask| ask["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let node = |app: &App, id: &str| {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        find_node(&root, id).cloned()
+    };
+    let wait_for = |app: &App, what: &str, is_right: &dyn Fn(&App) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !is_right(app) {
+            assert!(Instant::now() < deadline, "{what}");
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let row_shows = |app: &App, id: &str| node(app, id).is_some_and(|row| row["isVisible"] == true);
+    set_state(&app, &other, "idle");
+    app.request("session.select", json!({"sessionId":other}));
+
+    set_state(&app, &asker, "busy");
+    let first = ask(
+        &app,
+        json!({
+            "title":"May the PRs open?","about":"Two PRs, **both tested**.",
+            "advice":"Yes","ifYes":"Both open","ifNo":"The work stays on its branches",
+            "links":[{"label":"PR 7","url":"https://example.org/7"}]
+        }),
+    )["askId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let second = ask(
+        &app,
+        json!({"title":"Did the message go out?","about":"It may need a correction."}),
+    )["askId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    set_state(&app, &asker, "ready");
+    let row = |ask: &str| format!("ask-row-{asker}/{ask}");
+    wait_for(&app, "no rows for the asks", &|app| {
+        row_shows(app, &row(&first)) && row_shows(app, &row(&second))
+    });
+    let label = node(&app, &row(&first)).unwrap()["label"].clone();
+    assert_eq!(label, "May the PRs open? | asking-project · asker");
+    // They stand for the session while its agent rests.
+    let own = format!("session-{asker}");
+    assert!(!row_shows(&app, &own));
+    assert_eq!(node(&app, "ask-panel").unwrap()["isVisible"], false);
+
+    // Its panel goes through both, the oldest first.
+    app.request("session.select", json!({"sessionId":asker}));
+    let panel = |app: &App| {
+        let panel = node(app, "ask-panel").unwrap();
+        let label = panel["label"]
+            .as_str()
+            .filter(|_| panel["isVisible"] == true);
+        label.unwrap_or_default().to_owned()
+    };
+    wait_for(&app, "no panel", &|app| {
+        panel(app).starts_with("May the PRs open?") && panel(app).ends_with("1 of 2")
+    });
+    assert_eq!(node(&app, &row(&first)).unwrap()["isSelected"], true);
+
+    // While it works on something else, the asks stay and it has its own row too.
+    app.request("session.select", json!({"sessionId":other}));
+    thread::sleep(Duration::from_millis(1_100));
+    set_state(&app, &asker, "busy");
+    wait_for(&app, "no row for the session at work", &|app| {
+        row_shows(app, &own) && row_shows(app, &row(&first)) && row_shows(app, &row(&second))
+    });
+    set_state(&app, &asker, "ready");
+
+    // Which of the two a reply answers is for the agent to say.
+    app.request(
+        "session.send_input",
+        json!({"sessionId":asker,"text":"Yes, open them"}),
+    );
+    wait_for(&app, "the asks stayed while it reads the reply", &|app| {
+        !row_shows(app, &row(&first)) && !row_shows(app, &row(&second))
+    });
+    let note = app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"busy","prompt":"Yes, open them","takesNote":true}),
+    )["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(note.contains(&first) && note.contains(&second), "{note}");
+    let left = app.request(
+        "session.close_asks",
+        json!({"sessionId":asker,"askIds":[first]}),
+    );
+    assert_eq!(left["asks"][0]["id"], second.as_str());
+    set_state(&app, &asker, "ready");
+    wait_for(&app, "the other ask did not come back", &|app| {
+        row_shows(app, &row(&second)) && !row_shows(app, &row(&first))
+    });
+
+    // One ask is answered by the reply. When it was none, the agent opens it
+    // again without saying everything twice.
+    app.request(
+        "session.send_input",
+        json!({"sessionId":asker,"text":"Which message?"}),
+    );
+    assert!(titles(&app).is_empty());
+    let note = app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"busy","prompt":"Which message?","takesNote":true}),
+    )["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        note.contains(&second) && note.contains("closed it"),
+        "{note}"
+    );
+    let again = ask(&app, json!({"askId":second}));
+    assert_eq!(again["asks"][0]["about"], "It may need a correction.");
+    set_state(&app, &asker, "ready");
+
+    // They outlive a restart.
+    app.stop();
+    app.start();
+    set_state(&app, &asker, "ready");
+    assert_eq!(titles(&app), ["Did the message go out?"]);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn an_agent_that_stops_without_a_report_is_asked_once() {
+    let app = App::new();
+    // As the installer leaves it.
+    std::fs::create_dir_all(app.directory.path().join("claude")).unwrap();
+    std::fs::write(
+        app.directory.path().join("claude/.claude.json"),
+        r#"{"mcpServers":{"agtk":{"command":"agtk-mcp"}}}"#,
+    )
+    .unwrap();
+    let id_of = |session: Value| session["id"].as_str().unwrap().to_owned();
+    let agent = id_of(app.request("session.create", json!({"kind":"claude","name":"agent"})));
+    let shown = id_of(app.request("session.create", json!({"kind":"shell","name":"shown"})));
+    app.request("session.select", json!({"sessionId":shown}));
+    let stops = |takes_note: bool| {
+        app.request(
+            "session.set_state",
+            json!({
+                "sessionId":agent,"state":"ready","lastMessage":"It is done.","takesNote":takes_note
+            }),
+        )
+    };
+    let works = || {
+        app.request(
+            "session.set_state",
+            json!({"sessionId":agent,"state":"busy","prompt":"Go"}),
+        );
+    };
+    let state = || {
+        app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == agent.as_str())
+            .unwrap()["state"]
+            .clone()
+    };
+    works();
+    let note = stops(true)["note"].as_str().unwrap().to_owned();
+    assert!(note.contains("ask_user"), "{note}");
+    // The turn goes on, so the session has not stopped.
+    assert_eq!(state(), "busy");
+    // The hook of the second stop takes no note, whatever the agent did.
+    assert_eq!(stops(false)["note"], Value::Null);
+    assert_eq!(state(), "ready");
+
+    works();
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":agent,"outcome":"read"}),
+    );
+    assert_eq!(stops(true)["note"], Value::Null);
+    assert_eq!(state(), "ready");
 }
 
 #[test]

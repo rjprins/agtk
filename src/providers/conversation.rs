@@ -102,6 +102,13 @@ pub(super) fn conversation_messages(content: &str) -> Vec<ConversationMessage> {
         .collect()
 }
 
+/// Whether agtk asked here how the turn ended. What the agent says after it is
+/// no part of its message, which came before.
+fn is_report_request(entry: &Map<String, Value>) -> bool {
+    entry.get("isMeta").and_then(Value::as_bool) == Some(true)
+        && message(entry).is_some_and(|(_, text)| crate::agent_hooks::is_report_request(&text))
+}
+
 /// The last thing the agent said, read from the end of the log. A short tail
 /// usually holds it; a long run of tool output after it needs the longer one.
 pub(super) fn last_agent_message(
@@ -110,25 +117,44 @@ pub(super) fn last_agent_message(
 ) -> PersistResult<Option<ConversationMessage>> {
     for limit in [LAST_MESSAGE_TAIL_BYTES, LOG_PREVIEW_BYTES] {
         let content = read_tail(path, limit)?;
-        let found = content.text.lines().rev().find_map(|line| {
+        let mut found = None;
+        for line in content.text.lines().rev() {
             let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
-                return None;
+                continue;
             };
             // Older Claude logs keep subagent turns in the main log.
             if entry.get("isSidechain").and_then(Value::as_bool) == Some(true) {
-                return None;
+                continue;
             }
-            let (role, text) = message(&entry)?;
+            if is_report_request(&entry) {
+                found = None;
+                continue;
+            }
+            let Some((role, text)) = message(&entry) else {
+                continue;
+            };
             let text = text.trim();
-            (role == ConversationRole::Assistant && !text.is_empty()).then(|| ConversationMessage {
-                role,
-                text: truncate_chars(text, max_chars),
-                timestamp: entry
-                    .get("timestamp")
-                    .and_then(Value::as_str)
-                    .and_then(|stamp| parse_utc_millis(stamp.as_bytes())),
-            })
-        });
+            if text.is_empty() {
+                continue;
+            }
+            let is_prompt = role == ConversationRole::User
+                && entry.get("isMeta").and_then(Value::as_bool) != Some(true)
+                && !skip_user_text(text);
+            if is_prompt && found.is_some() {
+                // The turn starts here, and agtk asked nothing in it.
+                break;
+            }
+            if role == ConversationRole::Assistant && found.is_none() {
+                found = Some(ConversationMessage {
+                    role,
+                    text: truncate_chars(text, max_chars),
+                    timestamp: entry
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .and_then(|stamp| parse_utc_millis(stamp.as_bytes())),
+                });
+            }
+        }
         if found.is_some() || !content.is_truncated {
             return Ok(found);
         }
@@ -148,6 +174,10 @@ pub(super) fn last_turn(path: &Path) -> PersistResult<Option<Turn>> {
         let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if is_report_request(&entry) {
+            answer = None;
+            continue;
+        }
         if ["isSidechain", "isMeta", "isCompactSummary"]
             .iter()
             .any(|flag| flagged(&entry, flag))

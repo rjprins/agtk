@@ -11,6 +11,14 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
     value
 }
 
+/// The text with its first letter in upper case.
+pub(crate) fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
 /// The text as a Markdown quote, so it stands apart in a prompt.
 pub(crate) fn quote_comment(content: &str) -> String {
     content

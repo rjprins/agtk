@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::path::PathBuf;
 
 use crate::appearance::ThemeKey;
+use crate::ask::AskContext;
 use crate::session::{SessionKind, SessionState};
 use crate::shortcuts::ShortcutAction;
 
@@ -120,8 +121,9 @@ pub struct SessionSummary {
     /// The agent's own report that it waits on others, until it gets new work
     /// or its pull request has news.
     pub waiting_on_others: Option<WaitingOnOthersSummary>,
-    /// What the agent asked the user in its report, until the user answers.
-    pub open_question: Option<OpenQuestionSummary>,
+    /// What the agent needs from the user or from its manager, until each is
+    /// settled.
+    pub asks: Vec<AskSummary>,
     /// When the agent reported its work done, while nothing speaks against it.
     pub done_at: Option<u64>,
     /// The sessions whose agents hear when this one's agent stops.
@@ -141,9 +143,16 @@ pub struct WaitingOnOthersSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenQuestionSummary {
+pub struct AskSummary {
+    pub id: String,
+    pub title: String,
     pub since: u64,
-    pub text: String,
+    /// The agent that started the session has to answer it, not the user.
+    pub is_for_manager: bool,
+    /// When the user wants to see it again.
+    pub put_off_until: Option<u64>,
+    #[serde(flatten)]
+    pub context: AskContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

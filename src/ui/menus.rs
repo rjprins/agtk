@@ -221,8 +221,8 @@ impl Workspace {
         self.add_target_action("session-always-on", |workspace, id| {
             workspace.toggle_always_on(id)
         });
-        self.add_target_action("session-question-answered", |workspace, id| {
-            workspace.close_question(id)
+        self.add_target_action("session-asks-answered", |workspace, id| {
+            workspace.close_all_asks(id)
         });
         self.add_target_action("session-share-clipboard", |workspace, id| {
             if workspace.show_session(id) {

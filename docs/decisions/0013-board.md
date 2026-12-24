@@ -4,7 +4,8 @@
 
 Accepted on 2026-12-23. Beads is the first ticket system and Azure DevOps the
 second, built the same day. A project without one has its sessions as tasks since
-2026-12-24. Todoist is meant to follow.
+2026-12-24. Todoist is meant to follow. What an agent asks about a task, and what a
+finished agent does to a card, changed with [asks](0014-asks.md) that day.
 
 ## What it is for
 
@@ -108,5 +109,6 @@ A session exists once it is started, so this board does not show work that is st
 do. A To do column would need a task list of agtk's own.
 
 
-The queue still lists sessions. Whether it should list tasks, and how to say "not
-now" about a task, waits until the board has been used for a while.
+The queue lists what agents ask and the sessions, since 2026-12-24; see
+[asks](0014-asks.md). Whether it should list tasks, and how to say "not now" about a
+task, waits until the board has been used for a while.

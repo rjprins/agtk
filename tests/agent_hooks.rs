@@ -3,8 +3,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use agtk::agent_hooks::{
-    HOOK_TIMEOUT_SECONDS, claude_hook_settings, context_report_path, ensure_claude_hook_settings,
-    has_own_status_line,
+    HOOK_TIMEOUT_SECONDS, REPORT_REQUEST, claude_hook_settings, context_report_path,
+    ensure_claude_hook_settings, has_own_status_line, is_report_request,
 };
 use agtk::control::{AgentSignalState, ControlCommand, SessionSetStateParams, control_timeout};
 
@@ -32,8 +32,13 @@ fn claude_hooks_report_each_turn_boundary() {
             command.starts_with(r#"[ -z "$AGTK_SESSION_ID" ] || '/opt/agtk/agtkctl' session state "$AGTK_SESSION_ID" "#),
             "{event}: {command}"
         );
+        // What agtk has to say goes to the agent with a prompt and at a stop.
+        let output = match event {
+            "UserPromptSubmit" | "Stop" => "--hook-note 2>/dev/null",
+            _ => "--hook-input >/dev/null 2>&1",
+        };
         assert!(
-            command.ends_with(&format!(" {state} --hook-input >/dev/null 2>&1 || true")),
+            command.ends_with(&format!(" {state} {output} || true")),
             "{event}: {command}"
         );
     }
@@ -45,6 +50,16 @@ fn claude_hooks_report_each_turn_boundary() {
 }
 
 #[test]
+fn the_request_to_report_is_recognised_in_claudes_log() {
+    let logged = format!("Stop hook feedback:\n{REPORT_REQUEST}");
+    assert!(is_report_request(&logged));
+    assert!(!is_report_request(
+        "Stop hook feedback:\nRun the tests first."
+    ));
+    assert!(!is_report_request(REPORT_REQUEST));
+}
+
+#[test]
 fn hooks_outlast_the_agtkctl_reply_deadline() {
     let settings = claude_hook_settings(Path::new("/opt/agtk/agtkctl"), None);
     let deadline = control_timeout(&ControlCommand::SessionSetState(SessionSetStateParams {
@@ -53,6 +68,9 @@ fn hooks_outlast_the_agtkctl_reply_deadline() {
         conversation_id: None,
         prompt: None,
         prompt_id: None,
+        last_message: None,
+        has_background_work: false,
+        takes_note: false,
     }));
     // Otherwise Claude Code kills a hook that agtkctl would have given up on quietly.
     assert!(Duration::from_secs(HOOK_TIMEOUT_SECONDS) > deadline);
