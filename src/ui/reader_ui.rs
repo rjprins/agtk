@@ -1869,6 +1869,27 @@ fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
 
 /// The widget for a block of Claude's markdown. `links` takes each label
 /// that can show links.
+/// An agent's message outside its conversation. `open` gets the web links; the
+/// paths in it stay text, as there is no session to look them up for.
+pub(super) fn message_widget(message: &str, open: impl Fn(&str) + 'static) -> gtk::Widget {
+    let open = Rc::new(open);
+    let links: LabelLinks = Rc::new(move |label| {
+        let open = open.clone();
+        label.connect_activate_link(move |_, href| {
+            if href.starts_with("https://") || href.starts_with("http://") {
+                open(href);
+            }
+            glib::Propagation::Stop
+        });
+    });
+    let file_href = |_: &FileLink| None;
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    for block in markdown::parse(message, &file_href) {
+        column.append(&markdown_widget(&block, &file_href, &links));
+    }
+    column.upcast()
+}
+
 fn markdown_widget(block: &MdBlock, file_href: FileHref<'_>, links: &LabelLinks) -> gtk::Widget {
     let linked_label = |markup: &str| {
         let label = markup_label(markup);

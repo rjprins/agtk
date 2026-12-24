@@ -18,8 +18,8 @@ const UPDATE_RESTART_RETRY_MS: u64 = 5 * 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct AgentSessionItem {
-    session: ProviderSession,
-    project_root: Option<PathBuf>,
+    pub(super) session: ProviderSession,
+    pub(super) project_root: Option<PathBuf>,
     worktree_path: Option<PathBuf>,
 }
 
@@ -78,7 +78,7 @@ fn filter_agent_sessions(
         .collect()
 }
 
-fn classify_agent_sessions(
+pub(super) fn classify_agent_sessions(
     sessions: Vec<ProviderSession>,
     known_project_roots: &[PathBuf],
     manager: &crate::worktrees::WorktreeManager,
@@ -1536,6 +1536,12 @@ impl Workspace {
         self.select_agent_row();
     }
 
+    /// Whether the user hid it in Resume Session.
+    pub(super) fn is_hidden_conversation(&self, session: &ProviderSession) -> bool {
+        let hidden = self.agents.hidden.borrow();
+        hidden.contains(&agent_session_key(session))
+    }
+
     pub(super) fn agent_title(&self, session: &ProviderSession) -> String {
         self.agents
             .names
@@ -1756,7 +1762,8 @@ impl Workspace {
         self.save_agent_names();
     }
 
-    fn load_agent_preferences(&self) {
+    /// Reads which conversations the user hid and the names they gave, once.
+    pub(super) fn load_agent_preferences(&self) {
         if self.agents.hidden_loaded.replace(true) {
             return;
         }

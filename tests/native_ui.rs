@@ -652,6 +652,123 @@ fn the_board_button_opens_the_ticket_of_the_session_and_goes_back() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
+    let app = App::new();
+    let here = app.directory.path().canonicalize().unwrap();
+    let project = here.join("letters");
+    std::fs::create_dir_all(&project).unwrap();
+    let logs = here.join("codex/sessions/2026/09/15");
+    std::fs::create_dir_all(&logs).unwrap();
+    let write_log = |id: &str, prompt: &str, cwd: &std::path::Path| {
+        let lines = [
+            json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+            json!({"type":"response_item","payload":{"role":"user","content":prompt}}),
+            json!({"type":"response_item","payload":{"role":"assistant","content":"Done."}}),
+        ];
+        let name = format!("rollout-2026-09-15T10-00-00-{id}.jsonl");
+        std::fs::write(
+            logs.join(name),
+            lines.map(|line| line.to_string()).join("\n"),
+        )
+        .unwrap();
+    };
+    write_log("codex-old-1", "Find the old letters", &project);
+    write_log("codex-other-1", "Something else", &here);
+    let create = |name: &str| {
+        let session = app.request(
+            "session.create",
+            json!({"kind":"codex","command":"/bin/sh","args":["-c","exec sleep 60"],
+                "cwd":project,"projectRoot":project,"name":name}),
+        );
+        let id = session["id"].as_str().unwrap().to_owned();
+        app.request("session.set_state", json!({"sessionId":id,"state":"idle"}));
+        id
+    };
+    let writing = create("write the letters");
+    let sending = create("send the letters");
+    let stamps = create("buy stamps");
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":writing,"outcome":"question","question":"Which paper?"}),
+    );
+    app.request(
+        "session.set_waiting_on_others",
+        json!({"sessionId":sending,"awaitedSessionId":writing}),
+    );
+    write_log("codex-stamps-1", "Buy stamps for the letters", &project);
+    app.request(
+        "session.set_state",
+        json!({"sessionId":stamps,"state":"idle","conversationId":"codex-stamps-1"}),
+    );
+    app.request("session.park", json!({"sessionId":stamps}));
+
+    let columns = |parked: &[&str], done: &[&str]| {
+        let column = |title: &str, cards: &[&str]| {
+            let cards = cards
+                .iter()
+                .map(|card| (*card).to_owned())
+                .collect::<Vec<_>>();
+            (format!("{title} {}", cards.len()), cards)
+        };
+        vec![
+            column(
+                "In progress",
+                &[
+                    "write the letters | Your turn: Which paper? | 1",
+                    "send the letters | Waits for write the letters | 0",
+                ],
+            ),
+            column("Parked", parked),
+            column("Done", done),
+        ]
+    };
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait_board(&app, "the sessions as tasks", |shown| {
+        shown
+            == columns(
+                &["buy stamps | Put away for later | 0"],
+                &["Find the old letters |  | 0"],
+            )
+    });
+
+    // A session that closes is done, with its conversation to go back to.
+    app.request("session.close", json!({"sessionId":stamps}));
+    app.request(
+        "ui.open_board",
+        json!({"projectRoot":project,"taskId":"codex-stamps-1"}),
+    );
+    wait_board(&app, "the closed session under Done", |shown| {
+        // Both logs are as old, so either can come first.
+        let mut done = shown[2].1.clone();
+        done.sort();
+        shown[1].1.is_empty()
+            && done
+                == [
+                    "Buy stamps for the letters |  | 0",
+                    "Find the old letters |  | 0",
+                ]
+    });
+    let inspection = app.request("ui.inspect", json!({}));
+    let detail = find_node(&inspection["root"], "board-detail").unwrap();
+    assert_eq!(detail["label"], "Buy stamps for the letters");
+    assert_eq!(
+        detail["children"][0]["label"],
+        "Buy stamps for the letters, closed"
+    );
+
+    // From a session the board opens on that session, which has no bar of its own.
+    app.request("session.select", json!({"sessionId":sending}));
+    let inspection = app.request("ui.inspect", json!({}));
+    assert!(find_node(&inspection["root"], "ticket").is_none());
+    app.activate_action("show-board");
+    wait_board(&app, "the board again", |shown| !shown.is_empty());
+    let inspection = app.request("ui.inspect", json!({}));
+    let detail = find_node(&inspection["root"], "board-detail").unwrap();
+    assert_eq!(detail["label"], "send the letters");
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
     let app = App::new();
     let project = app.directory.path().join("shop");

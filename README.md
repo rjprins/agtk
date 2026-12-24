@@ -25,7 +25,7 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 
 ### See what to do next in a project
 
-- Open a project's board to see its tasks instead of its sessions: a column per state of its ticket system, whose move each task is, and how much other work it holds up. Start an agent from a card, or go back to the one that worked on it. See [Board](#board).
+- Open a project's board to see its tasks: a column per state of its ticket system, whose move each task is, and how much other work it holds up. Start an agent from a card, or go back to the one that worked on it. See [Board](#board).
 
 ### Run many agents without losing any
 
@@ -225,9 +225,9 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 ### Board
 
-The board shows the tasks of a project's ticket system in the main area. agtk only reads the tasks; you and your agents change them where they are kept. A project has a board when it keeps its tasks in [beads](https://github.com/steveyegge/beads), so with a `.beads` directory, or when its `origin` is a repository in Azure DevOps.
+The board shows the tasks of a project in the main area. They come from the project's ticket system: [beads](https://github.com/steveyegge/beads) when the project has a `.beads` directory, or Azure DevOps when its `origin` is a repository there. agtk only reads the tasks; you and your agents change them where they are kept. In a project without a ticket system, [its sessions are the tasks](#sessions-as-tasks).
 
-- Click Board above the session, next to the sidebar button, or press `Ctrl+Shift+B`. It shows the board of the session's project, with the session's task open. Click it again to go back to where you were. From a session whose project has no board it shows the board you looked at last.
+- Click Board above the session, next to the sidebar button, or press `Ctrl+Shift+B`. It shows the board of the session's project, with the session's task open. Click it again to go back to where you were. From a session outside a project it shows the board you looked at last.
 - Click the project's name above the board to go to the board of another project. In the project list, clicking a project's name opens its board too; the arrow before it still shows or hides its sessions.
 - A session that works on a task has a bar at the top with that task: its title, its state, whose move it is and how much it holds up. Click the bar to open the task on the board.
 - The columns are the states of the ticket system, including the project's own, such as review. Epics have no card. Choose one above the board to see only its tasks.
@@ -242,8 +242,17 @@ The board shows the tasks of a project's ticket system in the main area. agtk on
 - Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. For Azure DevOps it has a button that opens the ticket in the browser. The cards before and after it get an outline. Click the card again or press Escape to close it.
 - A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
 - A question from an agent of the project that belongs to no task stands above the board.
-- agtk reads the tasks again every minute while the board is in view, and when you click the refresh button. For the bar above a session it reads them every five minutes, and only while that session's project has a board and agtk's window has the focus.
+- agtk reads the tasks again every minute while the board is in view, and when you click the refresh button. For the bar above a session it reads them every five minutes, and only while that session's project has a ticket system and agtk's window has the focus.
 - From the command line, `agtkctl ui board PROJECT_ROOT` opens the board, with a task's ID after it to open that card. An agent uses the MCP tool `open_board`.
+
+#### Sessions as tasks
+
+A project without a ticket system has a board too, with a card for each of its agent sessions:
+
+- In progress has the open sessions, Parked the [parked ones](#queue-and-parking), and Done the ones you closed, for two weeks after you last used them. Conversations that you hid under Resume Session, or that never got a prompt, do not show.
+- The colors mean the same: green is your turn, because the agent asks something, is done or has stopped. Amber is at work. Gray waits, is parked or is always on.
+- A session that reported that it waits for another one shows that, and the other one "holds up" the first.
+- An opened card has what the agent said last and what you asked first. Open goes to the session, and Resume brings back a closed one.
 
 ### Reader view
 

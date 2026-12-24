@@ -3,7 +3,8 @@
 ## Status
 
 Accepted on 2026-12-23. Beads is the first ticket system and Azure DevOps the
-second, built the same day. Todoist is meant to follow.
+second, built the same day. A project without one has its sessions as tasks since
+2026-12-24. Todoist is meant to follow.
 
 ## What it is for
 
@@ -79,13 +80,33 @@ full of sessions to go through for it.
     same place. The same button goes back, so a look at the board costs two clicks.
 18. The board opens with the ticket of the session the user came from, and what comes
     before and after it. A session without a ticket opens the board and no card.
-19. A session whose project has no board still has the button. It goes to the board
-    looked at last, and the board's title leads to the others.
+19. A session outside a project still has the button. It goes to the board looked at
+    last, and the board's title leads to the others.
 20. A session shows its ticket in a bar of its own, with the words and the color of its
     card. agtk reads the ticket system for it every five minutes, not every minute as
     for the board: the bar is there to glance at.
 
+## Projects without a ticket system
+
+Added on 2026-12-24.
+
+21. There the sessions are the tasks. The user already used them as such: most have a
+    name that reads like a ticket.
+22. Every project has a board of its own, also when it has only one or two sessions.
+    One board for all these projects together was offered and turned down.
+23. The columns are In progress, Parked and Done. "Your turn" and "Working" are not
+    columns: an agent changes between them all day, and the queue shows that already.
+    The color of a card says it, as on the other boards.
+24. Done is what the board adds to the queue: what was finished, with a way back to it.
+    It has the closed conversations of the last two weeks from the agents' logs, so
+    agtk keeps no list of its own. In that time agtk itself had 51.
+25. Such a session has no bar with its ticket, which would only repeat its name.
+
 ## Not decided
+
+A session exists once it is started, so this board does not show work that is still to
+do. A To do column would need a task list of agtk's own.
+
 
 The queue still lists sessions. Whether it should list tasks, and how to say "not
 now" about a task, waits until the board has been used for a while.

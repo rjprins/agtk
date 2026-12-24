@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::azure::PrAttention;
-use crate::board::{self, Board, Card, EpicChoice, Move, Standing, TicketSystem, shorten};
+use crate::board::{
+    self, Board, Card, EpicChoice, Move, SessionTask, Stage, Standing, TicketSystem, shorten,
+};
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderSession};
 use crate::workspace_tabs::WorkspaceTabId;
@@ -15,10 +17,15 @@ pub(super) const BOARD_PAGE: &str = "board";
 const FIRST_CARDS: usize = 40;
 const COLUMN_WIDTH: i32 = 190;
 const DETAIL_WIDTH: i32 = 340;
+const DETAIL_MARGIN: i32 = 14;
 /// How often a board in view reads the ticket system again.
 const RELOAD_SECONDS: u64 = 60;
 /// The same for the ticket above a session, which is only there to glance at.
 const TICKET_RELOAD_SECONDS: u64 = 300;
+/// Where the sessions are the tasks, one that was closed longer ago does not show.
+const DONE_SESSION_MS: u64 = 14 * 24 * 60 * 60 * 1_000;
+/// An opened card shows this much of what a session's agent said last.
+const LAST_MESSAGE_CHARS: usize = 1_500;
 /// The agents' logs change less that matters here, and there are many.
 const PAST_RELOAD_SECONDS: u64 = 600;
 /// The epics the user chose per project, by the project's root.
@@ -90,6 +97,7 @@ enum Relation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CardView {
     card: Card,
+    is_session: bool,
     relation: Option<Relation>,
 }
 
@@ -133,6 +141,9 @@ struct PastSession {
     conversation_id: String,
     name: String,
     last_seen_at: u64,
+    /// Read only where the sessions are the tasks.
+    first_prompt: String,
+    last_message: String,
 }
 
 /// A task that has to be done before the opened one.
@@ -147,6 +158,8 @@ struct Before {
 struct DetailView {
     id: String,
     title: String,
+    /// It is a session itself, in a project without a ticket system.
+    is_session: bool,
     caption: String,
     description: String,
     notes: String,
@@ -165,6 +178,8 @@ struct DetailView {
 /// All a board shows, so an unchanged one is not drawn again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct View {
+    /// The tasks are the project's sessions.
+    is_sessions: bool,
     columns: Vec<ColumnView>,
     counts: Vec<usize>,
     filter: Option<usize>,
@@ -175,7 +190,8 @@ struct View {
 /// What was read of a project's ticket system, for the board and for the
 /// tickets above the sessions, in every window.
 pub(super) struct ReadBoard {
-    system: TicketSystem,
+    /// None when the project's own sessions are its tasks.
+    system: Option<TicketSystem>,
     board: Option<Board>,
     error: Option<String>,
     is_loading: bool,
@@ -184,12 +200,14 @@ pub(super) struct ReadBoard {
     loaded_at: Option<std::time::Instant>,
     /// The epics that the tasks were read for.
     chosen: Vec<String>,
+    /// By task. Where the sessions are the tasks it has every conversation of
+    /// the project, by its own ID.
     past: HashMap<String, Vec<PastSession>>,
     past_loaded_at: Option<std::time::Instant>,
 }
 
 impl ReadBoard {
-    fn new(system: TicketSystem) -> Self {
+    fn new(system: Option<TicketSystem>) -> Self {
         Self {
             system,
             board: None,
@@ -378,7 +396,6 @@ impl BoardPage {
         let system = gtk::Label::new(None);
         system.add_css_class("board-system");
         system.set_valign(gtk::Align::Center);
-        system.set_tooltip_text(Some("The ticket system these tasks come from"));
         let refresh = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Read the tasks again")
@@ -468,8 +485,8 @@ impl BoardPage {
         let detail_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
         detail_content.set_margin_top(12);
         detail_content.set_margin_bottom(12);
-        detail_content.set_margin_start(14);
-        detail_content.set_margin_end(14);
+        detail_content.set_margin_start(DETAIL_MARGIN);
+        detail_content.set_margin_end(DETAIL_MARGIN);
         let detail = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&detail_content)
@@ -505,6 +522,11 @@ impl BoardPage {
             detail_content,
             state: Rc::default(),
         }
+    }
+
+    /// What scrolls the columns sideways.
+    fn viewport(&self) -> Option<gtk::Viewport> {
+        self.columns.parent().and_downcast()
     }
 
     /// The bar with the ticket of the session in view.
@@ -602,10 +624,10 @@ impl Workspace {
                 if let Some(root) = workspace.visible_board() {
                     workspace.load_old_board(&root, RELOAD_SECONDS);
                     workspace.render_board();
-                } else if let Some(root) = workspace.selected_project() {
-                    workspace.load_old_board(&root, TICKET_RELOAD_SECONDS);
+                    workspace.refresh_board_controls();
+                } else {
+                    workspace.load_ticket();
                 }
-                workspace.refresh_board_controls();
             }
             glib::ControlFlow::Continue
         });
@@ -629,11 +651,18 @@ impl Workspace {
         Some(root.to_string_lossy().into_owned())
     }
 
-    /// The projects with a board, in the order of the sidebar.
+    /// The projects to choose a board from, in the order of the sidebar. Without
+    /// a ticket system an inactive one has little to show.
     fn board_projects(&self) -> Vec<crate::control::ProjectSummary> {
         let mut projects = self.project_summaries();
-        projects.retain(|project| has_board(&project.root));
+        projects.retain(|project| project.is_active || has_ticket_system(&project.root));
         projects
+    }
+
+    /// Every project has a board, and so has a directory with a ticket system.
+    fn has_board(&self, root: &str) -> bool {
+        let projects = self.project_summaries();
+        projects.iter().any(|project| project.root == root) || has_ticket_system(root)
     }
 
     /// The menu of the board's title, with the board of each project.
@@ -654,10 +683,9 @@ impl Workspace {
     /// selected session, or else the one looked at last.
     fn board_target(&self) -> Option<String> {
         self.selected_project()
-            .filter(|root| has_board(root))
             .or_else(|| {
                 let last = self.board.last.borrow().clone();
-                last.filter(|root| has_board(root))
+                last.filter(|root| self.has_board(root))
             })
             .or_else(|| Some(self.board_projects().into_iter().next()?.root))
     }
@@ -670,7 +698,7 @@ impl Workspace {
             let is_own = self.selected_project().as_deref() == Some(&*root);
             self.show_board(&root, self.selected_session_id().filter(|_| is_own));
         } else {
-            self.show_error("No project has a ticket system that agtk can read");
+            self.show_error("Start a session in a project to see its board");
         }
         // The click set the button already, also when nothing happened.
         self.refresh_board_controls();
@@ -711,9 +739,11 @@ impl Workspace {
         self.board.ticket.show(self.ticket_in_view());
     }
 
-    /// Reads the tasks for the ticket above the session that came into view.
+    /// Reads the tasks for the ticket above the session that is in view.
     pub(super) fn load_ticket(&self) {
-        if let Some(root) = self.selected_project() {
+        if let Some(root) = self.selected_project()
+            && has_ticket_system(&root)
+        {
             self.load_old_board(&root, TICKET_RELOAD_SECONDS);
         }
         self.refresh_board_controls();
@@ -725,7 +755,9 @@ impl Workspace {
             .filter(|id| self.stack.visible_child_name().as_deref() == Some(id))?;
         let root = self.selected_project()?;
         let boards = self.read_boards.borrow();
-        let board = boards.get(&root)?.board.as_ref()?;
+        // A session that is its own ticket has nothing to add about itself.
+        let read = boards.get(&root).filter(|read| read.system.is_some())?;
+        let board = read.board.as_ref()?;
         let sessions = self.sessions.borrow();
         let task = board.task(task_of_session(board, &sessions.get(&id)?.record)?)?;
         let standings = self.board_standings(board, &root).standings;
@@ -758,7 +790,7 @@ impl Workspace {
         );
     }
 
-    /// Shows the board of the project's ticket system in the main area.
+    /// Shows the project's board in the main area.
     pub(super) fn open_board(&self, root: &str) {
         self.show_board(root, None);
     }
@@ -766,10 +798,7 @@ impl Workspace {
     /// The card of `session` opens with it. A session without a task closes
     /// the card that was open.
     fn show_board(&self, root: &str, session: Option<String>) {
-        let Some(system) = TicketSystem::of_project(Path::new(root)) else {
-            self.show_error("This project has no ticket system that agtk can read");
-            return;
-        };
+        let system = TicketSystem::of_project(Path::new(root));
         if self.stack.visible_child_name().as_deref() == Some("changes-diff")
             && let Some(viewer) = self.code_viewer.borrow().as_ref()
         {
@@ -781,22 +810,40 @@ impl Workspace {
         } else {
             self.workspace_tabs.borrow().visible_tab().cloned()
         };
-        let is_other = self.board.state.borrow().root != root;
-        if is_other {
+        // The project can get a ticket system while agtk runs.
+        let has_new_system = {
+            let mut boards = self.read_boards.borrow_mut();
+            let is_new = |read: &mut ReadBoard| read.system != system;
+            boards.get_mut(root).is_some_and(is_new) && boards.remove(root).is_some()
+        };
+        if has_new_system || self.board.state.borrow().root != root {
             self.board.title.set_text(&project_name(root));
             let has_others = self.board_projects().len() > 1;
             self.board.projects.set_always_show_arrow(has_others);
             self.board.projects.set_can_target(has_others);
             self.board.projects.set_focusable(has_others);
-            self.board.system.set_text(system.name());
+            let (name, tooltip) = match &system {
+                Some(system) => (system.name(), "The ticket system these tasks come from"),
+                None => (
+                    "sessions",
+                    "This project has no ticket system, so its sessions are the tasks",
+                ),
+            };
+            self.board.system.set_text(name);
+            self.board.system.set_tooltip_text(Some(tooltip));
             self.board.choose_epics.popdown();
             self.board
                 .choose_epics
-                .set_visible(system.has_epic_choice());
+                .set_visible(system.as_ref().is_some_and(TicketSystem::has_epic_choice));
             self.board.state.replace(BoardState {
                 root: root.to_owned(),
                 ..BoardState::default()
             });
+            // How far the last board was scrolled says nothing about this one.
+            let sideways = self.board.viewport().and_then(|view| view.hadjustment());
+            if let Some(sideways) = sideways {
+                sideways.set_value(0.0);
+            }
         }
         {
             let mut state = self.board.state.borrow_mut();
@@ -824,6 +871,7 @@ impl Workspace {
         // No session is in view, so no row stands out.
         self.list.unselect_all();
         self.window_rebuild_sidebar();
+        self.make_session_tasks(root);
         self.show_epics();
         self.open_followed_card();
         self.render_board();
@@ -860,11 +908,11 @@ impl Workspace {
         params: crate::control::UiOpenBoardParams,
         pending: PendingRequest,
     ) {
-        if TicketSystem::of_project(&params.project_root).is_none() {
+        if !self.has_board(&params.project_root.to_string_lossy()) {
             self.report_failure(
                 Some(pending),
                 ErrorCode::InvalidParams,
-                "This project has no ticket system that agtk can read",
+                "agtk has no project at this path",
                 params.project_root.to_string_lossy().into_owned(),
             );
             return;
@@ -969,22 +1017,27 @@ impl Workspace {
             ));
         }
         if let Some(detail) = &view.detail {
+            let sessions = detail.sessions.iter().map(|session| {
+                node(
+                    format!("board-session-{}", session.id),
+                    "listitem",
+                    format!("{}, {}", session.name, standing_line(session)),
+                    Vec::new(),
+                )
+            });
+            let past = detail.past.iter().map(|past| {
+                node(
+                    format!("board-session-{}", past.conversation_id),
+                    "listitem",
+                    format!("{}, closed", past.name),
+                    Vec::new(),
+                )
+            });
             nodes.push(node(
                 "board-detail".to_owned(),
                 "group",
                 detail.title.clone(),
-                detail
-                    .sessions
-                    .iter()
-                    .map(|session| {
-                        node(
-                            format!("board-session-{}", session.id),
-                            "listitem",
-                            format!("{}, {}", session.name, standing_line(session)),
-                            Vec::new(),
-                        )
-                    })
-                    .collect(),
+                sessions.chain(past).collect(),
             ));
         }
         nodes
@@ -1003,24 +1056,27 @@ impl Workspace {
         }
     }
 
-    /// Reads the project's ticket system, if it has one, off the GTK thread.
+    /// Reads the project's ticket system, or its closed sessions when it has
+    /// none, off the GTK thread.
     fn load_board(&self, root: &str) {
-        let Some(system) = TicketSystem::of_project(Path::new(root)) else {
-            return;
-        };
-        {
+        let system = {
             let mut boards = self.read_boards.borrow_mut();
             let read = boards
                 .entry(root.to_owned())
-                .or_insert_with(|| ReadBoard::new(system.clone()));
+                .or_insert_with(|| ReadBoard::new(TicketSystem::of_project(Path::new(root))));
             if read.is_loading {
                 return;
             }
             read.is_loading = true;
-        }
+            read.system.clone()
+        };
         self.board
             .spinner
             .set_visible(self.board.state.borrow().root == root);
+        let Some(system) = system else {
+            self.read_closed_sessions(root);
+            return;
+        };
         let store = self.store.borrow().clone();
         let root = root.to_owned();
         let read_root = root.clone();
@@ -1072,6 +1128,141 @@ impl Workspace {
         );
     }
 
+    /// Finds the project's conversations of the last weeks in the agents' logs:
+    /// the closed ones are its finished tasks.
+    fn read_closed_sessions(&self, root: &str) {
+        self.load_agent_preferences();
+        let discovery = self.provider_discovery();
+        let known_project_roots = self
+            .project_summaries()
+            .into_iter()
+            .map(|project| PathBuf::from(project.root))
+            .collect::<Vec<_>>();
+        let manager = crate::worktrees::WorktreeManager::new(self.paths.attic_dir());
+        let project = PathBuf::from(root);
+        let root = root.to_owned();
+        self.run_slow(
+            move || {
+                let now = now_millis();
+                let mut sessions = discovery.discover(now, &BTreeSet::new())?;
+                sessions.retain(|session| {
+                    session.prompt_count > 0
+                        && now.saturating_sub(session.last_seen_at) < DONE_SESSION_MS
+                });
+                let sessions =
+                    agents_ui::classify_agent_sessions(sessions, &known_project_roots, &manager)
+                        .into_iter()
+                        .filter(|item| item.project_root.as_ref() == Some(&project))
+                        .map(|item| item.session)
+                        .collect::<Vec<_>>();
+                let keys = sessions
+                    .iter()
+                    .map(|session| (session.provider, session.provider_session_id.clone()))
+                    .collect::<Vec<_>>();
+                let messages = discovery.last_agent_messages(&keys, LAST_MESSAGE_CHARS)?;
+                Ok((sessions, messages))
+            },
+            move |workspace, result| {
+                {
+                    let mut boards = workspace.read_boards.borrow_mut();
+                    let Some(read) = boards.get_mut(&root) else {
+                        return;
+                    };
+                    read.is_loading = false;
+                    read.loaded_at = Some(std::time::Instant::now());
+                    match result {
+                        Ok((sessions, mut messages)) => {
+                            read.error = None;
+                            read.past = sessions
+                                .into_iter()
+                                .filter(|session| !workspace.is_hidden_conversation(session))
+                                .map(|session| {
+                                    let id = session.provider_session_id.clone();
+                                    let message = messages.remove(&(session.provider, id.clone()));
+                                    let past = PastSession {
+                                        provider: session.provider,
+                                        conversation_id: id.clone(),
+                                        name: workspace.agent_title(&session),
+                                        last_seen_at: session.last_seen_at,
+                                        first_prompt: session.first_prompt.unwrap_or_default(),
+                                        last_message: message
+                                            .map(|message| message.text)
+                                            .unwrap_or_default(),
+                                    };
+                                    (id, vec![past])
+                                })
+                                .collect();
+                        }
+                        Err(error) => read.error = Some(error.to_string()),
+                    }
+                }
+                for window in workspace.all_windows() {
+                    if window.visible_board().as_ref() == Some(&root) {
+                        window.render_board();
+                    }
+                }
+            },
+        );
+    }
+
+    /// Makes the board of a project whose sessions are its tasks from how they
+    /// are now. Other boards stay as they were read.
+    fn make_session_tasks(&self, root: &str) {
+        let board = {
+            let boards = self.read_boards.borrow();
+            let Some(read) = boards.get(root).filter(|read| read.system.is_none()) else {
+                return;
+            };
+            let facts = self.queue_facts();
+            let sessions = self.sessions.borrow();
+            let name_of = |id: &String| Some(sessions.get(id)?.record.name.clone());
+            let open = project_agents(&sessions, root).into_iter().map(|record| {
+                let facts = facts.get(&record.id).copied().unwrap_or_default();
+                let conversation = record.conversation_id.as_ref();
+                let past = conversation.and_then(|id| read.past.get(id)?.first());
+                let worktree = worktree_name(record).map(std::borrow::Cow::into_owned);
+                let starter = record.started_by.as_ref().and_then(name_of);
+                SessionTask {
+                    id: record.id.clone(),
+                    title: record.name.clone(),
+                    first_prompt: past
+                        .map(|past| past.first_prompt.clone())
+                        .unwrap_or_default(),
+                    last_message: past
+                        .map(|past| past.last_message.clone())
+                        .unwrap_or_default(),
+                    facts: worktree
+                        .into_iter()
+                        .chain(starter.map(|name| format!("started by {name}")))
+                        .collect(),
+                    stage: if record.is_parked() && !park_ui::is_back(record, facts) {
+                        Stage::Parked
+                    } else {
+                        Stage::InProgress
+                    },
+                    waits_for: awaited_session(record, facts).into_iter().collect(),
+                }
+            });
+            let known = known_conversations(&sessions);
+            let closed = read.past.values().flatten();
+            let closed = closed
+                .filter(|past| !known.contains(&past.conversation_id))
+                .map(|past| SessionTask {
+                    id: past.conversation_id.clone(),
+                    title: past.name.clone(),
+                    first_prompt: past.first_prompt.clone(),
+                    last_message: past.last_message.clone(),
+                    facts: Vec::new(),
+                    stage: Stage::Done(past.last_seen_at),
+                    waits_for: Vec::new(),
+                });
+            board::of_sessions(open.chain(closed).collect())
+        };
+        if let Some(read) = self.read_boards.borrow_mut().get_mut(root) {
+            read.board = Some(board);
+        }
+    }
+
     /// Fills the list of epics to choose from, each time it opens.
     fn load_epic_choices(&self) {
         let root = self.board.state.borrow().root.clone();
@@ -1079,7 +1270,7 @@ impl Workspace {
             .read_boards
             .borrow()
             .get(&root)
-            .map(|read| (read.system.clone(), read.chosen.clone()))
+            .and_then(|read| Some((read.system.clone()?, read.chosen.clone())))
         else {
             return;
         };
@@ -1178,7 +1369,8 @@ impl Workspace {
             let is_recent = read
                 .past_loaded_at
                 .is_some_and(|at| at.elapsed().as_secs() < PAST_RELOAD_SECONDS);
-            if read.board.is_none() || is_recent {
+            // Where the sessions are the tasks, those were read with the board.
+            if read.board.is_none() || read.system.is_none() || is_recent {
                 return;
             }
             read.past_loaded_at = Some(std::time::Instant::now());
@@ -1205,6 +1397,8 @@ impl Workspace {
                                 conversation_id: session.provider_session_id,
                                 name,
                                 last_seen_at: session.last_seen_at,
+                                first_prompt: String::new(),
+                                last_message: String::new(),
                             });
                         }
                     }
@@ -1261,6 +1455,8 @@ impl Workspace {
 
     /// Draws the board when anything on it changed.
     fn render_board(&self) {
+        let root = self.board.state.borrow().root.clone();
+        self.make_session_tasks(&root);
         let (view, warning) = {
             let state = self.board.state.borrow();
             let boards = self.read_boards.borrow();
@@ -1332,6 +1528,7 @@ impl Workspace {
                         .map(|opened| relation(board, opened, &card.id))
                         .filter(|relation| has_linked || *relation == Relation::Opened),
                     card,
+                    is_session: read.system.is_none(),
                 })
                 .collect::<Vec<_>>();
             // Bring what belongs to the opened card in sight, but leave the
@@ -1361,7 +1558,7 @@ impl Workspace {
             let own = sessions.get(&task.id).cloned().unwrap_or_default();
             let whose_move =
                 board.whose_move(task, standings.get(&task.id).map_or(&[][..], Vec::as_slice));
-            let known = self.known_conversations();
+            let known = known_conversations(&self.sessions.borrow());
             let past = read
                 .past
                 .get(&task.id)
@@ -1374,16 +1571,21 @@ impl Workspace {
             DetailView {
                 id: task.id.clone(),
                 title: task.title.clone(),
-                caption: [&task.id, column_title(board, task)]
+                is_session: read.system.is_none(),
+                caption: read
+                    .system
+                    .as_ref()
+                    // The ID of a session tells a reader nothing.
+                    .map(|_| &task.id)
                     .into_iter()
+                    .chain([column_title(board, task)])
                     .chain(&task.facts)
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(" · "),
-                link: read
-                    .system
-                    .url(&task.id)
-                    .map(|url| (url, format!("Open in {}", read.system.name()))),
+                link: read.system.as_ref().and_then(|system| {
+                    Some((system.url(&task.id)?, format!("Open in {}", system.name())))
+                }),
                 description: task.description.trim().to_owned(),
                 notes: task.notes.trim().to_owned(),
                 before: task
@@ -1425,6 +1627,7 @@ impl Workspace {
             }
         });
         View {
+            is_sessions: read.system.is_none(),
             columns,
             counts,
             filter: state.filter.map(|filter| filter as usize),
@@ -1433,33 +1636,13 @@ impl Workspace {
         }
     }
 
-    fn known_conversations(&self) -> HashSet<String> {
-        self.sessions
-            .borrow()
-            .values()
-            .filter_map(|session| session.record.conversation_id.clone())
-            .collect()
-    }
-
     /// What the project's sessions and pull requests say about its tasks.
     fn board_standings(&self, board: &Board, root: &str) -> BoardStandings {
         let facts = self.queue_facts();
         let sessions = self.sessions.borrow();
-        let mut records = sessions
-            .values()
-            .map(|session| &session.record)
-            .filter(|record| status_ui::is_agent(record.kind))
-            .filter(|record| {
-                record
-                    .project_root
-                    .as_ref()
-                    .is_some_and(|project| project.to_string_lossy() == root)
-            })
-            .collect::<Vec<_>>();
-        records.sort_by_key(|record| record.position);
         let mut by_task = HashMap::<String, Vec<TaskSession>>::new();
         let mut questions = Vec::new();
-        for record in records {
+        for record in project_agents(&sessions, root) {
             let standing = standing(record, facts.get(&record.id).copied().unwrap_or_default());
             if let Some(task) = task_of_session(board, record) {
                 by_task
@@ -1520,9 +1703,11 @@ impl Workspace {
 
     fn draw_board(&self, view: &View) {
         let board = &self.board;
-        for (index, (_, button, count)) in board.filters.iter().enumerate() {
+        for (index, (filter, button, count)) in board.filters.iter().enumerate() {
             count.set_text(&view.counts[index].to_string());
             button.set_active(view.filter == Some(index));
+            // A session exists once it has started.
+            button.set_visible(!view.is_sessions || *filter != Filter::CanStart);
         }
         clear(&board.questions);
         for question in &view.questions {
@@ -1550,7 +1735,7 @@ impl Workspace {
                 cards.any(|card| Some(card.card.id.as_str()) == opened)
             };
             if is_new && has_opened() {
-                let viewport = board.columns.parent().and_downcast::<gtk::Viewport>();
+                let viewport = board.viewport();
                 glib::idle_add_local_once(move || {
                     if let Some(viewport) = viewport {
                         viewport.scroll_to(&widget, None);
@@ -1659,7 +1844,11 @@ impl Workspace {
         }
         let button = gtk::Button::builder()
             .child(&content)
-            .tooltip_text(format!("{}\n{}", card.id, card.title))
+            .tooltip_text(if view.is_session {
+                card.title.clone()
+            } else {
+                format!("{}\n{}", card.id, card.title)
+            })
             .build();
         button.add_css_class("board-card");
         if let Some(filter) = Filter::of(&card.whose_move) {
@@ -1748,7 +1937,11 @@ impl Workspace {
         }
 
         if !detail.sessions.is_empty() || !detail.past.is_empty() {
-            let section = section("Sessions");
+            let section = section(if detail.is_session {
+                "Session"
+            } else {
+                "Sessions"
+            });
             for session in &detail.sessions {
                 let row = session_row(&session.name, &standing_line(session));
                 row.append(&self.session_button("Open", &session.id, false));
@@ -1784,14 +1977,38 @@ impl Workspace {
             content.append(&section);
         }
         if !detail.notes.is_empty() {
-            let section = section("Notes");
-            let text = wrapped(&detail.notes, &[]);
-            text.set_selectable(true);
-            section.append(&text);
+            let section = section(if detail.is_session {
+                "Last message"
+            } else {
+                "Notes"
+            });
+            if detail.is_session {
+                let workspace = self.clone();
+                let message = reader_ui::message_widget(&detail.notes, move |href| {
+                    workspace.open_pr_link(href);
+                });
+                // Its long lines would ask for a wide panel.
+                let width = DETAIL_WIDTH - 2 * DETAIL_MARGIN;
+                section.append(
+                    &adw::Clamp::builder()
+                        .maximum_size(width)
+                        .tightening_threshold(width)
+                        .child(&message)
+                        .build(),
+                );
+            } else {
+                let text = wrapped(&detail.notes, &[]);
+                text.set_selectable(true);
+                section.append(&text);
+            }
             content.append(&section);
         }
         if !detail.description.is_empty() {
-            let section = section("Description");
+            let section = section(if detail.is_session {
+                "First prompt"
+            } else {
+                "Description"
+            });
             let text = wrapped(&detail.description, &[]);
             text.set_selectable(true);
             section.append(&text);
@@ -1831,7 +2048,7 @@ impl Workspace {
                 let board = read.board.as_ref();
                 (
                     board.is_some_and(|board| board.task(&id).is_some()),
-                    read.system.url(&id),
+                    read.system.as_ref().and_then(|system| system.url(&id)),
                 )
             };
             if has_card {
@@ -1875,12 +2092,13 @@ impl Workspace {
             let (root, prompt) = {
                 let state = workspace.board.state.borrow();
                 let boards = workspace.read_boards.borrow();
-                let Some(read) = boards.get(&state.root) else {
+                let read = boards.get(&state.root);
+                let Some(system) = read.and_then(|read| read.system.as_ref()) else {
                     return;
                 };
                 (
                     PathBuf::from(&state.root),
-                    start_prompt(&read.system, &id, &title),
+                    start_prompt(system, &id, &title),
                 )
             };
             button.set_sensitive(false);
@@ -1951,6 +2169,8 @@ fn standing(record: &SessionRecord, facts: QueueFacts) -> Standing {
     }
     if turn_end_ui::is_done(record, facts) {
         Standing::Finished
+    } else if record.always_on {
+        Standing::AlwaysOn
     } else {
         Standing::Rests
     }
@@ -2005,6 +2225,7 @@ fn standing_line(session: &TaskSession) -> String {
         Standing::Waits(None) => "waits on others".to_owned(),
         Standing::Finished => "done".to_owned(),
         Standing::Rests => "stopped".to_owned(),
+        Standing::AlwaysOn => "always on".to_owned(),
     };
     if session.is_parked {
         format!("parked, {standing}")
@@ -2025,18 +2246,59 @@ fn move_line(whose_move: &Move) -> Option<String> {
     }
 }
 
-/// The task a session works on: the one in its name, or else in its worktree's.
+/// The task a session works on: itself where the sessions are the tasks, and
+/// else the one in its name or in its worktree's.
 fn task_of_session<'a>(board: &'a Board, record: &SessionRecord) -> Option<&'a str> {
-    let worktree = record
-        .worktree_path
-        .as_ref()
-        // The project's own checkout is for all its tasks.
-        .filter(|path| Some(*path) != record.project_root.as_ref())
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy());
+    if let Some(task) = board.task(&record.id) {
+        return Some(&task.id);
+    }
     board
         .task_in_name(&record.name)
-        .or_else(|| board.task_in_name(worktree.as_deref()?))
+        .or_else(|| board.task_in_name(&worktree_name(record)?))
+}
+
+/// The name of the session's worktree; the project's own checkout has none.
+fn worktree_name(record: &SessionRecord) -> Option<std::borrow::Cow<'_, str>> {
+    let path = record.worktree_path.as_ref()?;
+    let is_own = Some(path) != record.project_root.as_ref();
+    Some(path.file_name().filter(|_| is_own)?.to_string_lossy())
+}
+
+/// The session that this one waits for, while it does.
+fn awaited_session(record: &SessionRecord, facts: QueueFacts) -> Option<String> {
+    let mark = if record.is_parked() {
+        record.turn_mark.as_ref().filter(|mark| mark.on_others)
+    } else if QueueGroup::of(record, facts) == QueueGroup::WaitingOnOthers {
+        queue_ui::standing_mark(record, facts)
+    } else {
+        None
+    };
+    mark?.report.as_ref()?.session_id.clone()
+}
+
+/// The project's agent sessions, in the order of the project list.
+fn project_agents<'a>(
+    sessions: &'a HashMap<String, SessionView>,
+    root: &str,
+) -> Vec<&'a SessionRecord> {
+    let mut records = sessions
+        .values()
+        .map(|session| &session.record)
+        .filter(|record| status_ui::is_agent(record.kind))
+        .filter(|record| {
+            let project = record.project_root.as_ref();
+            project.is_some_and(|project| project.to_string_lossy() == root)
+        })
+        .collect::<Vec<_>>();
+    records.sort_by_key(|record| record.position);
+    records
+}
+
+fn known_conversations(sessions: &HashMap<String, SessionView>) -> HashSet<String> {
+    sessions
+        .values()
+        .filter_map(|session| session.record.conversation_id.clone())
+        .collect()
 }
 
 /// The task a closed conversation was about: the one in its name or title, in
@@ -2064,7 +2326,7 @@ fn holds_up_line(count: usize) -> String {
     format!("holds up {count}")
 }
 
-fn has_board(root: &str) -> bool {
+fn has_ticket_system(root: &str) -> bool {
     TicketSystem::of_project(Path::new(root)).is_some()
 }
 

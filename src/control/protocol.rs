@@ -528,8 +528,8 @@ pub struct UiOpenFileParams {
     pub column: Option<u32>,
 }
 
-/// Shows the board of the ticket system that has this project's tasks, with one
-/// task opened when `taskId` names one.
+/// Shows the project's board, with one task opened when `taskId` names one. The
+/// tasks are those of its ticket system, or else its sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UiOpenBoardParams {

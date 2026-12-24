@@ -286,8 +286,8 @@ impl Workspace {
                 name,
                 settings,
                 pr_attention,
-                board,
-            }) => self.project_header(root, name, settings, pr_attention, board),
+                has_open_board,
+            }) => self.project_header(root, name, settings, pr_attention, has_open_board),
             Some(SidebarKey::Inactive { count, is_expanded }) => {
                 self.inactive_projects_header(count, is_expanded)
             }
@@ -361,7 +361,7 @@ impl Workspace {
                     &project.name,
                     settings,
                     self.project_pr_attention(&project.root),
-                    BoardLink::of(&project.root, visible_board.as_deref()),
+                    visible_board.as_deref() == Some(&*project.root),
                 ));
                 project_sessions.sort_by_key(|session| session.record.position);
                 for session in project_sessions {
@@ -612,7 +612,7 @@ impl Workspace {
         name: &str,
         settings: ProjectSettings,
         pr_attention: Option<usize>,
-        board: BoardLink,
+        has_open_board: bool,
     ) -> gtk::ListBoxRow {
         let row = gtk::ListBoxRow::new();
         row.set_selectable(false);
@@ -637,23 +637,17 @@ impl Workspace {
         collapse_label.set_hexpand(true);
         collapse_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         collapse_label.add_css_class("heading");
-        // With a board, the name opens that and only the arrow folds.
-        let fold = (board != BoardLink::None).then(|| {
-            let fold = gtk::Button::builder()
-                .child(&collapse_icon)
-                .tooltip_text(if settings.is_collapsed {
-                    "Show the sessions"
-                } else {
-                    "Hide the sessions"
-                })
-                .build();
-            fold.add_css_class("flat");
-            fold.add_css_class("project-fold");
-            fold
-        });
-        if fold.is_none() {
-            collapse_contents.append(&collapse_icon);
-        }
+        // The name opens the board, so only the arrow folds.
+        let fold = gtk::Button::builder()
+            .child(&collapse_icon)
+            .tooltip_text(if settings.is_collapsed {
+                "Show the sessions"
+            } else {
+                "Hide the sessions"
+            })
+            .build();
+        fold.add_css_class("flat");
+        fold.add_css_class("project-fold");
         collapse_contents.append(&collapse_label);
         if settings.is_pinned {
             let pinned = gtk::Image::from_icon_name("starred-symbolic");
@@ -668,33 +662,25 @@ impl Workspace {
         collapse.set_halign(gtk::Align::Fill);
         let collapse_workspace = self.clone();
         let collapse_root = root.to_owned();
-        let toggle = move |_: &gtk::Button| {
+        fold.connect_clicked(move |_| {
             collapse_workspace.set_project_collapsed(collapse_root.clone(), !settings.is_collapsed);
-        };
-        if let Some(fold) = &fold {
-            fold.connect_clicked(toggle);
-            content.append(fold);
-            collapse.set_tooltip_text(Some(&format!("Open the board\n{root}")));
-            let board_workspace = self.clone();
-            let board_root = root.to_owned();
-            collapse.connect_clicked(move |_| {
-                // Leave the click first: opening the board replaces this row.
-                let (workspace, root) = (board_workspace.clone(), board_root.clone());
-                glib::idle_add_local_once(move || workspace.open_board(&root));
-            });
-            if board == BoardLink::Open {
-                row.add_css_class("board-open");
-            }
-        } else {
-            collapse.set_tooltip_text(Some(root));
-            collapse.connect_clicked(toggle);
+        });
+        content.append(&fold);
+        collapse.set_tooltip_text(Some(&format!("Open the board\n{root}")));
+        let board_workspace = self.clone();
+        let board_root = root.to_owned();
+        collapse.connect_clicked(move |_| {
+            // Leave the click first: opening the board replaces this row.
+            let (workspace, root) = (board_workspace.clone(), board_root.clone());
+            glib::idle_add_local_once(move || workspace.open_board(&root));
+        });
+        if has_open_board {
+            row.add_css_class("board-open");
         }
         content.append(&collapse);
         let menu = gio::Menu::new();
         let surfaces = gio::Menu::new();
-        if board != BoardLink::None {
-            surfaces.append_item(&menus::targeted_item("Board", "win.project-board", root));
-        }
+        surfaces.append_item(&menus::targeted_item("Board", "win.project-board", root));
         surfaces.append_item(&menus::targeted_item(
             "Resume Recent Session…",
             "win.project-resume",
@@ -904,9 +890,8 @@ impl Workspace {
         row
     }
 
-    /// Opens the board of the project's ticket system; None when it has none.
-    pub(super) fn board_button(&self, root: &str) -> Option<gtk::Button> {
-        crate::board::TicketSystem::of_project(Path::new(root))?;
+    /// Opens the project's board.
+    pub(super) fn board_button(&self, root: &str) -> gtk::Button {
         let button = gtk::Button::builder()
             .icon_name("view-dual-symbolic")
             .valign(gtk::Align::Center)
@@ -916,7 +901,7 @@ impl Workspace {
         let workspace = self.clone();
         let root = root.to_owned();
         button.connect_clicked(move |_| workspace.open_board(&root));
-        Some(button)
+        button
     }
 
     /// Opens the launch dialog on the project.
@@ -1094,27 +1079,6 @@ fn project_name(path: &str) -> String {
         .to_owned()
 }
 
-/// Whether a project's name leads to a board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BoardLink {
-    None,
-    Closed,
-    /// The board is what the main area shows.
-    Open,
-}
-
-impl BoardLink {
-    fn of(root: &str, visible_board: Option<&str>) -> Self {
-        if crate::board::TicketSystem::of_project(Path::new(root)).is_none() {
-            Self::None
-        } else if visible_board == Some(root) {
-            Self::Open
-        } else {
-            Self::Closed
-        }
-    }
-}
-
 /// What one sidebar row shows, encoded as a string for the list model.
 enum SidebarKey<'a> {
     Project {
@@ -1123,7 +1087,8 @@ enum SidebarKey<'a> {
         settings: ProjectSettings,
         /// `None` hides the PR button.
         pr_attention: Option<usize>,
-        board: BoardLink,
+        /// The main area shows its board.
+        has_open_board: bool,
     },
     Session(&'a str),
     Other,
@@ -1152,7 +1117,7 @@ impl<'a> SidebarKey<'a> {
         name: &str,
         settings: ProjectSettings,
         pr_attention: Option<usize>,
-        board: BoardLink,
+        has_open_board: bool,
     ) -> String {
         format!(
             "project{KEY_SEPARATOR}{}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{root}{KEY_SEPARATOR}{name}",
@@ -1160,7 +1125,7 @@ impl<'a> SidebarKey<'a> {
             u8::from(settings.is_collapsed),
             u8::from(settings.remote_control),
             pr_attention.map_or_else(|| "-".to_owned(), |count| count.to_string()),
-            board as u8,
+            u8::from(has_open_board),
         )
     }
 
@@ -1218,11 +1183,7 @@ impl<'a> SidebarKey<'a> {
                 let is_collapsed = parts.next()? == "1";
                 let remote_control = parts.next()? == "1";
                 let pr_attention = parts.next()?.parse().ok();
-                let board = match parts.next()? {
-                    "1" => BoardLink::Closed,
-                    "2" => BoardLink::Open,
-                    _ => BoardLink::None,
-                };
+                let has_open_board = parts.next()? == "1";
                 Some(Self::Project {
                     root: parts.next()?,
                     name: parts.next()?,
@@ -1232,7 +1193,7 @@ impl<'a> SidebarKey<'a> {
                         remote_control,
                     },
                     pr_attention,
-                    board,
+                    has_open_board,
                 })
             }
             _ => None,
@@ -1263,8 +1224,7 @@ fn changed_range<'a>(current: &[String], wanted: &'a [String]) -> (usize, usize,
 #[cfg(test)]
 mod sidebar_tests {
     use super::{
-        BoardLink, ProjectSettings, QueueGroup, SessionRecord, SidebarKey, can_join_project,
-        changed_range,
+        ProjectSettings, QueueGroup, SessionRecord, SidebarKey, can_join_project, changed_range,
     };
     use std::path::{Path, PathBuf};
 
@@ -1334,14 +1294,14 @@ mod sidebar_tests {
                 remote_control: true,
             },
             Some(2),
-            BoardLink::Open,
+            true,
         );
         let Some(SidebarKey::Project {
             root,
             name,
             settings,
             pr_attention,
-            board,
+            has_open_board,
         }) = SidebarKey::parse(&key)
         else {
             panic!("project key did not parse");
@@ -1349,7 +1309,7 @@ mod sidebar_tests {
         assert_eq!((root, name), ("/work/agtk", "agtk"));
         assert!(settings.is_pinned && !settings.is_collapsed && settings.remote_control);
         assert_eq!(pr_attention, Some(2));
-        assert_eq!(board, BoardLink::Open);
+        assert!(has_open_board);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! A board belongs to a ticket system and a project points to one. Beads keeps
 //! its tasks in the project itself, so there the two are the same. Azure DevOps
 //! has the work of a whole team, so there the user chooses which epics show.
+//! A project without a ticket system has its agent sessions as tasks.
 //! agtk only reads the ticket system.
 
 use std::collections::{HashMap, HashSet};
@@ -10,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 mod azure_devops;
 mod beads;
+mod sessions;
 
 pub use azure_devops::AzureProject;
+pub use sessions::{SessionTask, Stage, of_sessions};
 
 /// On a card, the title of the task it waits for only has to be recognised.
 const NEED_TITLE_CHARS: usize = 44;
@@ -95,6 +98,8 @@ pub enum Standing {
     Finished,
     /// It ended its turn, was parked or has exited.
     Rests,
+    /// The same, but the user keeps it going, so it asks for nothing.
+    AlwaysOn,
 }
 
 /// Whose move a task is.
@@ -380,6 +385,9 @@ impl Board {
             _ if task.is_for_person => Move::Yours(String::new()),
             _ if standings.contains(&Standing::Finished) => {
                 Move::Yours("its agent is done".to_owned())
+            }
+            _ if standings.first() == Some(&Standing::AlwaysOn) => {
+                Move::Waiting("Always on".to_owned())
             }
             // The agent did something, and nobody has said yet what comes next.
             _ if !standings.is_empty() => Move::Yours("its agent has stopped".to_owned()),
