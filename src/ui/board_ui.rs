@@ -6,6 +6,7 @@ use crate::azure::PrAttention;
 use crate::board::{self, Board, Card, EpicChoice, Move, Standing, TicketSystem, shorten};
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderSession};
+use crate::workspace_tabs::WorkspaceTabId;
 use queue_ui::{QueueFacts, QueueGroup};
 
 pub(super) const BOARD_PAGE: &str = "board";
@@ -16,11 +17,17 @@ const COLUMN_WIDTH: i32 = 190;
 const DETAIL_WIDTH: i32 = 340;
 /// How often a board in view reads the ticket system again.
 const RELOAD_SECONDS: u64 = 60;
+/// The same for the ticket above a session, which is only there to glance at.
+const TICKET_RELOAD_SECONDS: u64 = 300;
 /// The agents' logs change less that matters here, and there are many.
 const PAST_RELOAD_SECONDS: u64 = 600;
 /// The epics the user chose per project, by the project's root.
 const CHOSEN_EPICS_PREFERENCE: &str = "boardEpics";
 type ChosenEpics = HashMap<String, Vec<String>>;
+/// The project whose board was opened last.
+const LAST_BOARD_PREFERENCE: &str = "lastBoard";
+/// The line on a ticket above its session; an agent's question can be long.
+const TICKET_LINE_CHARS: i32 = 60;
 /// The list of epics to choose from scrolls when it gets higher.
 const EPIC_LIST_HEIGHT: i32 = 420;
 /// Longer epic names would push the filters off the page.
@@ -111,6 +118,14 @@ struct TaskSession {
     is_parked: bool,
 }
 
+/// What is going on with the tasks of a project.
+struct BoardStandings {
+    sessions: HashMap<String, Vec<TaskSession>>,
+    questions: Vec<LooseQuestion>,
+    /// Those of the sessions and the pull requests, by task.
+    standings: HashMap<String, Vec<Standing>>,
+}
+
 /// A closed conversation about a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PastSession {
@@ -157,34 +172,169 @@ struct View {
     detail: Option<DetailView>,
 }
 
-#[derive(Default)]
-struct BoardState {
-    /// The project it was opened for.
-    root: String,
-    system: Option<TicketSystem>,
+/// What was read of a project's ticket system, for the board and for the
+/// tickets above the sessions, in every window.
+pub(super) struct ReadBoard {
+    system: TicketSystem,
     board: Option<Board>,
     error: Option<String>,
     is_loading: bool,
     /// What is being read is not what the board has to show any more.
     is_outdated: bool,
     loaded_at: Option<std::time::Instant>,
-    epic: Option<String>,
     /// The epics that the tasks were read for.
     chosen: Vec<String>,
+    past: HashMap<String, Vec<PastSession>>,
+    past_loaded_at: Option<std::time::Instant>,
+}
+
+impl ReadBoard {
+    fn new(system: TicketSystem) -> Self {
+        Self {
+            system,
+            board: None,
+            error: None,
+            is_loading: false,
+            is_outdated: false,
+            loaded_at: None,
+            chosen: Vec::new(),
+            past: HashMap::new(),
+            past_loaded_at: None,
+        }
+    }
+}
+
+/// By the project's root.
+pub(super) type ReadBoards = Rc<RefCell<HashMap<String, ReadBoard>>>;
+
+/// What one window shows of a board.
+#[derive(Default)]
+struct BoardState {
+    /// The project it was opened for.
+    root: String,
+    /// The tab whose place the board took.
+    came_from: Option<WorkspaceTabId>,
+    /// The session whose card has to open, until the tasks are read.
+    follows: Option<String>,
+    epic: Option<String>,
     filter: Option<Filter>,
     opened: Option<String>,
     /// It was opened from elsewhere than its card, which may be out of sight.
     is_lifted: bool,
     /// The columns that show all their cards.
     unfolded: BTreeSet<String>,
-    past: HashMap<String, Vec<PastSession>>,
-    past_loaded_at: Option<std::time::Instant>,
     drawn: Option<View>,
+}
+
+/// The ticket of the session in view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Ticket {
+    id: String,
+    title: String,
+    /// The title of its column.
+    state: String,
+    whose_move: Move,
+    holds_up: usize,
+}
+
+/// The bar above a session with its ticket.
+#[derive(Clone)]
+struct TicketBar {
+    bar: gtk::Box,
+    button: gtk::Button,
+    dot: gtk::Box,
+    id: gtk::Label,
+    title: gtk::Label,
+    state: gtk::Label,
+    line: gtk::Label,
+    holds_up: gtk::Label,
+    drawn: Rc<RefCell<Option<Ticket>>>,
+}
+
+impl TicketBar {
+    fn new() -> Self {
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("board-dot");
+        dot.set_valign(gtk::Align::Center);
+        let id = gtk::Label::new(None);
+        id.add_css_class("dim-label");
+        let title = gtk::Label::new(None);
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let state = gtk::Label::new(None);
+        state.add_css_class("board-system");
+        state.set_valign(gtk::Align::Center);
+        let line = gtk::Label::new(None);
+        line.add_css_class("board-move");
+        line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        line.set_max_width_chars(TICKET_LINE_CHARS);
+        let holds_up = gtk::Label::new(None);
+        holds_up.add_css_class("dim-label");
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        content.append(&dot);
+        for label in [&id, &title, &state, &line, &holds_up] {
+            content.append(label);
+        }
+        let button = gtk::Button::builder().child(&content).build();
+        button.add_css_class("flat");
+        button.add_css_class("board-link");
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        bar.add_css_class("toolbar");
+        bar.append(&button);
+        bar.set_visible(false);
+        Self {
+            bar,
+            button,
+            dot,
+            id,
+            title,
+            state,
+            line,
+            holds_up,
+            drawn: Rc::default(),
+        }
+    }
+
+    fn show(&self, ticket: Option<Ticket>) {
+        if *self.drawn.borrow() == ticket {
+            return;
+        }
+        if let Some(ticket) = &ticket {
+            let color = Filter::of(&ticket.whose_move).map(Filter::css_class);
+            for filter in Filter::ALL {
+                let class = filter.css_class();
+                set_class(&self.button, class, color == Some(class));
+            }
+            self.dot.set_visible(color.is_some());
+            self.id.set_text(&ticket.id);
+            self.title.set_text(&ticket.title);
+            self.state.set_text(&ticket.state);
+            let line = move_line(&ticket.whose_move);
+            self.line.set_text(line.as_deref().unwrap_or_default());
+            self.line.set_visible(line.is_some());
+            self.holds_up.set_text(&holds_up_line(ticket.holds_up));
+            self.holds_up.set_visible(ticket.holds_up > 0);
+            self.button.set_tooltip_text(Some(&format!(
+                "{}\n{}\nOpen it on the board",
+                ticket.title,
+                line.unwrap_or_else(|| ticket.state.clone())
+            )));
+        }
+        self.bar.set_visible(ticket.is_some());
+        self.drawn.replace(ticket);
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct BoardPage {
     pub(super) page: gtk::Box,
+    /// In the header above every session: shows the board, and leaves it again.
+    pub(super) toggle: gtk::ToggleButton,
+    ticket: TicketBar,
+    /// Where the button goes from a session whose project has no board.
+    last: Rc<RefCell<Option<String>>>,
+    /// The project's name, which opens the list of projects with a board.
+    projects: gtk::MenuButton,
     title: gtk::Label,
     system: gtk::Label,
     refresh: gtk::Button,
@@ -211,6 +361,20 @@ impl BoardPage {
         title.add_css_class("title-2");
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let projects = gtk::MenuButton::builder()
+            .child(&title)
+            .tooltip_text("Show the board of another project")
+            .valign(gtk::Align::Center)
+            .build();
+        projects.add_css_class("flat");
+        let toggle_content = adw::ButtonContent::builder()
+            .icon_name("view-dual-symbolic")
+            .label("Board")
+            .build();
+        let toggle = gtk::ToggleButton::builder()
+            .child(&toggle_content)
+            .visible(false)
+            .build();
         let system = gtk::Label::new(None);
         system.add_css_class("board-system");
         system.set_valign(gtk::Align::Center);
@@ -262,7 +426,7 @@ impl BoardPage {
         });
 
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        heading.append(&title);
+        heading.append(&projects);
         heading.append(&system);
         heading.append(&refresh);
         heading.append(&spinner);
@@ -319,6 +483,10 @@ impl BoardPage {
         page.append(&detail);
         Self {
             page,
+            toggle,
+            ticket: TicketBar::new(),
+            last: Rc::default(),
+            projects,
             title,
             system,
             refresh,
@@ -338,15 +506,46 @@ impl BoardPage {
             state: Rc::default(),
         }
     }
+
+    /// The bar with the ticket of the session in view.
+    pub(super) fn ticket_bar(&self) -> &gtk::Box {
+        &self.ticket.bar
+    }
 }
 
 impl Workspace {
     pub(super) fn install_board(&self) {
         let board = &self.board;
         let workspace = self.clone();
+        board
+            .toggle
+            .connect_clicked(move |_| workspace.toggle_board());
+        let workspace = self.clone();
+        board
+            .ticket
+            .button
+            .connect_clicked(move |_| workspace.toggle_board());
+        let workspace = self.clone();
+        board.projects.set_create_popup_func(move |button| {
+            button.set_menu_model(Some(&workspace.boards_menu()))
+        });
+        let workspace = self.clone();
+        self.stack.connect_visible_child_name_notify(move |_| {
+            // The page changes halfway through other work, but before the next
+            // frame the controls have to be right.
+            let workspace = workspace.clone();
+            glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
+                workspace.refresh_board_controls();
+                glib::ControlFlow::Break
+            });
+        });
+        let workspace = self.clone();
         board.refresh.connect_clicked(move |_| {
-            workspace.board.state.borrow_mut().past_loaded_at = None;
-            workspace.load_board();
+            let root = workspace.board.state.borrow().root.clone();
+            if let Some(read) = workspace.read_boards.borrow_mut().get_mut(&root) {
+                read.past_loaded_at = None;
+            }
+            workspace.load_board(&root);
         });
         let workspace = self.clone();
         board.epics.connect_selected_notify(move |epics| {
@@ -399,17 +598,14 @@ impl Workspace {
             if !workspace.is_open() {
                 return glib::ControlFlow::Break;
             }
-            if workspace.board_is_visible() && workspace.window.is_active() {
-                let is_old = workspace
-                    .board
-                    .state
-                    .borrow()
-                    .loaded_at
-                    .is_none_or(|at| at.elapsed().as_secs() >= RELOAD_SECONDS);
-                if is_old {
-                    workspace.load_board();
+            if workspace.window.is_active() {
+                if let Some(root) = workspace.visible_board() {
+                    workspace.load_old_board(&root, RELOAD_SECONDS);
+                    workspace.render_board();
+                } else if let Some(root) = workspace.selected_project() {
+                    workspace.load_old_board(&root, TICKET_RELOAD_SECONDS);
                 }
-                workspace.render_board();
+                workspace.refresh_board_controls();
             }
             glib::ControlFlow::Continue
         });
@@ -425,8 +621,151 @@ impl Workspace {
             .then(|| self.board.state.borrow().root.clone())
     }
 
+    /// The project of the session that is selected.
+    fn selected_project(&self) -> Option<String> {
+        let id = self.selected_session_id()?;
+        let sessions = self.sessions.borrow();
+        let root = sessions.get(&id)?.record.project_root.as_ref()?;
+        Some(root.to_string_lossy().into_owned())
+    }
+
+    /// The projects with a board, in the order of the sidebar.
+    fn board_projects(&self) -> Vec<crate::control::ProjectSummary> {
+        let mut projects = self.project_summaries();
+        projects.retain(|project| has_board(&project.root));
+        projects
+    }
+
+    /// The menu of the board's title, with the board of each project.
+    fn boards_menu(&self) -> gio::Menu {
+        let menu = gio::Menu::new();
+        for project in self.board_projects() {
+            let name = project.name.replace('_', "__");
+            menu.append_item(&menus::targeted_item(
+                &name,
+                "win.project-board",
+                &project.root,
+            ));
+        }
+        menu
+    }
+
+    /// The project whose board the button in the header shows: that of the
+    /// selected session, or else the one looked at last.
+    fn board_target(&self) -> Option<String> {
+        self.selected_project()
+            .filter(|root| has_board(root))
+            .or_else(|| {
+                let last = self.board.last.borrow().clone();
+                last.filter(|root| has_board(root))
+            })
+            .or_else(|| Some(self.board_projects().into_iter().next()?.root))
+    }
+
+    /// Shows the board with the card of the selected session, or leaves it.
+    pub(super) fn toggle_board(&self) {
+        if self.board_is_visible() {
+            self.leave_board();
+        } else if let Some(root) = self.board_target() {
+            let is_own = self.selected_project().as_deref() == Some(&*root);
+            self.show_board(&root, self.selected_session_id().filter(|_| is_own));
+        } else {
+            self.show_error("No project has a ticket system that agtk can read");
+        }
+        // The click set the button already, also when nothing happened.
+        self.refresh_board_controls();
+    }
+
+    /// Goes back to the tab whose place the board took.
+    fn leave_board(&self) {
+        let before = self.board.state.borrow_mut().came_from.take();
+        let before = before.filter(|tab| {
+            let tabs = self.workspace_tabs.borrow();
+            tabs.active_context()
+                .is_some_and(|context| tabs.context_tabs(context).contains(tab))
+        });
+        let selected = || self.selected_session_id().map(WorkspaceTabId::Session);
+        self.show_tab_after_close(before.or_else(selected));
+        // The session's row stands out again.
+        self.window_rebuild_sidebar();
+    }
+
+    /// Follows what the main area shows: the button in the header, and the
+    /// ticket of the session in view.
+    pub(super) fn refresh_board_controls(&self) {
+        let toggle = &self.board.toggle;
+        let is_open = self.board_is_visible();
+        toggle.set_active(is_open);
+        let target = self.visible_board().or_else(|| self.board_target());
+        toggle.set_visible(target.is_some());
+        if let Some(root) = target {
+            let key = shortcuts_ui::accelerator_label(
+                self.shortcuts.borrow().binding(ShortcutAction::ShowBoard),
+            );
+            let what = if is_open { "Leave" } else { "Show" };
+            toggle.set_tooltip_text(Some(&format!(
+                "{what} the board of {} ({key})",
+                project_name(&root)
+            )));
+        }
+        self.board.ticket.show(self.ticket_in_view());
+    }
+
+    /// Reads the tasks for the ticket above the session that came into view.
+    pub(super) fn load_ticket(&self) {
+        if let Some(root) = self.selected_project() {
+            self.load_old_board(&root, TICKET_RELOAD_SECONDS);
+        }
+        self.refresh_board_controls();
+    }
+
+    fn ticket_in_view(&self) -> Option<Ticket> {
+        let id = self
+            .selected_session_id()
+            .filter(|id| self.stack.visible_child_name().as_deref() == Some(id))?;
+        let root = self.selected_project()?;
+        let boards = self.read_boards.borrow();
+        let board = boards.get(&root)?.board.as_ref()?;
+        let sessions = self.sessions.borrow();
+        let task = board.task(task_of_session(board, &sessions.get(&id)?.record)?)?;
+        let standings = self.board_standings(board, &root).standings;
+        let own = standings.get(&task.id).map_or(&[][..], Vec::as_slice);
+        Some(Ticket {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            state: column_title(board, task).clone(),
+            whose_move: board.whose_move(task, own),
+            holds_up: board.holds_up(&task.id),
+        })
+    }
+
+    /// Reads which board the button goes to when a session has none.
+    pub(super) fn load_last_board(&self) {
+        let Some(store) = self.store.borrow().clone() else {
+            return;
+        };
+        self.run_io(
+            move || store.preference(LAST_BOARD_PREFERENCE),
+            |workspace, result| {
+                // Without it the button goes to the first project with a board.
+                let last = result.ok().flatten();
+                let last = last.and_then(|root| root.as_str().map(str::to_owned));
+                if workspace.board.last.borrow().is_none() {
+                    workspace.board.last.replace(last);
+                }
+                workspace.refresh_board_controls();
+            },
+        );
+    }
+
     /// Shows the board of the project's ticket system in the main area.
     pub(super) fn open_board(&self, root: &str) {
+        self.show_board(root, None);
+    }
+
+    /// The card of `session` opens with it. A session without a task closes
+    /// the card that was open.
+    fn show_board(&self, root: &str, session: Option<String>) {
         let Some(system) = TicketSystem::of_project(Path::new(root)) else {
             self.show_error("This project has no ticket system that agtk can read");
             return;
@@ -437,9 +776,18 @@ impl Workspace {
             viewer.save_view_state();
             viewer.clear();
         }
+        let came_from = if self.board_is_visible() {
+            self.board.state.borrow_mut().came_from.take()
+        } else {
+            self.workspace_tabs.borrow().visible_tab().cloned()
+        };
         let is_other = self.board.state.borrow().root != root;
         if is_other {
             self.board.title.set_text(&project_name(root));
+            let has_others = self.board_projects().len() > 1;
+            self.board.projects.set_always_show_arrow(has_others);
+            self.board.projects.set_can_target(has_others);
+            self.board.projects.set_focusable(has_others);
             self.board.system.set_text(system.name());
             self.board.choose_epics.popdown();
             self.board
@@ -447,10 +795,21 @@ impl Workspace {
                 .set_visible(system.has_epic_choice());
             self.board.state.replace(BoardState {
                 root: root.to_owned(),
-                system: Some(system),
                 ..BoardState::default()
             });
-            self.show_epics();
+        }
+        {
+            let mut state = self.board.state.borrow_mut();
+            state.came_from = came_from;
+            state.follows = session;
+        }
+        self.read_boards
+            .borrow_mut()
+            .entry(root.to_owned())
+            .or_insert_with(|| ReadBoard::new(system));
+        let last = Some(root.to_owned());
+        if self.board.last.replace(last.clone()) != last {
+            self.save_preference(LAST_BOARD_PREFERENCE, serde_json::json!(root));
         }
         self.stack.set_visible_child_name(BOARD_PAGE);
         self.workspace_tabs.borrow_mut().show_no_tab();
@@ -465,9 +824,35 @@ impl Workspace {
         // No session is in view, so no row stands out.
         self.list.unselect_all();
         self.window_rebuild_sidebar();
+        self.show_epics();
+        self.open_followed_card();
         self.render_board();
         self.board.refresh.grab_focus();
-        self.load_board();
+        self.load_board(root);
+    }
+
+    /// Opens the card of the session the user came from, once the tasks are read.
+    fn open_followed_card(&self) {
+        let task = {
+            let state = self.board.state.borrow();
+            let boards = self.read_boards.borrow();
+            let board = boards.get(&state.root).and_then(|read| read.board.as_ref());
+            let (Some(session), Some(board)) = (&state.follows, board) else {
+                return;
+            };
+            let sessions = self.sessions.borrow();
+            sessions
+                .get(session)
+                .and_then(|session| task_of_session(board, &session.record))
+                .map(str::to_owned)
+        };
+        let mut state = self.board.state.borrow_mut();
+        state.follows = None;
+        state.is_lifted = task.is_some();
+        if state.opened != task {
+            state.opened = task;
+            self.board.detail.vadjustment().set_value(0.0);
+        }
     }
 
     pub(super) fn open_board_control(
@@ -494,6 +879,40 @@ impl Workspace {
             id,
             serde_json::json!({ "projectRoot": params.project_root }),
         ));
+    }
+
+    /// The button and the ticket above a session, as UI inspection lists them.
+    pub(super) fn board_control_nodes(&self) -> Vec<UiNode> {
+        let toggle = &self.board.toggle;
+        let ticket = &self.board.ticket;
+        let label = ticket.drawn.borrow().as_ref().map(|ticket| {
+            let line = move_line(&ticket.whose_move).unwrap_or_default();
+            format!(
+                "{} {} | {} | {line} | {}",
+                ticket.id, ticket.title, ticket.state, ticket.holds_up
+            )
+        });
+        let node = |id: &str, button: &gtk::Button, label, is_selected| UiNode {
+            id: id.to_owned(),
+            role: "button".to_owned(),
+            label,
+            is_visible: button.is_visible(),
+            is_enabled: button.is_sensitive(),
+            is_selected,
+            bounds: widget_bounds(button, &self.window),
+            children: Vec::new(),
+        };
+        let tooltip = toggle.tooltip_text().map(String::from);
+        let mut nodes = vec![node(
+            "board-toggle",
+            toggle.upcast_ref(),
+            tooltip,
+            toggle.is_active(),
+        )];
+        if label.is_some() {
+            nodes.push(node("ticket", &ticket.button, label, false));
+        }
+        nodes
     }
 
     /// The board as UI inspection lists it: a node per column with its cards.
@@ -571,19 +990,39 @@ impl Workspace {
         nodes
     }
 
-    /// Reads the ticket system off the GTK thread, then the agents' logs for
-    /// the closed sessions about its tasks.
-    fn load_board(&self) {
-        let (root, system) = {
-            let mut state = self.board.state.borrow_mut();
-            let Some(system) = state.system.clone().filter(|_| !state.is_loading) else {
-                return;
-            };
-            state.is_loading = true;
-            (state.root.clone(), system)
+    /// Reads a project's tasks when that is this long ago or never happened.
+    fn load_old_board(&self, root: &str, seconds: u64) {
+        let is_old = self
+            .read_boards
+            .borrow()
+            .get(root)
+            .and_then(|read| read.loaded_at)
+            .is_none_or(|at| at.elapsed().as_secs() >= seconds);
+        if is_old {
+            self.load_board(root);
+        }
+    }
+
+    /// Reads the project's ticket system, if it has one, off the GTK thread.
+    fn load_board(&self, root: &str) {
+        let Some(system) = TicketSystem::of_project(Path::new(root)) else {
+            return;
         };
-        self.board.spinner.set_visible(true);
+        {
+            let mut boards = self.read_boards.borrow_mut();
+            let read = boards
+                .entry(root.to_owned())
+                .or_insert_with(|| ReadBoard::new(system.clone()));
+            if read.is_loading {
+                return;
+            }
+            read.is_loading = true;
+        }
+        self.board
+            .spinner
+            .set_visible(self.board.state.borrow().root == root);
         let store = self.store.borrow().clone();
+        let root = root.to_owned();
         let read_root = root.clone();
         self.run_on(
             &self.board_io,
@@ -599,51 +1038,57 @@ impl Workspace {
                 Ok((board, chosen))
             },
             move |workspace, result| {
-                workspace.board.spinner.set_visible(false);
                 {
-                    let mut state = workspace.board.state.borrow_mut();
-                    // Another project's board took its place meanwhile.
-                    if state.root != root {
+                    let mut boards = workspace.read_boards.borrow_mut();
+                    let Some(read) = boards.get_mut(&root) else {
+                        return;
+                    };
+                    read.is_loading = false;
+                    if std::mem::take(&mut read.is_outdated) {
+                        drop(boards);
+                        workspace.load_board(&root);
                         return;
                     }
-                    state.is_loading = false;
-                    if std::mem::take(&mut state.is_outdated) {
-                        drop(state);
-                        workspace.load_board();
-                        return;
-                    }
-                    state.loaded_at = Some(std::time::Instant::now());
+                    read.loaded_at = Some(std::time::Instant::now());
                     match result {
                         Ok((board, chosen)) => {
-                            state.error = None;
-                            state.board = Some(board);
-                            state.chosen = chosen;
+                            read.error = None;
+                            read.board = Some(board);
+                            read.chosen = chosen;
                         }
-                        Err(error) => state.error = Some(error.to_string()),
+                        Err(error) => read.error = Some(error.to_string()),
                     }
                 }
-                workspace.show_epics();
-                workspace.render_board();
-                workspace.load_past_sessions(root);
+                for window in workspace.all_windows() {
+                    if window.visible_board().as_ref() == Some(&root) {
+                        window.show_epics();
+                        window.open_followed_card();
+                        window.render_board();
+                        window.load_past_sessions(&root);
+                    }
+                    window.refresh_board_controls();
+                }
             },
         );
     }
 
     /// Fills the list of epics to choose from, each time it opens.
     fn load_epic_choices(&self) {
-        let (root, system, chosen) = {
-            let state = self.board.state.borrow();
-            let Some(system) = state.system.clone() else {
-                return;
-            };
-            (state.root.clone(), system, state.chosen.clone())
+        let root = self.board.state.borrow().root.clone();
+        let Some((system, chosen)) = self
+            .read_boards
+            .borrow()
+            .get(&root)
+            .map(|read| (read.system.clone(), read.chosen.clone()))
+        else {
+            return;
         };
         let list = &self.board.epic_choices;
         clear(list);
         list.append(&epic_note("Reading the epics…"));
         self.run_on(
             &self.board_io,
-            move || Ok(system.epic_choices(&chosen)?),
+            move || Ok((system.epic_choices(&chosen)?, chosen)),
             move |workspace, result| {
                 if workspace.board.state.borrow().root != root {
                     return;
@@ -651,22 +1096,21 @@ impl Workspace {
                 let list = &workspace.board.epic_choices;
                 clear(list);
                 match result {
-                    Ok(choices) if choices.is_empty() => {
+                    Ok((choices, _)) if choices.is_empty() => {
                         list.append(&epic_note("No epic has open tasks"));
                     }
-                    Ok(choices) => workspace.fill_epic_choices(&choices),
+                    Ok((choices, chosen)) => workspace.fill_epic_choices(&choices, &chosen),
                     Err(error) => list.append(&epic_note(&error.to_string())),
                 }
             },
         );
     }
 
-    fn fill_epic_choices(&self, choices: &[EpicChoice]) {
+    fn fill_epic_choices(&self, choices: &[EpicChoice], chosen: &[String]) {
         let list = &self.board.epic_choices;
         list.append(&epic_note(
             "All tasks of these epics. Your tasks outside them are under Other work.",
         ));
-        let chosen = self.board.state.borrow().chosen.clone();
         for choice in choices {
             let title = gtk::Label::new(Some(&choice.title));
             title.set_xalign(0.0);
@@ -697,55 +1141,61 @@ impl Workspace {
             return;
         };
         let root = self.board.state.borrow().root.clone();
+        let saved_root = root.clone();
         let id = id.to_owned();
         self.run_io(
             move || {
                 let mut all =
                     store.preference_or_default::<ChosenEpics>(CHOSEN_EPICS_PREFERENCE)?;
-                let chosen = all.entry(root).or_default();
+                let chosen = all.entry(saved_root).or_default();
                 chosen.retain(|chosen| *chosen != id);
                 if is_chosen {
                     chosen.push(id);
                 }
                 store.set_preference(CHOSEN_EPICS_PREFERENCE, &serde_json::to_value(all)?)
             },
-            |workspace, result| {
+            move |workspace, result| {
                 if let Err(error) = result {
                     workspace.show_error(&format!("Could not save the choice of epics: {error}"));
                     return;
                 }
-                let mut state = workspace.board.state.borrow_mut();
-                // The tasks being read now are those of the choice before.
-                state.is_outdated = state.is_loading;
-                drop(state);
-                workspace.load_board();
+                if let Some(read) = workspace.read_boards.borrow_mut().get_mut(&root) {
+                    // The tasks being read now are those of the choice before.
+                    read.is_outdated = read.is_loading;
+                }
+                workspace.load_board(&root);
             },
         );
     }
 
-    fn load_past_sessions(&self, root: String) {
+    /// Finds the closed sessions about the tasks in the agents' logs.
+    fn load_past_sessions(&self, root: &str) {
         {
-            let mut state = self.board.state.borrow_mut();
-            let is_recent = state
+            let mut boards = self.read_boards.borrow_mut();
+            let Some(read) = boards.get_mut(root) else {
+                return;
+            };
+            let is_recent = read
                 .past_loaded_at
                 .is_some_and(|at| at.elapsed().as_secs() < PAST_RELOAD_SECONDS);
-            if state.board.is_none() || is_recent {
+            if read.board.is_none() || is_recent {
                 return;
             }
-            state.past_loaded_at = Some(std::time::Instant::now());
+            read.past_loaded_at = Some(std::time::Instant::now());
         }
         let discovery = self.provider_discovery();
+        let root = root.to_owned();
         self.run_slow(
             move || discovery.discover(now_millis(), &BTreeSet::new()),
             move |workspace, result| {
                 // The board works without them, and Resume Session shows the error.
                 let Ok(sessions) = result else { return };
                 {
-                    let mut state = workspace.board.state.borrow_mut();
-                    if state.root != root {
+                    let mut boards = workspace.read_boards.borrow_mut();
+                    let Some(read) = boards.get_mut(&root) else {
                         return;
-                    }
-                    let Some(board) = &state.board else { return };
+                    };
+                    let Some(board) = &read.board else { return };
                     let mut past = HashMap::<String, Vec<PastSession>>::new();
                     for session in sessions {
                         let name = workspace.agent_title(&session);
@@ -761,9 +1211,13 @@ impl Workspace {
                     for sessions in past.values_mut() {
                         sessions.sort_by_key(|session| std::cmp::Reverse(session.last_seen_at));
                     }
-                    state.past = past;
+                    read.past = past;
                 }
-                workspace.render_board();
+                for window in workspace.all_windows() {
+                    if window.visible_board().as_ref() == Some(&root) {
+                        window.render_board();
+                    }
+                }
             },
         );
     }
@@ -773,13 +1227,15 @@ impl Workspace {
         let board = &self.board;
         let (names, ids, selected) = {
             let mut state = board.state.borrow_mut();
+            let boards = self.read_boards.borrow();
+            let read = boards.get(&state.root).and_then(|read| read.board.as_ref());
             let mut names = vec!["All epics".to_owned()];
             let mut ids = vec![None];
-            let finished = match &state.board {
+            let finished = match read {
                 Some(board) if board.has_testing() => "built",
                 _ => "done",
             };
-            for epic in state.board.iter().flat_map(|board| &board.epics) {
+            for epic in read.iter().flat_map(|board| &board.epics) {
                 names.push(format!(
                     "{} ({} of {} {finished})",
                     shorten(&epic.title, EPIC_NAME_CHARS),
@@ -789,7 +1245,7 @@ impl Workspace {
                 ids.push(Some(epic.id.clone()));
             }
             let selected = ids.iter().position(|id| *id == state.epic).unwrap_or(0);
-            if state.board.is_some() && selected == 0 {
+            if read.is_some() && selected == 0 {
                 state.epic = None;
             }
             (names, ids, selected)
@@ -805,10 +1261,17 @@ impl Workspace {
 
     /// Draws the board when anything on it changed.
     fn render_board(&self) {
-        let view = {
+        let (view, warning) = {
             let state = self.board.state.borrow();
-            let Some(board) = &state.board else {
-                let (title, description) = match &state.error {
+            let boards = self.read_boards.borrow();
+            let read = boards.get(&state.root);
+            self.board
+                .spinner
+                .set_visible(read.is_some_and(|read| read.is_loading));
+            let error = read.and_then(|read| read.error.as_ref());
+            let Some((read, board)) = read.and_then(|read| Some((read, read.board.as_ref()?)))
+            else {
+                let (title, description) = match error {
                     Some(error) => ("Could Not Read the Tasks", error.clone()),
                     None => ("Reading Tasks…", String::new()),
                 };
@@ -821,16 +1284,10 @@ impl Workspace {
                 clear(&self.board.questions);
                 return;
             };
-            self.board_view(board, &state)
+            // An old board is better than none, but it has to say that it is old.
+            let warning = error.map(|error| format!("Read the tasks again\n{error}"));
+            (self.board_view(read, board, &state), warning)
         };
-        // An old board is better than none, but it has to say that it is old.
-        let warning = self
-            .board
-            .state
-            .borrow()
-            .error
-            .as_ref()
-            .map(|error| format!("Read the tasks again\n{error}"));
         set_class(&self.board.refresh, "error", warning.is_some());
         self.board
             .refresh
@@ -843,18 +1300,12 @@ impl Workspace {
         self.board.state.borrow_mut().drawn = Some(view);
     }
 
-    fn board_view(&self, board: &Board, state: &BoardState) -> View {
-        let (sessions, questions) = self.board_sessions(board, &state.root);
-        let mut standings = sessions
-            .iter()
-            .map(|(task, sessions)| {
-                let standings = sessions.iter().map(|session| session.standing.clone());
-                (task.clone(), standings.collect())
-            })
-            .collect::<HashMap<_, Vec<_>>>();
-        for (task, standing) in self.pull_request_standings(board, &state.root) {
-            standings.entry(task).or_default().push(standing);
-        }
+    fn board_view(&self, read: &ReadBoard, board: &Board, state: &BoardState) -> View {
+        let BoardStandings {
+            sessions,
+            questions,
+            standings,
+        } = self.board_standings(board, &state.root);
         let opened = state.opened.as_deref().and_then(|id| board.task(id));
         // Without neighbours there is nothing to tell apart.
         let has_linked = opened.is_some_and(|opened| {
@@ -911,7 +1362,7 @@ impl Workspace {
             let whose_move =
                 board.whose_move(task, standings.get(&task.id).map_or(&[][..], Vec::as_slice));
             let known = self.known_conversations();
-            let past = state
+            let past = read
                 .past
                 .get(&task.id)
                 .into_iter()
@@ -929,9 +1380,10 @@ impl Workspace {
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(" · "),
-                link: state.system.as_ref().and_then(|system| {
-                    Some((system.url(&task.id)?, format!("Open in {}", system.name())))
-                }),
+                link: read
+                    .system
+                    .url(&task.id)
+                    .map(|url| (url, format!("Open in {}", read.system.name()))),
                 description: task.description.trim().to_owned(),
                 notes: task.notes.trim().to_owned(),
                 before: task
@@ -989,12 +1441,8 @@ impl Workspace {
             .collect()
     }
 
-    /// The project's sessions by task, and the questions of those without one.
-    fn board_sessions(
-        &self,
-        board: &Board,
-        root: &str,
-    ) -> (HashMap<String, Vec<TaskSession>>, Vec<LooseQuestion>) {
+    /// What the project's sessions and pull requests say about its tasks.
+    fn board_standings(&self, board: &Board, root: &str) -> BoardStandings {
         let facts = self.queue_facts();
         let sessions = self.sessions.borrow();
         let mut records = sessions
@@ -1013,16 +1461,7 @@ impl Workspace {
         let mut questions = Vec::new();
         for record in records {
             let standing = standing(record, facts.get(&record.id).copied().unwrap_or_default());
-            let worktree = record
-                .worktree_path
-                .as_ref()
-                .filter(|path| path.to_string_lossy() != root)
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy());
-            let task = board
-                .task_in_name(&record.name)
-                .or_else(|| board.task_in_name(worktree.as_deref()?));
-            if let Some(task) = task {
+            if let Some(task) = task_of_session(board, record) {
                 by_task
                     .entry(task.to_owned())
                     .or_default()
@@ -1040,7 +1479,21 @@ impl Workspace {
                 });
             }
         }
-        (by_task, questions)
+        let mut standings = by_task
+            .iter()
+            .map(|(task, sessions)| {
+                let standings = sessions.iter().map(|session| session.standing.clone());
+                (task.clone(), standings.collect())
+            })
+            .collect::<HashMap<_, Vec<_>>>();
+        for (task, standing) in self.pull_request_standings(board, root) {
+            standings.entry(task).or_default().push(standing);
+        }
+        BoardStandings {
+            sessions: by_task,
+            questions,
+            standings,
+        }
     }
 
     /// What the user's own open pull requests say about the tasks they are for.
@@ -1075,6 +1528,13 @@ impl Workspace {
         for question in &view.questions {
             board.questions.append(&self.board_question(question));
         }
+        let opened = view.detail.as_ref().map(|detail| detail.id.as_str());
+        // Only when the card opens: after that the user scrolls.
+        let is_new = {
+            let state = board.state.borrow();
+            let before = state.drawn.as_ref().and_then(|view| view.detail.as_ref());
+            opened != before.map(|detail| detail.id.as_str())
+        };
         let scrolled = scroll_positions(&board.columns);
         clear(&board.columns);
         for column in &view.columns {
@@ -1085,6 +1545,18 @@ impl Workspace {
                 glib::idle_add_local_once(move || scroll.vadjustment().set_value(position));
             }
             board.columns.append(&widget);
+            let has_opened = || {
+                let mut cards = column.cards.iter();
+                cards.any(|card| Some(card.card.id.as_str()) == opened)
+            };
+            if is_new && has_opened() {
+                let viewport = board.columns.parent().and_downcast::<gtk::Viewport>();
+                glib::idle_add_local_once(move || {
+                    if let Some(viewport) = viewport {
+                        viewport.scroll_to(&widget, None);
+                    }
+                });
+            }
         }
         clear(&board.detail_content);
         if let Some(detail) = &view.detail {
@@ -1181,7 +1653,7 @@ impl Workspace {
         }
         if card.holds_up > 0 {
             content.append(&wrapped(
-                &format!("holds up {}", card.holds_up),
+                &holds_up_line(card.holds_up),
                 &["caption", "dim-label"],
             ));
         }
@@ -1213,6 +1685,7 @@ impl Workspace {
             let mut state = self.board.state.borrow_mut();
             state.opened = id;
             state.is_lifted = is_lifted;
+            state.follows = None;
         }
         self.board.detail.vadjustment().set_value(0.0);
         // Leave the card's click before the cards are replaced.
@@ -1351,10 +1824,14 @@ impl Workspace {
             // An epic has no card, and neither has a task outside the board.
             let (has_card, url) = {
                 let state = workspace.board.state.borrow();
-                let board = state.board.as_ref();
+                let boards = workspace.read_boards.borrow();
+                let Some(read) = boards.get(&state.root) else {
+                    return;
+                };
+                let board = read.board.as_ref();
                 (
                     board.is_some_and(|board| board.task(&id).is_some()),
-                    state.system.as_ref().and_then(|system| system.url(&id)),
+                    read.system.url(&id),
                 )
             };
             if has_card {
@@ -1397,10 +1874,13 @@ impl Workspace {
         button.connect_clicked(move |button| {
             let (root, prompt) = {
                 let state = workspace.board.state.borrow();
-                let Some(system) = &state.system else { return };
+                let boards = workspace.read_boards.borrow();
+                let Some(read) = boards.get(&state.root) else {
+                    return;
+                };
                 (
                     PathBuf::from(&state.root),
-                    start_prompt(system, &id, &title),
+                    start_prompt(&read.system, &id, &title),
                 )
             };
             button.set_sensitive(false);
@@ -1545,6 +2025,20 @@ fn move_line(whose_move: &Move) -> Option<String> {
     }
 }
 
+/// The task a session works on: the one in its name, or else in its worktree's.
+fn task_of_session<'a>(board: &'a Board, record: &SessionRecord) -> Option<&'a str> {
+    let worktree = record
+        .worktree_path
+        .as_ref()
+        // The project's own checkout is for all its tasks.
+        .filter(|path| Some(*path) != record.project_root.as_ref())
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy());
+    board
+        .task_in_name(&record.name)
+        .or_else(|| board.task_in_name(worktree.as_deref()?))
+}
+
 /// The task a closed conversation was about: the one in its name or title, in
 /// its worktree or branch, or else the first one its first prompt names.
 fn task_of_past<'a>(board: &'a Board, name: &str, session: &ProviderSession) -> Option<&'a str> {
@@ -1564,6 +2058,14 @@ fn task_of_past<'a>(board: &'a Board, name: &str, session: &ProviderSession) -> 
     .into_iter()
     .flatten()
     .find_map(|text| board.task_in_name(text))
+}
+
+fn holds_up_line(count: usize) -> String {
+    format!("holds up {count}")
+}
+
+fn has_board(root: &str) -> bool {
+    TicketSystem::of_project(Path::new(root)).is_some()
 }
 
 fn project_name(root: &str) -> String {

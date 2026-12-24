@@ -893,6 +893,7 @@ impl Workspace {
                                 diff_pane_node,
                                 changes_sidebar_node,
                             ]);
+                            children.extend(self.board_control_nodes());
                             children
                         },
                     },

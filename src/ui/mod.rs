@@ -128,6 +128,7 @@ struct Workspace {
     stack: gtk::Stack,
     /// The tasks of one project, in the stack next to the sessions.
     board: board_ui::BoardPage,
+    read_boards: board_ui::ReadBoards,
     center_tabs: gtk::Box,
     workspace_tabs: Rc<RefCell<crate::workspace_tabs::WorkspaceTabs>>,
     diff_page: gtk::Box,
@@ -321,6 +322,7 @@ struct SharedState {
     slow_io: IoWorker,
     azure_io: IoWorker,
     board_io: IoWorker,
+    read_boards: board_ui::ReadBoards,
     pr_poll_io: IoWorker,
     pr_polls: Rc<Cell<usize>>,
     pr_polled_at: Rc<Cell<Option<std::time::Instant>>>,
@@ -376,6 +378,7 @@ impl SharedState {
             slow_io: IoWorker::default(),
             azure_io: IoWorker::default(),
             board_io: IoWorker::default(),
+            read_boards: Rc::default(),
             pr_poll_io: IoWorker::default(),
             pr_polls: Rc::default(),
             pr_polled_at: Rc::default(),
@@ -426,6 +429,7 @@ impl SharedState {
             slow_io: workspace.slow_io.clone(),
             azure_io: workspace.azure_io.clone(),
             board_io: workspace.board_io.clone(),
+            read_boards: workspace.read_boards.clone(),
             pr_poll_io: workspace.pr_poll_io.clone(),
             pr_polls: workspace.pr_polls.clone(),
             pr_polled_at: workspace.pr_polled_at.clone(),
@@ -807,6 +811,7 @@ fn build_window(shared: SharedState) -> Workspace {
 
     let main_pane = adw::ToolbarView::new();
     main_pane.add_top_bar(&tabs_bar);
+    main_pane.add_top_bar(board.ticket_bar());
     main_pane.add_top_bar(&context_pr);
     let center_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     center_content.append(&stack);
@@ -889,6 +894,7 @@ fn build_window(shared: SharedState) -> Workspace {
         .tooltip_text("Toggle sidebar")
         .build();
     tabs_bar.pack_start(&sidebar_toggle);
+    tabs_bar.pack_start(&board.toggle);
     let toggled_sidebar = sidebar_panel.clone();
     sidebar_toggle.connect_clicked(move |_| {
         toggled_sidebar.set_visible(!toggled_sidebar.is_visible());
@@ -972,6 +978,7 @@ fn build_window(shared: SharedState) -> Workspace {
         slow_io: shared.slow_io,
         azure_io: shared.azure_io,
         board_io: shared.board_io,
+        read_boards: shared.read_boards,
         pr_poll_io: shared.pr_poll_io,
         pr_polls: shared.pr_polls,
         pr_polled_at: shared.pr_polled_at,

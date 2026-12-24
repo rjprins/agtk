@@ -78,6 +78,7 @@ impl Workspace {
         }
         self.session_context_bar.set_visible(true);
         self.context_pr.set_visible(true);
+        self.load_ticket();
         self.search_bar.set_search_mode(false);
         self.refresh_content_title();
         // A narrow window lays the right sidebar over the main area, which

@@ -73,6 +73,9 @@ impl Workspace {
                 workspace.show_error("No project is available for pull requests");
             }
         });
+        self.add_action("show-board", true, |workspace| {
+            workspace.toggle_board();
+        });
         self.add_action("claude-model-preset", true, |workspace| {
             workspace.open_or_cycle_claude_presets();
         });

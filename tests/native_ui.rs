@@ -536,13 +536,8 @@ fn the_board_shows_the_chosen_epics_of_azure_devops_and_the_users_other_work() {
     });
 }
 
-#[test]
-#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
-fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
-    let app = App::new();
-    let project = app.directory.path().join("shop");
-    std::fs::create_dir_all(project.join(".beads")).unwrap();
-    let project = project.canonicalize().unwrap();
+/// Answers the board's questions about beads from a file.
+fn write_fake_bd(app: &App) {
     let fake_bd = app.directory.path().join("fake-bd");
     // Fails without --readonly: agtk may not change the tasks.
     std::fs::write(
@@ -551,10 +546,118 @@ fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
     )
     .unwrap();
     std::fs::set_permissions(&fake_bd, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let issue = |id: &str, title: &str, status: &str, needs: &[&str]| {
-        json!({"id":id,"title":title,"status":status,"priority":1,"issue_type":"task",
-            "dependencies":needs.iter().map(|need| json!({"depends_on_id":need,"type":"blocks"})).collect::<Vec<_>>()})
+}
+
+/// A task as beads lists it.
+fn issue(id: &str, title: &str, status: &str, needs: &[&str]) -> Value {
+    json!({"id":id,"title":title,"status":status,"priority":1,"issue_type":"task",
+        "dependencies":needs.iter().map(|need| json!({"depends_on_id":need,"type":"blocks"})).collect::<Vec<_>>()})
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_board_button_opens_the_ticket_of_the_session_and_goes_back() {
+    let app = App::new();
+    let here = app.directory.path().canonicalize().unwrap();
+    let project = here.join("shop");
+    let second = here.join("bakery");
+    for project in [&project, &second] {
+        std::fs::create_dir_all(project.join(".beads")).unwrap();
+    }
+    write_fake_bd(&app);
+    std::fs::write(
+        here.join("bd-issues.json"),
+        json!([
+            issue("sh-1", "Choose a style", "review", &[]),
+            issue("sh-2", "Build the shop", "open", &["sh-1"]),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let node = |id: &str| find_node(&app.request("ui.inspect", json!({}))["root"], id).cloned();
+    let wait = |what: &str, is_right: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !is_right() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {:?} {:?}",
+                node("ticket"),
+                node("board-toggle")
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
     };
+    let is_open = || node("board-toggle").is_some_and(|toggle| toggle["isSelected"] == true);
+    let create = |name: &str, project: Option<&std::path::PathBuf>| {
+        let cwd = project.unwrap_or(&here);
+        let session = app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":cwd,"projectRoot":project,"name":name}),
+        );
+        session["id"].as_str().unwrap().to_owned()
+    };
+
+    let styling = create("sh-1 style", Some(&project));
+    app.request("session.select", json!({"sessionId":styling}));
+    wait("the ticket above its session", &|| {
+        node("ticket").is_some_and(|ticket| {
+            let label = ticket["label"].as_str().unwrap();
+            label.starts_with("sh-1 Choose a style | Review | ") && label.ends_with(" | 1")
+        })
+    });
+    assert!(!is_open());
+
+    app.activate_action("show-board");
+    wait("the board with the session's card open", &|| {
+        node("board-detail").is_some_and(|detail| detail["label"] == "Choose a style")
+    });
+    assert!(is_open() && node("ticket").is_none());
+    app.activate_action("show-board");
+    wait("the session again", &|| {
+        !is_open() && node("ticket").is_some()
+    });
+    assert_eq!(
+        app.request("app.get_state", json!({}))["selectedSessionId"],
+        styling
+    );
+    assert_eq!(node("terminal-pane").unwrap()["isVisible"], true);
+
+    // A session without a ticket opens the board and no card.
+    let manager = create("manager", Some(&project));
+    app.request("session.select", json!({"sessionId":manager}));
+    assert!(node("ticket").is_none());
+    app.activate_action("show-board");
+    wait("the board without a card", &|| {
+        node("board").is_some() && node("board-detail").is_none()
+    });
+
+    // The board's title leads to the other boards, and the button still back.
+    app.activate_target_action("project-board", second.to_str().unwrap());
+    wait("the other board", &|| {
+        node("board").is_some_and(|board| board["label"] == second.to_str().unwrap())
+    });
+    app.activate_action("show-board");
+    wait("the session the user came from", &|| {
+        node("terminal-pane").is_some_and(|pane| pane["isVisible"] == true)
+    });
+
+    // Outside a project with a board the button goes to the last one.
+    let notes = create("notes", None);
+    app.request("session.select", json!({"sessionId":notes}));
+    app.activate_action("show-board");
+    wait("the last board", &|| {
+        node("board").is_some_and(|board| board["label"] == second.to_str().unwrap())
+    });
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_board_shows_the_tasks_and_follows_the_sessions_on_them() {
+    let app = App::new();
+    let project = app.directory.path().join("shop");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    let project = project.canonicalize().unwrap();
+    write_fake_bd(&app);
     let write_issues = |issues: Value| {
         std::fs::write(
             app.directory.path().join("bd-issues.json"),

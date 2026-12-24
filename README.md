@@ -227,7 +227,9 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 The board shows the tasks of a project's ticket system in the main area. agtk only reads the tasks; you and your agents change them where they are kept. A project has a board when it keeps its tasks in [beads](https://github.com/steveyegge/beads), so with a `.beads` directory, or when its `origin` is a repository in Azure DevOps.
 
-- Click the project's name in the project list. The arrow before it still shows or hides its sessions. From the Queue view, open the Start menu and click the board button on the project's row. Select a session to leave the board.
+- Click Board above the session, next to the sidebar button, or press `Ctrl+Shift+B`. It shows the board of the session's project, with the session's task open. Click it again to go back to where you were. From a session whose project has no board it shows the board you looked at last.
+- Click the project's name above the board to go to the board of another project. In the project list, clicking a project's name opens its board too; the arrow before it still shows or hides its sessions.
+- A session that works on a task has a bar at the top with that task: its title, its state, whose move it is and how much it holds up. Click the bar to open the task on the board.
 - The columns are the states of the ticket system, including the project's own, such as review. Epics have no card. Choose one above the board to see only its tasks.
 - Azure DevOps has the work of a whole team, so there you choose what shows. Click Choose Epics and tick the epics you want: the board has everyone's tickets in them. Your own tickets outside those epics are under Other work, the finished ones for two weeks. Before you choose, the board has only your own tickets.
 - The color of a card says whose move it is, and the line under the title why:
@@ -240,7 +242,7 @@ The board shows the tasks of a project's ticket system in the main area. agtk on
 - Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. For Azure DevOps it has a button that opens the ticket in the browser. The cards before and after it get an outline. Click the card again or press Escape to close it.
 - A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
 - A question from an agent of the project that belongs to no task stands above the board.
-- agtk reads the tasks again every minute while the board is in view, and when you click the refresh button.
+- agtk reads the tasks again every minute while the board is in view, and when you click the refresh button. For the bar above a session it reads them every five minutes, and only while that session's project has a board and agtk's window has the focus.
 - From the command line, `agtkctl ui board PROJECT_ROOT` opens the board, with a task's ID after it to open that card. An agent uses the MCP tool `open_board`.
 
 ### Reader view
@@ -389,6 +391,7 @@ These work while the terminal has focus. Change them under Keyboard Shortcuts in
 | Back to last visited session | `Ctrl+Shift+L` |
 | Resume a closed agent session | `Ctrl+Shift+R` |
 | Reopen PR list | `Alt+Shift+P` |
+| Show or leave the board | `Ctrl+Shift+B` |
 | Switch Claude model preset | `Ctrl+Shift+M` |
 | Switch Claude between reader and terminal | `Ctrl+Shift+T` |
 | Copy or paste | `Ctrl+Shift+C` or `Ctrl+Shift+V` |

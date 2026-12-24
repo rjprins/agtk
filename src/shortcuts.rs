@@ -16,6 +16,7 @@ pub enum ShortcutAction {
     LastSession,
     ResumeSession,
     ReopenPrList,
+    ShowBoard,
     ClaudeModelPreset,
     ToggleReader,
     IncreaseFontSize,
@@ -24,7 +25,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::LaunchInProject,
         Self::CloseSession,
         Self::ToggleSidebar,
@@ -34,6 +35,7 @@ impl ShortcutAction {
         Self::LastSession,
         Self::ResumeSession,
         Self::ReopenPrList,
+        Self::ShowBoard,
         Self::ClaudeModelPreset,
         Self::ToggleReader,
         Self::IncreaseFontSize,
@@ -52,6 +54,7 @@ impl ShortcutAction {
             Self::LastSession => "last-session",
             Self::ResumeSession => "resume-session",
             Self::ReopenPrList => "reopen-pr-list",
+            Self::ShowBoard => "show-board",
             Self::ClaudeModelPreset => "claude-model-preset",
             Self::ToggleReader => "toggle-reader",
             Self::IncreaseFontSize => "increase-font-size",
@@ -71,6 +74,7 @@ impl ShortcutAction {
             Self::LastSession => "Back to last visited session",
             Self::ResumeSession => "Resume a closed agent session",
             Self::ReopenPrList => "Reopen PR list",
+            Self::ShowBoard => "Show or leave the board",
             Self::ClaudeModelPreset => "Switch Claude model",
             Self::ToggleReader => "Switch Claude between reader and terminal",
             Self::IncreaseFontSize => "Increase UI and terminal font size",
@@ -90,6 +94,7 @@ impl ShortcutAction {
             Self::LastSession => "<Control><Shift>l",
             Self::ResumeSession => "<Control><Shift>r",
             Self::ReopenPrList => "<Alt><Shift>p",
+            Self::ShowBoard => "<Control><Shift>b",
             Self::ClaudeModelPreset => "<Control><Shift>m",
             Self::ToggleReader => "<Control><Shift>t",
             Self::IncreaseFontSize => "<Control>plus",
@@ -110,6 +115,7 @@ impl ShortcutAction {
                 | Self::LastSession
                 | Self::ResumeSession
                 | Self::ReopenPrList
+                | Self::ShowBoard
                 | Self::ClaudeModelPreset
                 | Self::ToggleReader
                 | Self::IncreaseFontSize

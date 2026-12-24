@@ -417,6 +417,7 @@ impl Workspace {
             self.suppress_session_activation.set(false);
         }
         self.refresh_launch_project_choices();
+        self.refresh_board_controls();
         if self.has_unchecked_projects(&roots) {
             self.poll_pull_requests();
         }

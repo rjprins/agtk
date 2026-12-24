@@ -69,6 +69,22 @@ out: the tasks are in a ticket system already.
 16. Dependencies are the Predecessor links in Azure DevOps, not a list in agtk or in
     the user's notes. Then there is one place for them, and colleagues see them too.
 
+## Getting to the board
+
+Added on 2026-12-24, after a first day of use. The user keeps the sidebar on the
+Queue view, where the board was three clicks away, and the project list was too
+full of sessions to go through for it.
+
+17. The way to the board is a button in the header above every session, always in the
+    same place. The same button goes back, so a look at the board costs two clicks.
+18. The board opens with the ticket of the session the user came from, and what comes
+    before and after it. A session without a ticket opens the board and no card.
+19. A session whose project has no board still has the button. It goes to the board
+    looked at last, and the board's title leads to the others.
+20. A session shows its ticket in a bar of its own, with the words and the color of its
+    card. agtk reads the ticket system for it every five minutes, not every minute as
+    for the board: the bar is there to glance at.
+
 ## Not decided
 
 The queue still lists sessions. Whether it should list tasks, and how to say "not
