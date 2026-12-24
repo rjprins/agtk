@@ -2225,7 +2225,8 @@ fn an_unselected_session_reports_its_current_screen() {
         "session.send_input",
         json!({"sessionId":id,"text":"seq 1000 1100","appendEnter":true}),
     );
-    let text = app.wait_text(id, "1100");
+    // Not the last number: that is in the typed command too.
+    let text = app.wait_text(id, "1099");
     assert!(text.contains("1095"), "{text}");
     assert!(!text.contains("1010"), "{text}");
 }
