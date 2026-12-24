@@ -2875,6 +2875,72 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn news_from_agtk_does_not_answer_an_open_question() {
+    let app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let id_of = |session: Value| session["id"].as_str().unwrap().to_owned();
+    let manager = id_of(app.request("session.create", json!({"kind":"claude","name":"manager"})));
+    let from = |origin: &str, method: &str, params: Value| match app.request_body_from(
+        Some(origin),
+        method,
+        params,
+    ) {
+        ResponseBody::Success(result) => result,
+        body => panic!("{method}: {body:?}"),
+    };
+    let worker = id_of(from(
+        &manager,
+        "session.create",
+        json!({"kind":"claude","name":"worker"}),
+    ));
+    for id in [&manager, &worker] {
+        app.request("session.set_state", json!({"sessionId":id,"state":"idle"}));
+    }
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":manager,"outcome":"question","question":"May PR 7 open?"}),
+    );
+    from(
+        &worker,
+        "session.message_manager",
+        json!({"text":"PR 8 is ready"}),
+    );
+    let heard = || {
+        app.request("session.get_text", json!({"sessionId":manager,"lines":400}))["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !heard().contains("GOT[> PR 8 is ready]") {
+        assert!(Instant::now() < deadline, "no news in {}", heard());
+        thread::sleep(Duration::from_millis(100));
+    }
+    let question = || {
+        app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == manager.as_str())
+            .unwrap()["openQuestion"]["text"]
+            .clone()
+    };
+    assert_eq!(question(), "May PR 7 open?");
+    // An agent that supervises it can still answer.
+    app.request(
+        "session.send_input",
+        json!({"sessionId":manager,"text":"Yes, open it"}),
+    );
+    assert_eq!(question(), Value::Null);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn what_the_user_types_into_an_agent_does_not_wake_its_manager() {
     use glib::variant::ToVariant;
 
