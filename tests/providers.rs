@@ -616,6 +616,62 @@ fn what_an_agent_answers_agtk_is_not_its_last_message() {
 }
 
 #[test]
+fn a_question_leads_to_the_message_it_was_asked_in() {
+    let fixture = tempfile::tempdir().unwrap();
+    let claude = fixture.path().join("claude");
+    fs::create_dir_all(claude.join("projects/demo")).unwrap();
+    let entry = |role: &str, minute: u32, text: &str| {
+        serde_json::json!({
+            "type":role,
+            "timestamp":format!("2026-12-22T08:{minute:02}:00.000Z"),
+            "message":{"role":role,"content":[{"type":"text","text":text}]}
+        })
+    };
+    let entries = [
+        entry("user", 0, "Start"),
+        entry("assistant", 1, "It works. **Shall I `merge` it?**"),
+        entry("user", 10, "How are the notes?"),
+        entry("assistant", 11, "I am looking."),
+        entry(
+            "assistant",
+            12,
+            "Two notes are ready. I need your view on both.",
+        ),
+        entry("user", 20, "Later"),
+        entry("assistant", 21, "Fine."),
+    ];
+    fs::write(
+        claude.join("projects/demo/asked.jsonl"),
+        entries.map(|entry| format!("{entry}\n")).concat(),
+    )
+    .unwrap();
+    let discovery = ProviderDiscovery::new(
+        DiscoveryRoots {
+            claude_config_dir: claude.clone(),
+            codex_home_dir: fixture.path().join("codex"),
+        },
+        50,
+        90 * 24 * 60 * 60 * 1_000,
+    );
+    let start = 1797926400000_u64; // 2026-12-22 08:00 UTC
+    let asked = |id: &str, question: &str, minute: u64| {
+        discovery
+            .message_that_asked(AgentProvider::Claude, id, question, start + minute * 60_000)
+            .unwrap()
+    };
+    let merge = asked("asked", "Shall I merge it?", 1);
+    assert_eq!(merge.as_deref(), Some("It works. **Shall I `merge` it?**"));
+    // agtk cut it off.
+    assert_eq!(asked("asked", "Shall I …", 1), merge);
+    // The agent worded it apart: the last message of that turn.
+    assert_eq!(
+        asked("asked", "Which note first?", 11).as_deref(),
+        Some("Two notes are ready. I need your view on both.")
+    );
+    assert_eq!(asked("missing", "Shall I merge it?", 1), None);
+}
+
+#[test]
 fn the_last_turn_pairs_the_answer_with_its_prompt() {
     let fixture = tempfile::tempdir().unwrap();
     let claude = fixture.path().join("claude");

@@ -214,6 +214,58 @@ pub(super) fn last_turn(path: &Path) -> PersistResult<Option<Turn>> {
     }))
 }
 
+/// The message in which the agent asked `question` around `at`, without its bold
+/// and code marks: the one that has it, or else the last one of that turn, as an
+/// agent words the question apart when it reports one.
+pub(super) fn message_that_asked(
+    path: &Path,
+    question: &str,
+    at: u64,
+) -> PersistResult<Option<String>> {
+    let content = read_tail(path, u64::MAX)?;
+    // agtk cuts a long one off.
+    let question = question.trim_end_matches('…').trim_end();
+    let mut last_of_turn = None;
+    for line in content.text.lines().rev() {
+        let Ok(Value::Object(entry)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if is_report_request(&entry) {
+            last_of_turn = None;
+            continue;
+        }
+        if ["isSidechain", "isMeta", "isCompactSummary"]
+            .iter()
+            .any(|flag| entry.get(*flag).and_then(Value::as_bool) == Some(true))
+        {
+            continue;
+        }
+        let Some((role, text)) = message(&entry) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() || (role == ConversationRole::User && skip_user_text(text)) {
+            continue;
+        }
+        if role == ConversationRole::Assistant {
+            if text.replace("**", "").replace('`', "").contains(question) {
+                return Ok(Some(text.to_owned()));
+            }
+            last_of_turn.get_or_insert_with(|| text.to_owned());
+            continue;
+        }
+        let sent_at = entry
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|stamp| parse_utc_millis(stamp.as_bytes()));
+        if sent_at.is_some_and(|sent_at| sent_at <= at) {
+            return Ok(last_of_turn);
+        }
+        last_of_turn = None;
+    }
+    Ok(None)
+}
+
 /// Who sent the prompt with this id, or `None` while the log does not have it.
 pub(super) fn prompt_origin(path: &Path, prompt_id: &str) -> PersistResult<Option<PromptOrigin>> {
     let content = read_tail(path, LAST_MESSAGE_TAIL_BYTES)?;

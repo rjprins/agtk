@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::codex::codex_session_meta;
 use super::conversation::{
-    conversation_messages, jsonl_entries, last_agent_message, last_turn, prompt_origin, read_tail,
-    recent_mutated_paths, string_field, validate_provider_session_id,
+    conversation_messages, jsonl_entries, last_agent_message, last_turn, message_that_asked,
+    prompt_origin, read_tail, recent_mutated_paths, string_field, validate_provider_session_id,
 };
 use super::facts::{LogFacts, read_log_facts, session_from_facts};
 use super::{
@@ -188,6 +188,20 @@ impl ProviderDiscovery {
     pub fn last_turn(&self, provider: AgentProvider, id: &str) -> PersistResult<Option<Turn>> {
         match self.log_path(provider, id)? {
             Some(path) => last_turn(&path),
+            None => Ok(None),
+        }
+    }
+
+    /// The message in which the agent asked `question`, around `at`.
+    pub fn message_that_asked(
+        &self,
+        provider: AgentProvider,
+        id: &str,
+        question: &str,
+        at: u64,
+    ) -> PersistResult<Option<String>> {
+        match self.log_path(provider, id)? {
+            Some(path) => message_that_asked(&path, question, at),
             None => Ok(None),
         }
     }

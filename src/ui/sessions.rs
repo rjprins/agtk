@@ -582,6 +582,7 @@ impl Workspace {
                     }
                     workspace.backfill_waiting_since();
                     workspace.backfill_parked_questions();
+                    workspace.backfill_ask_context();
                 }
                 Err(error) => workspace.show_error(&format!("Could not load workspace: {error}")),
             },

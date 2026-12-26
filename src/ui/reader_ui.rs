@@ -1123,7 +1123,7 @@ impl Reader {
     }
 
     /// Goes to the end, and keeps up with it from there.
-    fn scroll_to_bottom(&self) {
+    pub(super) fn scroll_to_bottom(&self) {
         self.0.arrived.set(false);
         self.0.held.set(false);
         self.0.keeping_up.set(true);

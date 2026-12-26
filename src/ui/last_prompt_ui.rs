@@ -16,8 +16,9 @@ impl Workspace {
         });
         // Keystrokes are a guess: cursor motion and completions are invisible
         // here. Once an agent hook has reported, the hook delivers the prompt.
-        // What agtk sends on its own passes here too, and answers nothing.
-        if sender != PromptSender::Agtk {
+        // What agtk sends on its own passes here too, and answers nothing. An
+        // answer from the box of an ask has closed that one.
+        if matches!(sender, PromptSender::User | PromptSender::Control) {
             self.note_typed_answer(id, &input);
         }
         if !hooked {

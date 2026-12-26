@@ -4,22 +4,29 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use super::pr_news_ui::{has_rested, takes_answer};
 use super::queue_ui::QueueFacts;
+use super::turn_end_ui::{PromptSender, lacks_context};
 use super::*;
-use crate::ask::{self, Ask, AskChange, open_asks};
+use crate::ask::{self, Ask, AskChange, open_asks, unanswered};
 use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
 use crate::persist::now_millis;
+use crate::providers::AgentProvider;
 
 /// A longer context scrolls, so the conversation keeps most of the window.
 const MAX_CONTEXT_HEIGHT: i32 = 320;
+const MAX_ANSWER_HEIGHT: i32 = 160;
 const MAX_WAITING_NAMES: usize = 4;
 
 /// The open asks whose turn is over. While the turn that asked goes on, the
-/// agent is still writing about it.
+/// agent is still writing about it. One with an answer on its way is back only
+/// when the agent has stopped, as nothing brings the answer there then.
 fn asked(record: &SessionRecord) -> impl Iterator<Item = &Ask> {
     let works = matches!(record.state, SessionState::Busy | SessionState::Running);
+    let has_stopped = record.state == SessionState::Exited;
     let since = status_ui::state_since(record);
     open_asks(&record.asks)
+        .filter(move |ask| ask.answer.is_none() || has_stopped)
         .filter(move |ask| !(works && (ask.at >= since || ask.replied_at.is_some())))
 }
 
@@ -135,6 +142,15 @@ struct AskPanel {
     answered: gtk::Button,
     scrolled: gtk::ScrolledWindow,
     context: gtk::Box,
+    /// The user hid the context.
+    is_folded: Rc<Cell<bool>>,
+    /// Where the user answers, with its button.
+    answer_row: gtk::Box,
+    answer: gtk::TextView,
+    send: gtk::Button,
+    /// What the user typed and did not send, by ask. That keeps its ID when its
+    /// session starts again.
+    drafts: Rc<RefCell<HashMap<String, String>>>,
     drawn: Rc<RefCell<Option<Face>>>,
 }
 
@@ -220,21 +236,24 @@ impl AskPanel {
             .max_content_height(MAX_CONTEXT_HEIGHT)
             .child(&context)
             .build();
-        let folded = scrolled.clone();
+        let is_folded = Rc::new(Cell::new(false));
+        let (folded, is_hidden) = (scrolled.clone(), is_folded.clone());
         fold.connect_clicked(move |fold| {
-            let is_open = !gtk::prelude::WidgetExt::is_visible(&folded);
-            folded.set_visible(is_open);
-            fold.set_icon_name(if is_open {
-                "pan-down-symbolic"
-            } else {
+            is_hidden.set(!is_hidden.get());
+            folded.set_visible(!is_hidden.get());
+            fold.set_icon_name(if is_hidden.get() {
                 "pan-end-symbolic"
+            } else {
+                "pan-down-symbolic"
             });
         });
+        let (answer_row, answer, send) = answer_box();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
         root.add_css_class("ask-panel");
         root.set_visible(false);
         root.append(&header);
         root.append(&scrolled);
+        root.append(&answer_row);
         Self {
             root,
             fold,
@@ -248,9 +267,91 @@ impl AskPanel {
             answered,
             scrolled,
             context,
+            is_folded,
+            answer_row,
+            answer,
+            send,
+            drafts: Rc::default(),
             drawn: Rc::default(),
         }
     }
+
+    fn answer_text(&self) -> String {
+        let buffer = self.answer.buffer();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .into()
+    }
+
+    /// Another ask shows, so what the user typed for that one comes back.
+    fn load_draft(&self) {
+        let draft = {
+            let drawn = self.drawn.borrow();
+            let Some(face) = drawn.as_ref() else {
+                return;
+            };
+            let drafts = self.drafts.borrow();
+            // The answer to an agent that stopped before it got there.
+            drafts
+                .get(&face.ask.id)
+                .or(face.ask.answer.as_ref())
+                .cloned()
+        };
+        self.answer
+            .buffer()
+            .set_text(draft.as_deref().unwrap_or_default());
+        self.answer_row.set_sensitive(true);
+    }
+}
+
+/// A box to type an answer in, and the button that sends it.
+fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Button) {
+    let answer = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .accepts_tab(false)
+        .top_margin(7)
+        .bottom_margin(7)
+        .left_margin(10)
+        .right_margin(10)
+        .build();
+    answer.add_css_class("reader-composer");
+    answer.update_property(&[gtk::accessible::Property::Label("Answer")]);
+    emacs_keys::install(&answer);
+    let hint = gtk::Label::new(Some("Answer here: Enter sends, Shift+Enter adds a line"));
+    hint.add_css_class("dim-label");
+    hint.set_halign(gtk::Align::Start);
+    hint.set_valign(gtk::Align::Start);
+    hint.set_margin_start(12);
+    hint.set_margin_top(7);
+    hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    hint.set_can_target(false);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(MAX_ANSWER_HEIGHT)
+        .child(&answer)
+        .build();
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&scrolled));
+    overlay.add_overlay(&hint);
+    overlay.set_hexpand(true);
+    overlay.add_css_class("reader-composer-frame");
+    let send = gtk::Button::builder()
+        .label("Send")
+        .tooltip_text("Send this answer to the agent, and close the ask")
+        .valign(gtk::Align::End)
+        .sensitive(false)
+        .build();
+    let can_send = send.clone();
+    answer.buffer().connect_changed(move |buffer| {
+        hint.set_visible(buffer.char_count() == 0);
+        can_send.set_sensitive(buffer.char_count() > 0);
+    });
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("ask-answer");
+    row.append(&overlay);
+    row.append(&send);
+    (row, answer, send)
 }
 
 /// A named part of the context.
@@ -314,6 +415,43 @@ impl Workspace {
                 workspace.choose_ask_day(button, &session, &ask);
             }
         });
+        let workspace = self.clone();
+        panel
+            .send
+            .connect_clicked(move |_| workspace.submit_answer());
+        let (drafts, drawn) = (panel.drafts.clone(), panel.drawn.clone());
+        panel.answer.buffer().connect_changed(move |buffer| {
+            let drawn = drawn.borrow();
+            let Some(face) = drawn.as_ref() else {
+                return;
+            };
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+            let mut drafts = drafts.borrow_mut();
+            if text.is_empty() {
+                drafts.remove(&face.ask.id);
+            } else {
+                drafts.insert(face.ask.id.clone(), text.into());
+            }
+        });
+        // An input method uses Enter itself while it composes.
+        let composing = Rc::new(Cell::new(false));
+        let preedit = composing.clone();
+        panel
+            .answer
+            .connect_preedit_changed(move |_, text| preedit.set(!text.is_empty()));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let workspace = self.clone();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let is_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            let is_plain = !modifiers.intersects(gtk::accelerator_get_default_mod_mask());
+            if !is_enter || !is_plain || composing.get() {
+                return glib::Propagation::Proceed;
+            }
+            workspace.submit_answer();
+            glib::Propagation::Stop
+        });
+        panel.answer.add_controller(keys);
         self.add_target_action("ask-answered", |workspace, target| {
             if let Some((session, ask)) = parse_target(target) {
                 workspace.close_ask(&session, &ask);
@@ -474,12 +612,171 @@ impl Workspace {
         self.save_agent_news();
     }
 
+    /// Sends what the user typed in the panel as the answer to its ask.
+    fn submit_answer(&self) {
+        let panel = &self.asks.panel;
+        let text = panel.answer_text();
+        let text = text.trim();
+        if text.is_empty() || !panel.answer_row.is_sensitive() {
+            return;
+        }
+        if let Some((session, ask)) = self.asks.drawn_key() {
+            self.answer_ask(&session, &ask, text);
+        }
+    }
+
+    /// Sends the user's answer to the agent that asked. An agent that cannot
+    /// take it now gets it later, and one that has stopped starts again for it.
+    fn answer_ask(&self, id: &str, ask_id: &str, text: &str) {
+        let target = self.sessions.borrow().get(id).map(|session| {
+            let record = session.record.clone();
+            (record, takes_answer(session))
+        });
+        let Some((mut record, takes_it)) = target else {
+            return;
+        };
+        if takes_it {
+            self.asks.panel.drafts.borrow_mut().remove(ask_id);
+            self.send_answer(id, ask_id, text);
+            if !self.has_user_asks(id) {
+                self.advance_after_input(id);
+            }
+            return;
+        }
+        let has_stopped = record.state == SessionState::Exited;
+        let can_start =
+            record.conversation_id.is_some() && AgentProvider::from_kind(record.kind).is_some();
+        if has_stopped && !can_start {
+            self.show_error("This agent has stopped, and agtk cannot start it again");
+            return;
+        }
+        let Some(ask) = record.asks.iter_mut().find(|ask| ask.id == ask_id) else {
+            return;
+        };
+        ask.answer = Some(text.to_owned());
+        let name = record.name.clone();
+        self.save_turn(record);
+        self.asks.panel.drafts.borrow_mut().remove(ask_id);
+        if has_stopped {
+            // Until the session that takes its place is there: not twice.
+            self.asks.panel.answer_row.set_sensitive(false);
+            self.resume_exited_session(id);
+        }
+        self.refresh_asks_of(id);
+        self.overlay.add_toast(plain_toast(&if has_stopped {
+            format!("Starting {name} again to give it your answer")
+        } else {
+            format!("{name} gets your answer as soon as it can take it")
+        }));
+    }
+
+    /// Closes the ask and types the answer into its session.
+    fn send_answer(&self, id: &str, ask_id: &str, text: &str) {
+        let Some((mut record, ask)) = self.find_ask(id, ask_id) else {
+            return;
+        };
+        // Before the agent hears it, so that it is told which one this closed.
+        ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis());
+        self.save_turn(record);
+        self.send_session_input(id, &ask.answer_prompt(text), true, PromptSender::Answer);
+        if let Some(session) = self.sessions.borrow().get(id)
+            && let Some(reader) = &session.reader
+        {
+            reader.scroll_to_bottom();
+        }
+        self.refresh_asks_of(id);
+    }
+
+    /// Sends the answers that waited for their agent, one per turn.
+    pub(super) fn deliver_answers(&self) {
+        let now = now_millis();
+        let ready = self
+            .sessions
+            .borrow()
+            .values()
+            .filter_map(|session| {
+                let record = &session.record;
+                let ask = open_asks(&record.asks).find(|ask| ask.answer.is_some())?;
+                // One that has just started may not read what is typed yet.
+                (has_rested(record, now) && takes_answer(session)).then_some(())?;
+                Some((record.id.clone(), ask.id.clone(), ask.answer.clone()?))
+            })
+            .collect::<Vec<_>>();
+        for (id, ask_id, answer) in ready {
+            self.send_answer(&id, &ask_id, &answer);
+        }
+    }
+
+    /// An ask of the session came or went.
+    fn refresh_asks_of(&self, id: &str) {
+        self.show_park_state(id);
+        self.refresh_queue();
+        for window in self.all_windows() {
+            window.refresh_ask_panel();
+        }
+    }
+
+    /// Looks up the messages behind the asks that say nothing but their
+    /// question, such as those from before agtk kept the context.
+    pub(super) fn backfill_ask_context(&self) {
+        let bare = {
+            let sessions = self.sessions.borrow();
+            let mut bare = Vec::new();
+            for record in sessions.values().map(|session| &session.record) {
+                let provider = AgentProvider::from_kind(record.kind);
+                let Some((provider, conversation)) = provider.zip(record.conversation_id.as_ref())
+                else {
+                    continue;
+                };
+                for ask in record.asks.iter().filter(|ask| lacks_context(ask)) {
+                    bare.push((
+                        record.id.clone(),
+                        provider,
+                        conversation.clone(),
+                        ask.clone(),
+                    ));
+                }
+            }
+            bare
+        };
+        if bare.is_empty() {
+            return;
+        }
+        let discovery = self.provider_discovery();
+        self.run_slow(
+            move || {
+                Ok(bare
+                    .into_iter()
+                    .filter_map(|(id, provider, conversation, ask)| {
+                        let message = discovery
+                            .message_that_asked(provider, &conversation, &ask.title, ask.at)
+                            .ok()??;
+                        Some((id, ask.id, ask::end_of_message(&message)?))
+                    })
+                    .collect::<Vec<_>>())
+            },
+            |workspace, result| {
+                for (id, ask_id, about) in result.unwrap_or_default() {
+                    let Some(mut record) = workspace.record_of(&id) else {
+                        continue;
+                    };
+                    let mut asks = record.asks.iter_mut();
+                    if let Some(ask) = asks.find(|ask| ask.id == ask_id && lacks_context(ask)) {
+                        ask.context.about = Some(about);
+                        workspace.save_turn(record);
+                        workspace.refresh_asks_of(&id);
+                    }
+                }
+            },
+        );
+    }
+
     /// The user, or an agent that supervises this one, wrote to the agent.
     pub(super) fn note_reply(&self, id: &str) {
         let Some(mut record) = self.record_of(id) else {
             return;
         };
-        let answered = match open_asks(&record.asks).collect::<Vec<_>>().as_slice() {
+        let answered = match unanswered(&record.asks).collect::<Vec<_>>().as_slice() {
             [ask] => Some(ask.id.clone()),
             _ => None,
         };
@@ -501,8 +798,7 @@ impl Workspace {
         };
         if ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis()) > 0 {
             self.save_turn(record);
-            self.show_park_state(id);
-            self.refresh_queue();
+            self.refresh_asks_of(id);
         }
     }
 
@@ -651,6 +947,11 @@ impl Workspace {
         {
             reader.show_ask(&title);
         }
+        // Whoever goes to an ask is there to answer it.
+        let panel = &self.asks.panel;
+        if panel.root.is_visible() {
+            panel.answer.grab_focus();
+        }
     }
 
     /// Goes to an ask in its session, such as from the board.
@@ -718,8 +1019,24 @@ impl Workspace {
         if let Some(face) = &face {
             self.draw_ask(face);
         }
+        // The keyboard would be nowhere when its box goes away.
+        let loses_keyboard = face.is_none() && panel.answer.is_focus();
         panel.root.set_visible(face.is_some());
-        panel.drawn.replace(face);
+        let key = |face: &Option<Face>| {
+            let face = face.as_ref()?;
+            Some((face.session.clone(), face.ask.id.clone()))
+        };
+        let now = key(&face);
+        let before = key(&panel.drawn.replace(face));
+        if now != before {
+            panel.load_draft();
+        }
+        if loses_keyboard
+            && let Some(id) = self.selected_session_id()
+            && let Some(session) = self.sessions.borrow().get(&id)
+        {
+            reader_ui::focus_session_input(&session.terminal);
+        }
     }
 
     fn ask_in_view(&self) -> Option<Face> {
@@ -794,7 +1111,12 @@ impl Workspace {
                 .append(&section("These sessions wait for this one", &names));
         }
         let has_context = panel.context.first_child().is_some();
-        panel.fold.set_visible(has_context);
+        // It keeps its room, so that the title stays above the answer.
+        panel.fold.set_sensitive(has_context);
+        panel.fold.set_opacity(if has_context { 1.0 } else { 0.0 });
+        // Without anything in it, it would still be as high as its scroll bar.
+        let shows_context = has_context && !panel.is_folded.get();
+        panel.scrolled.set_visible(shows_context);
         panel.scrolled.vadjustment().set_value(0.0);
     }
 
@@ -923,6 +1245,17 @@ impl Workspace {
             is_selected: false,
             bounds: widget_bounds(&panel.root, &self.window),
             children: vec![
+                UiNode {
+                    id: "ask-answer".to_owned(),
+                    role: "textbox".to_owned(),
+                    label: Some(panel.answer_text()),
+                    is_visible: panel.answer.is_mapped(),
+                    is_enabled: panel.answer.is_sensitive(),
+                    is_selected: panel.answer.is_focus(),
+                    bounds: widget_bounds(&panel.answer, &self.window),
+                    children: Vec::new(),
+                },
+                button("ask-send", &panel.send),
                 button("ask-earlier", &panel.earlier),
                 button("ask-later", &panel.later),
                 button("ask-put-off", &panel.put_off),
@@ -1096,6 +1429,16 @@ mod tests {
         assert!(titles(&record, at(600)).is_empty());
         record.parked_by_agent = true;
         assert_eq!(titles(&record, at(600)), ["A?", "B?"]);
+    }
+
+    #[test]
+    fn an_answered_ask_is_back_only_when_its_agent_stopped_before_it_heard() {
+        let facts = QueueFacts::default();
+        let mut record = asking(SessionState::Waiting, &["A?", "B?"]);
+        record.asks[0].answer = Some("Yes".to_owned());
+        assert_eq!(titles(&record, facts), ["B?"]);
+        record.state = SessionState::Exited;
+        assert_eq!(titles(&record, facts), ["A?", "B?"]);
     }
 
     #[test]

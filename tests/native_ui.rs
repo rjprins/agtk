@@ -8325,6 +8325,226 @@ fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
 }
 
 #[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn an_answer_typed_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::maximized();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    app.stop();
+    Store::open(&app.paths.database())
+        .unwrap()
+        .set_preference("sidebarQueueView", &json!(true))
+        .unwrap();
+    app.start();
+    let project = app.directory.path().join("asking-project");
+    std::fs::create_dir(&project).unwrap();
+    let asker = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"asker"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ask = |title: &str| {
+        app.request(
+            "session.ask_user",
+            json!({"sessionId":asker,"title":title,"about":"Why it matters."}),
+        )["askId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"busy","conversationId":"asking-1"}),
+    );
+    let first = ask("May the PRs open?");
+    let second = ask("Did the message go out?");
+    app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"ready"}),
+    );
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &remote_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    let click = |x: f64, y: f64| {
+        call(
+            "NotifyPointerMotionRelative",
+            Some((-10000.0_f64, -10000.0_f64).to_variant()),
+        );
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+        thread::sleep(Duration::from_millis(100));
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        }
+    };
+    let node = |id: &str| {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        find_node(&root, id).cloned()
+    };
+    let wait_for = |what: &str, is_right: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !is_right() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {}",
+                app.request("app.get_state", json!({}))
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let click_node = |id: &str| {
+        let bounds = node(id).unwrap()["bounds"].clone();
+        let middle = |start: &str, size: &str| {
+            bounds[start].as_f64().unwrap() + bounds[size].as_f64().unwrap() / 2.0
+        };
+        click(middle("x", "width"), middle("y", "height"));
+    };
+    let asker_now = || {
+        let state = app.request("app.get_state", json!({}));
+        let sessions = state["sessions"].as_array().unwrap().clone();
+        let mut named = sessions.into_iter();
+        named.find(|session| session["name"] == "asker")
+    };
+    let titles = || {
+        let asks = asker_now().unwrap()["asks"].as_array().unwrap().clone();
+        let titles = asks.iter().map(|ask| ask["title"].as_str().unwrap());
+        titles.map(str::to_owned).collect::<Vec<_>>()
+    };
+    const Y: u32 = 21;
+    const E: u32 = 18;
+    const S: u32 = 31;
+    const ENTER: u32 = 28;
+    let type_yes = || {
+        for code in [Y, E, S] {
+            tap(code);
+        }
+        wait_for("the box did not take the keys", &|| {
+            node("ask-answer").unwrap()["label"] == "yes"
+        });
+    };
+
+    let row = |ask: &str| format!("ask-row-{asker}/{ask}");
+    wait_for("no rows for the asks", &|| {
+        node(&row(&second)).is_some_and(|row| row["isVisible"] == true)
+    });
+    // The first click in a headless session only activates the window, and its
+    // first key gets lost, so that is a Shift.
+    click(700.0, 600.0);
+    tap(42);
+    thread::sleep(Duration::from_millis(300));
+
+    // Its row leads to the box, so that one can type right away.
+    click_node(&row(&second));
+    wait_for("the box of the ask did not get the keyboard", &|| {
+        let panel = node("ask-panel").unwrap()["label"].clone();
+        panel
+            .as_str()
+            .is_some_and(|label| label.starts_with("Did the message go out?"))
+            && node("ask-answer").unwrap()["isSelected"] == true
+    });
+    type_yes();
+    // What is typed stays with its ask.
+    click_node(&row(&first));
+    wait_for("the other ask has its own box", &|| {
+        node("ask-answer").unwrap()["label"] == ""
+    });
+    click_node(&row(&second));
+    wait_for("the draft is gone", &|| {
+        node("ask-answer").unwrap()["label"] == "yes"
+    });
+    tap(ENTER);
+
+    // The agent gets the question along, and only that ask closes.
+    let heard = app.wait_text(&asker, "GOT[yes]");
+    assert!(heard.contains("GOT[> Did the message go out?]"), "{heard}");
+    assert_eq!(titles(), ["May the PRs open?"]);
+    let note = app.request(
+        "session.set_state",
+        json!({
+            "sessionId":asker,"state":"busy","takesNote":true,
+            "prompt":"> Did the message go out?\n\nyes"
+        }),
+    )["note"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        note.contains(&format!("answer to your ask {second}")) && note.contains(&first),
+        "{note}"
+    );
+
+    // A parked agent starts again to hear the answer.
+    app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"ready"}),
+    );
+    app.request("session.park", json!({"sessionId":asker}));
+    wait_for("the agent did not stop", &|| {
+        asker_now().unwrap()["state"] == "exited"
+    });
+    wait_for("no box for the parked ask", &|| {
+        node("ask-answer").unwrap()["isVisible"] == true
+    });
+    click_node("ask-answer");
+    type_yes();
+    tap(ENTER);
+    // Its row is gone for a moment.
+    wait_for("the agent did not start again", &|| {
+        asker_now().is_some_and(|session| session["id"] != asker.as_str())
+    });
+    let again = asker_now().unwrap()["id"].as_str().unwrap().to_owned();
+    wait_for("the answer did not arrive", &|| titles().is_empty());
+    let heard = app.wait_text(&again, "GOT[yes]");
+    assert!(heard.contains("GOT[> May the PRs open?]"), "{heard}");
+    call("Stop", None);
+}
+
+#[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn an_agent_that_stops_without_a_report_is_asked_once() {
     let app = App::new();

@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::text::unwrap_pasted_content;
+
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_ABOUT_CHARS: usize = 4_000;
 pub const MAX_ADVICE_CHARS: usize = 2_000;
@@ -71,6 +73,9 @@ pub struct Ask {
     /// that answered is for the agent to say, by the end of the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replied_at: Option<u64>,
+    /// What the user answered in the ask's own box, until the agent can take it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<u64>,
 }
@@ -83,6 +88,17 @@ impl Ask {
     /// Whether the user has put it off past `now`.
     pub fn is_put_off(&self, now: u64) -> bool {
         self.put_off_until.is_some_and(|until| until > now)
+    }
+
+    /// The prompt that answers this ask. It repeats the question, as the agent
+    /// can have asked it long ago or have more of them open. That also keeps an
+    /// answer that starts with a slash from running as a command.
+    pub fn answer_prompt(&self, answer: &str) -> String {
+        format!("{}\n\n{answer}", self.quote())
+    }
+
+    fn quote(&self) -> String {
+        format!("> {}", self.title)
     }
 
     /// The ask as text for another agent.
@@ -151,6 +167,20 @@ pub fn open_asks(asks: &[Ask]) -> impl Iterator<Item = &Ask> {
     asks.iter().filter(|ask| ask.is_open())
 }
 
+/// The open asks without an answer on its way to the agent.
+pub fn unanswered(asks: &[Ask]) -> impl Iterator<Item = &Ask> {
+    open_asks(asks).filter(|ask| ask.answer.is_none())
+}
+
+/// The closed ask that this prompt answers, when it came from the ask's own box.
+pub fn answered_by<'a>(asks: &'a [Ask], prompt: &str) -> Option<&'a Ask> {
+    let prompt = unwrap_pasted_content(prompt);
+    let first = prompt.trim_start().lines().next()?.trim_end();
+    asks.iter()
+        .rev()
+        .find(|ask| !ask.is_open() && ask.quote().trim_end() == first)
+}
+
 /// Adds an ask and returns its ID.
 pub fn add(asks: &mut Vec<Ask>, change: AskChange, to_user: bool, now: u64) -> String {
     let mut number = now;
@@ -166,6 +196,7 @@ pub fn add(asks: &mut Vec<Ask>, change: AskChange, to_user: bool, now: u64) -> S
         to_user,
         put_off_until: None,
         replied_at: None,
+        answer: None,
         closed_at: None,
     };
     change.apply(&mut ask);
@@ -203,6 +234,7 @@ pub fn close(asks: &mut Vec<Ask>, ids: &[String], now: u64) -> usize {
         if ask.is_open() && ids.contains(&ask.id) {
             ask.closed_at = Some(now);
             ask.replied_at = None;
+            ask.answer = None;
             closed += 1;
         }
     }
@@ -212,16 +244,17 @@ pub fn close(asks: &mut Vec<Ask>, ids: &[String], now: u64) -> usize {
 
 /// The user, or the agent that supervises this one, wrote to the agent. One
 /// open ask is answered by that. With more of them only the agent can tell
-/// which. Returns whether that changed anything.
+/// which. One with an answer on its way waits for that. Returns whether that
+/// changed anything.
 pub fn note_reply(asks: &mut Vec<Ask>, now: u64) -> bool {
-    let open = open_asks(asks)
+    let open = unanswered(asks)
         .map(|ask| ask.id.clone())
         .collect::<Vec<_>>();
     match open.as_slice() {
         [] => false,
         [_] => close(asks, &open, now) > 0,
         _ => {
-            for ask in asks.iter_mut().filter(|ask| ask.is_open()) {
+            for ask in asks.iter_mut().filter(|ask| open.contains(&ask.id)) {
                 ask.replied_at = Some(now);
             }
             true
@@ -259,16 +292,21 @@ pub fn add_found(
     id
 }
 
-/// The last paragraphs of a message, as many as fit.
+/// The last paragraphs of a message, as many as fit. Of a list that does not
+/// fit, its last lines: the question can be among them.
 pub fn end_of_message(message: &str) -> Option<String> {
     let message = message.trim();
     let mut start = message.len();
     let mut chars = 0;
     for (index, paragraph) in paragraphs(message).into_iter().rev() {
-        chars += paragraph.chars().count() + 2;
-        if chars > FOUND_ABOUT_CHARS && start < message.len() {
+        let size = paragraph.chars().count() + 2;
+        if chars + size > FOUND_ABOUT_CHARS && start < message.len() {
+            if let Some(lines) = last_lines(paragraph, FOUND_ABOUT_CHARS.saturating_sub(chars)) {
+                return Some(format!("{lines}\n\n{}", &message[start..]));
+            }
             break;
         }
+        chars += size;
         start = index;
     }
     let end = message[start..].trim();
@@ -281,6 +319,28 @@ pub fn end_of_message(message: &str) -> Option<String> {
         "…{}",
         end.chars().skip(skipped).collect::<String>().trim_start()
     ))
+}
+
+/// The last lines of a paragraph that fit in this many characters, moved to the
+/// left as a whole: far to the right they would show as code.
+fn last_lines(paragraph: &str, room: usize) -> Option<String> {
+    if paragraph.contains("```") {
+        return None;
+    }
+    let mut lines = Vec::new();
+    // What it leaves out, and the blank line after it.
+    let mut chars = 4;
+    for line in paragraph.lines().rev() {
+        chars += line.chars().count() + 1;
+        if chars > room {
+            break;
+        }
+        lines.push(line);
+    }
+    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
+    let margin = lines.iter().map(|line| indent(line)).min()?;
+    let lines = lines.iter().rev().map(|line| &line[margin..]);
+    Some(format!("…\n\n{}", lines.collect::<Vec<_>>().join("\n")))
 }
 
 /// Each paragraph with where it starts. A blank line in a code block does not
@@ -391,6 +451,34 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_on_its_way_is_not_settled_by_another_message() {
+        let mut asks = Vec::new();
+        let first = add(&mut asks, titled("One?"), false, 100);
+        let second = add(&mut asks, titled("Two?"), false, 200);
+        asks[0].answer = Some("Yes".to_owned());
+        assert!(note_reply(&mut asks, 300));
+        assert_eq!(open_titles(&asks), ["One?"]);
+        assert!(!note_reply(&mut asks, 300));
+        close(&mut asks, &[first, second], 400);
+        assert!(asks.iter().all(|ask| ask.answer.is_none()));
+    }
+
+    #[test]
+    fn a_prompt_tells_which_ask_it_answers() {
+        let mut asks = Vec::new();
+        let id = add(&mut asks, titled("Merge it?"), false, 100);
+        add(&mut asks, titled("Merge it now?"), false, 200);
+        let prompt = asks[0].answer_prompt("/ship is fine");
+        assert_eq!(prompt, "> Merge it?\n\n/ship is fine");
+        // It is closed as it goes out.
+        assert_eq!(answered_by(&asks, &prompt), None);
+        close(&mut asks, std::slice::from_ref(&id), 300);
+        assert_eq!(answered_by(&asks, &prompt).unwrap().id, id);
+        assert_eq!(answered_by(&asks, "Merge it?"), None);
+        assert_eq!(answered_by(&asks, ""), None);
+    }
+
+    #[test]
     fn a_closed_ask_opens_again_with_what_it_said() {
         let mut asks = Vec::new();
         let id = add(&mut asks, titled("Merge it?"), false, 100);
@@ -463,6 +551,21 @@ mod tests {
         let one = format!("{}Shall I merge?", "word ".repeat(400));
         let end = end_of_message(&one).unwrap();
         assert!(end.starts_with('…') && end.ends_with("Shall I merge?"));
+        // The last paragraph alone is too long.
+        let after = format!("Intro.\n\n{one}");
+        assert_eq!(end_of_message(&after).as_deref(), Some(end.as_str()));
+        // The question is in a list that is too long.
+        let list = format!(
+            "Decisions:\n{}   - Pay for a check?\n     It costs 150.\n\nYou can answer here.",
+            "   - Something else that is settled.\n".repeat(60)
+        );
+        let end = end_of_message(&list).unwrap();
+        assert!(end.starts_with("…\n\n- Something else"), "{end}");
+        assert!(
+            end.ends_with("\n- Pay for a check?\n  It costs 150.\n\nYou can answer here."),
+            "{end}"
+        );
+        assert!(end.chars().count() <= FOUND_ABOUT_CHARS);
         // Half a code block would show as text.
         let code = format!(
             "Intro.\n\n```\n{}\n\nmore\n```\n\nRun it?",

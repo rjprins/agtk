@@ -31,6 +31,7 @@ impl Workspace {
             workspace.refresh_agent_states();
             workspace.deliver_pr_news();
             workspace.deliver_agent_news();
+            workspace.deliver_answers();
             workspace.restart_updated_agents();
             workspace.follow_prompt_logs();
             workspace.look_up_prompt_senders();
@@ -120,9 +121,9 @@ impl Workspace {
             self.persist_record(record);
         }
         if let Some(prompt) = params.prompt {
+            self.note_hook_prompt(&params.session_id, &prompt, params.prompt_id);
             self.record_submitted_prompt(&params.session_id, prompt);
             self.end_wait_report(&params.session_id);
-            self.note_hook_prompt(&params.session_id, params.prompt_id);
         }
         if state == SessionState::Exited {
             self.report_failure(

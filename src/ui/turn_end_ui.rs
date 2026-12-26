@@ -5,7 +5,7 @@
 use super::queue_ui::{QueueFacts, standing_mark};
 use super::*;
 use crate::agent_hooks::REPORT_REQUEST;
-use crate::ask::{self, Ask, open_asks};
+use crate::ask::{self, Ask, open_asks, unanswered};
 use crate::control::MAX_QUESTION_CHARS;
 use crate::control::{
     AgentSignalState, SessionReportTurnEndParams, SessionSetStateParams, TurnOutcome,
@@ -163,7 +163,7 @@ fn takes_found_question(record: &SessionRecord, turn_ended_at: u64) -> bool {
 
 /// An ask without context that an agent reported in one line. The end of its
 /// message says more, once the turn is over.
-fn lacks_context(ask: &Ask) -> bool {
+pub(super) fn lacks_context(ask: &Ask) -> bool {
     ask.is_open() && ask.is_found && ask.context.about.is_none()
 }
 
@@ -201,6 +201,8 @@ fn can_answer(input: &str, state: SessionState) -> bool {
 pub(super) enum PromptSender {
     /// The user, in the session itself.
     User,
+    /// The user, in the box of an ask, which says what it answers.
+    Answer,
     /// Another agent, or a script, over the control socket.
     Control,
     /// agtk on its own.
@@ -264,7 +266,7 @@ impl PromptWatch {
     /// to someone else's turn does not make it theirs.
     fn note_sent(&self, sender: PromptSender, works: bool) {
         match sender {
-            PromptSender::User => {
+            PromptSender::User | PromptSender::Answer => {
                 self.typed_at.set(Some(Instant::now()));
                 self.by_user.set(self.by_user.get() || !works);
             }
@@ -459,29 +461,32 @@ impl Workspace {
 
     /// The prompt that starts a turn, with what the agent has to know about its
     /// asks, for its hook to pass on.
-    fn prompt_note(&self, id: &str) -> Option<String> {
+    fn prompt_note(&self, id: &str, prompt: &str) -> Option<String> {
         let sessions = self.sessions.borrow();
         let session = sessions.get(id)?;
         // What agtk sends has the same in its text already.
         if session.prompt_watch.sent_by_agtk.get() {
             return None;
         }
-        let record = &session.record;
-        let open = open_asks(&record.asks).collect::<Vec<_>>();
-        if !open.is_empty() {
-            return Some(format!("agtk: {}", queue_ui::open_asks_note(&open)));
-        }
-        let (closed, at) = session.prompt_watch.answered.take()?;
-        let answered = record
-            .asks
-            .iter()
-            .find(|ask| ask.id == closed && at.elapsed() < JUST_ANSWERED)?;
-        Some(format!(
-            "agtk took this message as the answer to your ask {}, \"{}\", and closed it. If it \
-             is not an answer, such as a question back, open the ask again at the end of your \
-             turn: call ask_user with this askId and only what changed.",
-            answered.id, answered.title
-        ))
+        let asks = &session.record.asks;
+        let just_closed = session.prompt_watch.answered.take();
+        let answered = ask::answered_by(asks, prompt).or_else(|| {
+            let (closed, at) = just_closed?;
+            asks.iter()
+                .find(|ask| ask.id == closed && !ask.is_open() && at.elapsed() < JUST_ANSWERED)
+        });
+        let answered = answered.map(|ask| {
+            format!(
+                "agtk took this message as the answer to your ask {}, \"{}\", and closed it. If \
+                 it is not an answer, such as a question back, open the ask again at the end of \
+                 your turn: call ask_user with this askId and only what changed.",
+                ask.id, ask.title
+            )
+        });
+        let open = unanswered(asks).collect::<Vec<_>>();
+        let open = (!open.is_empty()).then(|| format!("agtk: {}", queue_ui::open_asks_note(&open)));
+        let notes = answered.into_iter().chain(open).collect::<Vec<_>>();
+        (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 
     /// Asks an agent that is about to stop to say how its turn ended, once, when
@@ -511,7 +516,8 @@ impl Workspace {
         }
         match params.state {
             AgentSignalState::Busy if params.prompt.is_some() => {
-                self.prompt_note(&params.session_id)
+                let prompt = params.prompt.as_deref().unwrap_or_default();
+                self.prompt_note(&params.session_id, prompt)
             }
             AgentSignalState::Ready => self.stop_note(&params.session_id, params),
             _ => None,
@@ -556,14 +562,19 @@ impl Workspace {
     /// The agent's hook reported a prompt. A line typed in agtk has closed the
     /// question by now, but the user can also answer from another device, and a
     /// timer or a background task starts turns too. Only the log tells which.
-    pub(super) fn note_hook_prompt(&self, id: &str, prompt_id: Option<String>) {
+    pub(super) fn note_hook_prompt(&self, id: &str, prompt: &str, prompt_id: Option<String>) {
         let sessions = self.sessions.borrow();
         let Some(session) = sessions.get(id) else {
             return;
         };
         let watch = &session.prompt_watch;
         watch.note_reported();
-        if watch.sent_by_agtk.take() || open_asks(&session.record.asks).next().is_none() {
+        let asks = &session.record.asks;
+        if watch.sent_by_agtk.take()
+            || unanswered(asks).next().is_none()
+            // It says itself which ask it is about.
+            || ask::answered_by(asks, prompt).is_some()
+        {
             return;
         }
         watch.unknown.replace(prompt_id.map(|id| UnknownPrompt {

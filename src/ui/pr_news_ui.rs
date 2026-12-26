@@ -203,6 +203,20 @@ pub(super) fn has_rested(record: &SessionRecord, now: u64) -> bool {
     now.saturating_sub(status_ui::state_since(record)) >= REST_BEFORE_NEWS_MILLIS
 }
 
+/// Whether what the user answers to an ask can go to the agent now. One at work
+/// takes it along; a dialog would take the text for a choice.
+pub(super) fn takes_answer(session: &SessionView) -> bool {
+    let record = &session.record;
+    let is_there = matches!(
+        record.state,
+        SessionState::Busy | SessionState::Running | SessionState::Ready | SessionState::Idle
+    ) && !record.is_parked()
+        && session.control.is_some();
+    is_there
+        && agent_status::rules_for(record.kind)
+            .shows_input(&status_ui::screen_text(&session.terminal))
+}
+
 /// Whether the agent rests at its input box, with nothing in it that the user
 /// is typing. A suggested prompt in the box looks the same as a draft, so only
 /// text the user typed holds the news back.
