@@ -263,7 +263,7 @@ The board shows the tasks of a project in the main area. They come from the proj
 - Click the arrow above the column with finished tasks to fold it to a narrow strip with its name and count, and click the strip to show the cards again. This holds for every board and in every window, and is kept across restarts.
 - The buttons above the board count the cards of each color. Click one to see only those cards, and click it again to see all.
 - Click a card to open it next to the board, with its notes and description, what comes before and after it, and its sessions. For Azure DevOps it has a button that opens the ticket in the browser. The cards before and after it get an outline. Click the card again or press Escape to close it.
-- A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card also lists closed Claude and Codex conversations about the task, to resume them.
+- A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card has buttons to go to each session on the task and to close it. It also lists closed Claude and Codex conversations about the task, to resume them.
 - A card shows the oldest ask about its task, and how many more there are. The opened card shows them all with their context, and Answer goes to the session. An agent can name the tasks an ask is about, so one ask of a manager can stand on several cards. An ask that belongs to no task stands above the board. The board also shows what parked sessions ask.
 - agtk reads the tasks again every minute while the board is in view, and when you click the refresh button. For the bar above a session it reads them every five minutes, and only while that session's project has a ticket system and agtk's window has the focus.
 - From the command line, `agtkctl ui board PROJECT_ROOT` opens the board, with a task's ID after it to open that card. An agent uses the MCP tool `open_board`.
@@ -276,6 +276,7 @@ A project without a ticket system has a board too, with a card for each of its a
 - The colors mean the same: green is your turn, because the agent asks something. Amber is at work. Gray waits, is done, has stopped, is parked or is always on.
 - A session that reported that it waits for another one shows that, and the other one "holds up" the first.
 - An opened card has what the agent said last and what you asked first. Open goes to the session, and Resume brings back a closed one.
+- To close a session, click the cross that shows on its card under the pointer, or Close in the opened card. agtk asks first when the session still asks you something or is the last one in its worktree. The session then goes to Done.
 
 ### Reader view
 

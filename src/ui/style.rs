@@ -258,6 +258,17 @@ button.board-card.board-working:hover {
 }
 button.board-card.board-linked { box-shadow: inset 0 0 0 2px currentColor; }
 button.board-card.board-dimmed { opacity: 0.5; }
+/* Shows on the card under the pointer, as on a row of the session list. */
+button.board-close {
+  min-width: 20px;
+  min-height: 20px;
+  padding: 2px;
+  margin: 5px;
+  opacity: 0;
+  transition: opacity 120ms;
+}
+.board-session:hover > button.board-close, button.board-close:focus-visible { opacity: 0.6; }
+.board-session > button.board-close:hover { opacity: 1; }
 .board-move { color: var(--board-color); }
 .board-question {
   --board-color: var(--success-color);

@@ -1441,13 +1441,15 @@ impl Workspace {
         }
         self.rebuild_sidebar();
         for (window, was_selected, fallback) in fallbacks {
+            let board = window.visible_board();
             if was_selected {
                 // The user looks at the board, not at the session that closed.
-                let board = window.visible_board();
                 window.select_another_session(fallback);
                 if let Some(root) = board {
                     window.open_board(&root);
                 }
+            } else if let Some(root) = board {
+                window.update_board_after_close(&root);
             }
             window.render_workspace_tabs();
         }

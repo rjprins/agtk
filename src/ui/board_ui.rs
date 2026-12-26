@@ -46,6 +46,8 @@ const EPIC_LIST_HEIGHT: i32 = 420;
 const EPIC_NAME_CHARS: usize = 44;
 /// A longer title is cut on its card; the opened card has all of it.
 const CARD_TITLE_LINES: i32 = 3;
+/// What a card's title leaves free for its close button.
+const CARD_CLOSE_WIDTH: i32 = 18;
 /// The tasks after the opened one that it lists by name.
 const LISTED_AFTER: usize = 5;
 
@@ -103,6 +105,8 @@ enum Relation {
 struct CardView {
     card: Card,
     is_session: bool,
+    /// It is a session that is still open.
+    can_close: bool,
     relation: Option<Relation>,
 }
 
@@ -832,6 +836,19 @@ impl Workspace {
                 workspace.refresh_board_controls();
             },
         );
+    }
+
+    /// Shows that a session closed behind the board, or from it.
+    pub(super) fn update_board_after_close(&self, root: &str) {
+        self.render_board();
+        let is_sessions = {
+            let boards = self.read_boards.borrow();
+            boards.get(root).is_some_and(|read| read.system.is_none())
+        };
+        if is_sessions {
+            // It is under Done now, by the name it had.
+            self.load_board(root);
+        }
     }
 
     /// Folds the finished tasks away or shows them again, on every board.
@@ -1586,6 +1603,7 @@ impl Workspace {
                         .filter(|relation| has_linked || *relation == Relation::Opened),
                     card,
                     is_session: read.system.is_none(),
+                    can_close: read.system.is_none() && column.kind != ColumnKind::Done,
                 })
                 .collect::<Vec<_>>();
             // Bring what belongs to the opened card in sight, but leave the
@@ -1923,6 +1941,13 @@ impl Workspace {
         button
     }
 
+    /// Closes a session, with the same questions first as everywhere else.
+    fn connect_close(&self, button: &gtk::Button, session_id: &str) {
+        let workspace = self.clone();
+        let session_id = session_id.to_owned();
+        button.connect_clicked(move |_| workspace.close_session(&session_id));
+    }
+
     fn board_column(&self, column: &ColumnView) -> gtk::Box {
         if column.is_folded == Some(true) {
             return folded_column(column);
@@ -1983,7 +2008,7 @@ impl Workspace {
         content
     }
 
-    fn board_card(&self, view: &CardView) -> gtk::Button {
+    fn board_card(&self, view: &CardView) -> gtk::Widget {
         let card = &view.card;
         let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
         let mark = match view.relation {
@@ -1997,6 +2022,9 @@ impl Workspace {
         let title = wrapped(&card.title, &["body"]);
         title.set_lines(CARD_TITLE_LINES);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        if view.can_close {
+            title.set_margin_end(CARD_CLOSE_WIDTH);
+        }
         content.append(&title);
         if let Some(line) = move_line(&card.whose_move) {
             content.append(&wrapped(&line, &["caption", "board-move"]));
@@ -2030,7 +2058,23 @@ impl Workspace {
         button.connect_clicked(move |_| {
             workspace.open_card((!is_opened).then(|| id.clone()), false);
         });
-        button
+        if !view.can_close {
+            return button.upcast();
+        }
+        // Over the card and not in it, as a button cannot hold another one.
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Close session")
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .build();
+        close.add_css_class("flat");
+        close.add_css_class("board-close");
+        self.connect_close(&close, &card.id);
+        let frame = gtk::Overlay::builder().child(&button).build();
+        frame.add_css_class("board-session");
+        frame.add_overlay(&close);
+        frame.upcast()
     }
 
     /// Opens a card next to the board, or closes the opened one.
@@ -2115,6 +2159,13 @@ impl Workspace {
             for session in &detail.sessions {
                 let row = session_row(&session.name, &standing_line(session));
                 row.append(&self.session_button("Open", &session.id, false));
+                let close = gtk::Button::builder()
+                    .label("Close")
+                    .tooltip_text("Close session")
+                    .valign(gtk::Align::Center)
+                    .build();
+                self.connect_close(&close, &session.id);
+                row.append(&close);
                 section.append(&row);
             }
             for past in &detail.past {

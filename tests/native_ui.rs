@@ -781,8 +781,12 @@ fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
         shown.len() == 3 && shown[2].1 == ["Find the old letters |  | 0"]
     });
 
-    // A session that closes is done, with its conversation to go back to.
+    // A session that closes is done, and the board shows that right away.
     app.request("session.close", json!({"sessionId":stamps}));
+    wait_board(&app, "the closed session gone from Parked", |shown| {
+        shown.len() == 3 && shown[1].1.is_empty() && shown[2].1.len() == 2
+    });
+    // Its conversation is there to go back to.
     app.request(
         "ui.open_board",
         json!({"projectRoot":project,"taskId":"codex-stamps-1"}),
