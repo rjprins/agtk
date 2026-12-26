@@ -262,7 +262,7 @@ impl Workspace {
     /// Starts a new window laid out like this one.
     fn copy_layout_from(&self, source: &Workspace) {
         self.load_dialog_sizes();
-        self.load_last_board();
+        self.load_board_preferences();
         self.apply_appearance();
         self.sidebar_split
             .set_position(source.sidebar_split.position());

@@ -238,6 +238,11 @@ button.board-filter { border-radius: 16px; padding: 2px 12px; font-weight: norma
   border-radius: 10px;
   background: color-mix(in srgb, currentColor 5%, transparent);
 }
+/* As high with buttons as without, so the cards of all columns start level. */
+.board-heading { min-height: 28px; }
+.board-heading > button { min-width: 24px; min-height: 24px; padding: 2px; }
+.board-column.board-folded { padding: 0; }
+.board-folded > button { padding: 12px 8px; border-radius: 10px; }
 button.board-card {
   padding: 8px 10px;
   font-weight: normal;

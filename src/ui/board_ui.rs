@@ -5,7 +5,8 @@ use super::*;
 use crate::ask::Ask;
 use crate::azure::PrAttention;
 use crate::board::{
-    self, Board, Card, EpicChoice, Move, SessionTask, Stage, Standing, TicketSystem, shorten,
+    self, Board, Card, ColumnKind, EpicChoice, Move, SessionTask, Stage, Standing, TicketSystem,
+    shorten,
 };
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderSession};
@@ -34,6 +35,9 @@ const CHOSEN_EPICS_PREFERENCE: &str = "boardEpics";
 type ChosenEpics = HashMap<String, Vec<String>>;
 /// The project whose board was opened last.
 const LAST_BOARD_PREFERENCE: &str = "lastBoard";
+/// Whether the finished tasks are folded away, on every board.
+const DONE_FOLDED_PREFERENCE: &str = "boardDoneFolded";
+const TOGGLE_DONE_ACTION: &str = "board-toggle-done";
 /// The line on a ticket above its session; an agent's question can be long.
 const TICKET_LINE_CHARS: i32 = 60;
 /// The list of epics to choose from scrolls when it gets higher.
@@ -106,9 +110,15 @@ struct CardView {
 struct ColumnView {
     status: String,
     title: String,
+    /// How many cards it has, also when it does not show them.
+    total: usize,
     cards: Vec<CardView>,
     /// Cards past the first ones, behind a button.
     hidden: usize,
+    /// It has the button that starts a session.
+    starts_sessions: bool,
+    /// Whether it is folded to a strip; None when it cannot fold.
+    is_folded: Option<bool>,
 }
 
 /// A session that asks something without belonging to a task.
@@ -364,6 +374,8 @@ pub(super) struct BoardPage {
     ticket: TicketBar,
     /// Where the button goes from a session whose project has no board.
     last: Rc<RefCell<Option<String>>>,
+    /// The same in every window.
+    is_done_folded: Rc<Cell<bool>>,
     /// The project's name, which opens the list of projects with a board.
     projects: gtk::MenuButton,
     title: gtk::Label,
@@ -474,7 +486,6 @@ impl BoardPage {
         controls.append(&filter_row);
         let questions = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        columns.set_homogeneous(true);
         let columns_scroll = gtk::ScrolledWindow::builder()
             .vscrollbar_policy(gtk::PolicyType::Never)
             .child(&columns)
@@ -516,6 +527,7 @@ impl BoardPage {
             toggle,
             ticket: TicketBar::new(),
             last: Rc::default(),
+            is_done_folded: Rc::default(),
             projects,
             title,
             system,
@@ -615,6 +627,14 @@ impl Workspace {
                 workspace.render_board();
             });
         }
+        let toggle_done = gio::SimpleAction::new(TOGGLE_DONE_ACTION, None);
+        let workspace = self.clone();
+        toggle_done.connect_activate(move |_, _| {
+            // Leave the click first: drawing the board replaces its button.
+            let workspace = workspace.clone();
+            glib::idle_add_local_once(move || workspace.toggle_done_column());
+        });
+        self.window.add_action(&toggle_done);
         let keys = gtk::EventControllerKey::new();
         let workspace = self.clone();
         keys.connect_key_pressed(move |_, key, _, _| {
@@ -784,23 +804,46 @@ impl Workspace {
         })
     }
 
-    /// Reads which board the button goes to when a session has none.
-    pub(super) fn load_last_board(&self) {
+    /// Reads which board the button goes to when a session has none, and whether
+    /// the finished tasks are folded away.
+    pub(super) fn load_board_preferences(&self) {
         let Some(store) = self.store.borrow().clone() else {
             return;
         };
         self.run_io(
-            move || store.preference(LAST_BOARD_PREFERENCE),
+            move || {
+                Ok((
+                    store.preference(LAST_BOARD_PREFERENCE)?,
+                    store.preference_or_default::<bool>(DONE_FOLDED_PREFERENCE)?,
+                ))
+            },
             |workspace, result| {
-                // Without it the button goes to the first project with a board.
-                let last = result.ok().flatten();
+                // Without them the button goes to the first project with a board,
+                // and every column shows its cards.
+                let (last, is_done_folded) = result.unwrap_or_default();
                 let last = last.and_then(|root| root.as_str().map(str::to_owned));
                 if workspace.board.last.borrow().is_none() {
                     workspace.board.last.replace(last);
                 }
+                workspace.board.is_done_folded.set(is_done_folded);
+                if workspace.board_is_visible() {
+                    workspace.render_board();
+                }
                 workspace.refresh_board_controls();
             },
         );
+    }
+
+    /// Folds the finished tasks away or shows them again, on every board.
+    fn toggle_done_column(&self) {
+        let is_folded = !self.board.is_done_folded.get();
+        for window in self.all_windows() {
+            window.board.is_done_folded.set(is_folded);
+            if window.board_is_visible() {
+                window.render_board();
+            }
+        }
+        self.save_preference(DONE_FOLDED_PREFERENCE, serde_json::json!(is_folded));
     }
 
     /// Shows the project's board in the main area.
@@ -1025,7 +1068,7 @@ impl Workspace {
             nodes.push(node(
                 format!("board-column-{}", column.status),
                 "list",
-                column.title.clone(),
+                format!("{} {}", column.title, column.total),
                 cards,
             ));
         }
@@ -1523,7 +1566,7 @@ impl Workspace {
                 || opened.needs.iter().any(|need| board.task(need).is_some())
         });
         let mut counts = vec![0; Filter::ALL.len()];
-        let mut columns = Vec::new();
+        let mut columns = Vec::<ColumnView>::new();
         for (column, cards) in board.cards(state.epic.as_deref(), &standings) {
             for card in &cards {
                 if let Some(filter) = Filter::of(&card.whose_move) {
@@ -1554,18 +1597,29 @@ impl Workspace {
             } else if state.is_lifted {
                 cards.sort_by_key(|card| card.relation != Some(Relation::Opened));
             }
-            let hidden = if state.unfolded.contains(&column.status) {
+            let total = cards.len();
+            let is_folded =
+                (column.kind == ColumnKind::Done).then(|| self.board.is_done_folded.get());
+            let hidden = if is_folded == Some(true) {
+                cards.clear();
+                0
+            } else if state.unfolded.contains(&column.status) {
                 0
             } else {
-                cards.len().saturating_sub(FIRST_CARDS)
+                total.saturating_sub(FIRST_CARDS)
             };
-            let total = cards.len();
             cards.truncate(total - hidden);
+            // A ticket system can have several states for work that has started.
+            let starts_sessions = column.kind == ColumnKind::Started
+                && !columns.iter().any(|column| column.starts_sessions);
             columns.push(ColumnView {
                 status: column.status.clone(),
-                title: format!("{} {total}", column.title),
+                title: column.title.clone(),
+                total,
                 cards,
                 hidden,
+                starts_sessions,
+                is_folded,
             });
         }
         let detail = opened.map(|task| {
@@ -1870,12 +1924,36 @@ impl Workspace {
     }
 
     fn board_column(&self, column: &ColumnView) -> gtk::Box {
+        if column.is_folded == Some(true) {
+            return folded_column(column);
+        }
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.set_widget_name(&column.status);
         content.set_size_request(COLUMN_WIDTH, -1);
         content.set_hexpand(true);
         content.add_css_class("board-column");
-        content.append(&wrapped(&column.title, &["heading", "dim-label"]));
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        heading.add_css_class("board-heading");
+        heading.append(&wrapped(
+            &format!("{} {}", column.title, column.total),
+            &["heading", "dim-label"],
+        ));
+        if column.starts_sessions {
+            let start = self.launch_button(&self.board.state.borrow().root);
+            start.set_tooltip_text(Some("Start a session in this project"));
+            heading.append(&start);
+        }
+        if column.is_folded.is_some() {
+            let fold = gtk::Button::builder()
+                .icon_name("pan-end-symbolic")
+                .tooltip_text(format!("Hide {}", column.title))
+                .valign(gtk::Align::Center)
+                .action_name(format!("win.{TOGGLE_DONE_ACTION}"))
+                .build();
+            fold.add_css_class("flat");
+            heading.append(&fold);
+        }
+        content.append(&heading);
         let cards = gtk::Box::new(gtk::Orientation::Vertical, 6);
         for card in &column.cards {
             cards.append(&self.board_card(card));
@@ -2211,6 +2289,32 @@ impl Workspace {
         });
         button
     }
+}
+
+/// A column as a strip with its name and count, which shows its cards again.
+fn folded_column(column: &ColumnView) -> gtk::Box {
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    text.add_css_class("dim-label");
+    text.set_valign(gtk::Align::Start);
+    text.append(&gtk::Image::from_icon_name("pan-start-symbolic"));
+    for line in [&column.title, &column.total.to_string()] {
+        let label = gtk::Label::new(Some(line));
+        label.add_css_class("heading");
+        text.append(&label);
+    }
+    let button = gtk::Button::builder()
+        .child(&text)
+        .tooltip_text(format!("Show {}", column.title))
+        .vexpand(true)
+        .action_name(format!("win.{TOGGLE_DONE_ACTION}"))
+        .build();
+    button.add_css_class("flat");
+    let strip = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    strip.set_widget_name(&column.status);
+    strip.add_css_class("board-column");
+    strip.add_css_class("board-folded");
+    strip.append(&button);
+    strip
 }
 
 /// The first prompt of an agent that is started on a task.

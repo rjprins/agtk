@@ -762,6 +762,25 @@ fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
             )
     });
 
+    // Done folds to its name and count, and agtk remembers that.
+    app.activate_action("board-toggle-done");
+    wait_board(&app, "Done folded away", |shown| {
+        shown.len() == 3 && shown[2] == ("Done 1".to_owned(), Vec::new())
+    });
+    let is_folded = || {
+        let store = Store::open(&app.paths.database()).unwrap();
+        store.preference("boardDoneFolded").unwrap()
+    };
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while is_folded() != Some(json!(true)) {
+        assert!(Instant::now() < deadline, "the fold was not saved");
+        thread::sleep(Duration::from_millis(50));
+    }
+    app.activate_action("board-toggle-done");
+    wait_board(&app, "Done with its cards again", |shown| {
+        shown.len() == 3 && shown[2].1 == ["Find the old letters |  | 0"]
+    });
+
     // A session that closes is done, with its conversation to go back to.
     app.request("session.close", json!({"sessionId":stamps}));
     app.request(

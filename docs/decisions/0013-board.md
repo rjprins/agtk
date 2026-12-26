@@ -103,6 +103,16 @@ Added on 2026-12-24.
     agtk keeps no list of its own. In that time agtk itself had 51.
 25. Such a session has no bar with its ticket, which would only repeat its name.
 
+## The columns
+
+Added on 2026-12-26, at the user's request.
+
+26. The plus is above the first column for work that has started, on every board. It
+    opens the launch dialog, as the plus of a project in the sidebar does.
+27. Only the finished tasks fold away: the other columns have the work to look at.
+    They fold to a strip and do not disappear, so there is always a way back. It is
+    one choice for all boards, as it is about the user and not about a project.
+
 ## Not decided
 
 A session exists once it is started, so this board does not show work that is still to
