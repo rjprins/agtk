@@ -273,7 +273,7 @@ impl Workspace {
                     brief_ui::COLLAPSED_SECTIONS_PREFERENCE,
                 )?;
                 let changes_sidebar_open = store
-                    .preference("changesSidebarOpen")?
+                    .preference(changes_ui::SIDEBAR_OPEN_PREFERENCE)?
                     .and_then(|value| value.as_bool());
                 let focus_mode = store
                     .preference(crate::focus::PREFERENCE_KEY)?

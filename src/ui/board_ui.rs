@@ -18,7 +18,8 @@ pub(super) const BOARD_PAGE: &str = "board";
 /// A column shows this many cards until the user asks for the rest.
 const FIRST_CARDS: usize = 40;
 const COLUMN_WIDTH: i32 = 190;
-const DETAIL_WIDTH: i32 = 340;
+/// The page of the right sidebar with the opened card.
+pub(super) const TASK_PAGE: &str = "task";
 const DETAIL_MARGIN: i32 = 14;
 /// How often a board in view reads the ticket system again.
 const RELOAD_SECONDS: u64 = 60;
@@ -271,6 +272,12 @@ struct BoardState {
     drawn: Option<View>,
 }
 
+/// What the right sidebar was like before a card opened in it.
+struct SidebarBefore {
+    page: String,
+    was_shown: bool,
+}
+
 /// The ticket of the session in view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Ticket {
@@ -397,8 +404,11 @@ pub(super) struct BoardPage {
     views: gtk::Stack,
     message: adw::StatusPage,
     columns: gtk::Box,
-    detail: gtk::ScrolledWindow,
+    /// The opened card, as a page of the right sidebar.
+    pub(super) detail: gtk::ScrolledWindow,
     detail_content: gtk::Box,
+    /// Set while the sidebar has the page of a card.
+    sidebar_before: Rc<RefCell<Option<SidebarBefore>>>,
     state: Rc<RefCell<BoardState>>,
 }
 
@@ -518,14 +528,11 @@ impl BoardPage {
         let detail = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&detail_content)
-            .width_request(DETAIL_WIDTH)
-            .visible(false)
+            .vexpand(true)
             .build();
-        detail.add_css_class("board-detail");
         let page = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         page.add_css_class("board");
         page.append(&body);
-        page.append(&detail);
         Self {
             page,
             toggle,
@@ -549,6 +556,7 @@ impl BoardPage {
             columns,
             detail,
             detail_content,
+            sidebar_before: Rc::default(),
             state: Rc::default(),
         }
     }
@@ -639,18 +647,35 @@ impl Workspace {
             glib::idle_add_local_once(move || workspace.toggle_done_column());
         });
         self.window.add_action(&toggle_done);
-        let keys = gtk::EventControllerKey::new();
+        for part in [
+            board.page.upcast_ref::<gtk::Widget>(),
+            board.detail.upcast_ref(),
+        ] {
+            let keys = gtk::EventControllerKey::new();
+            let workspace = self.clone();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape
+                    && workspace.board.state.borrow_mut().opened.take().is_some()
+                {
+                    workspace.render_board();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            part.add_controller(keys);
+        }
+        // Who closes the sidebar on a card is done with the card.
         let workspace = self.clone();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape
-                && workspace.board.state.borrow_mut().opened.take().is_some()
-            {
-                workspace.render_board();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        board.page.add_controller(keys);
+        self.changes
+            .split
+            .connect_show_sidebar_notify(move |split| {
+                if !split.shows_sidebar()
+                    && workspace.has_task_page_selected()
+                    && workspace.board.sidebar_before.borrow().is_some()
+                {
+                    workspace.open_card(None, false);
+                }
+            });
         // Sessions change without the board hearing of it.
         let workspace = self.clone();
         glib::timeout_add_local(Duration::from_secs(2), move || {
@@ -774,6 +799,102 @@ impl Workspace {
             )));
         }
         self.board.ticket.show(self.ticket_in_view());
+        self.sync_task_page();
+    }
+
+    fn has_task_page_selected(&self) -> bool {
+        self.changes.pages.visible_child_name().as_deref() == Some(TASK_PAGE)
+    }
+
+    /// Whether the user can see the opened card.
+    fn task_page_is_in_view(&self) -> bool {
+        self.changes.split.shows_sidebar() && self.has_task_page_selected()
+    }
+
+    /// Whether the board is in view with a card open.
+    fn has_opened_card(&self) -> bool {
+        let state = self.board.state.borrow();
+        let drawn = state.drawn.as_ref();
+        self.board_is_visible() && drawn.is_some_and(|view| view.detail.is_some())
+    }
+
+    /// Gives the right sidebar a page for the opened card, and takes it away
+    /// when the card closes or something else takes the board's place.
+    fn sync_task_page(&self) {
+        let has_card = self.has_opened_card();
+        if self.changes.pages.page(&self.board.detail).is_visible() == has_card {
+            return;
+        }
+        if has_card {
+            self.show_task_page();
+        } else {
+            self.remove_task_page();
+        }
+    }
+
+    fn show_task_page(&self) {
+        if !self.task_page_is_in_view() {
+            let before = SidebarBefore {
+                page: self.page_besides_task(),
+                was_shown: self.changes.split.shows_sidebar(),
+            };
+            self.board.sidebar_before.replace(Some(before));
+        }
+        self.changes
+            .pages
+            .page(&self.board.detail)
+            .set_visible(true);
+        self.changes.restore_page(TASK_PAGE);
+        self.changes.split.set_show_sidebar(true);
+    }
+
+    /// Leaves the sidebar as it was before the card opened.
+    fn remove_task_page(&self) {
+        let page = self.page_besides_task();
+        let before = self.board.sidebar_before.take();
+        if self.has_task_page_selected() {
+            self.changes.restore_page(&page);
+        }
+        self.changes
+            .pages
+            .page(&self.board.detail)
+            .set_visible(false);
+        if before.is_some_and(|before| !before.was_shown) {
+            self.changes.split.set_show_sidebar(false);
+        }
+    }
+
+    /// The page the sidebar shows, or goes back to once the card closes.
+    pub(super) fn page_besides_task(&self) -> String {
+        let pages = &self.changes.pages;
+        let shown = pages.visible_child_name().map(String::from);
+        let before = self.board.sidebar_before.borrow();
+        shown
+            .filter(|page| page != TASK_PAGE)
+            .or_else(|| Some(before.as_ref()?.page.clone()))
+            // The Updates page can be gone by now.
+            .filter(|page| {
+                let child = pages.child_by_name(page);
+                child.is_some_and(|child| pages.page(&child).is_visible())
+            })
+            .unwrap_or_else(|| explorer_ui::CHANGES_PAGE.to_owned())
+    }
+
+    /// Whether the sidebar is only open because of a card.
+    pub(super) fn is_sidebar_open_for_task(&self) -> bool {
+        let before = self.board.sidebar_before.borrow();
+        before.as_ref().is_some_and(|before| !before.was_shown)
+    }
+
+    /// The sidebar opened for a card but shows something else now, so it stays
+    /// when the card closes.
+    pub(super) fn keep_sidebar_open(&self) {
+        if self.is_sidebar_open_for_task() {
+            if let Some(before) = self.board.sidebar_before.borrow_mut().as_mut() {
+                before.was_shown = true;
+            }
+            self.save_preference(changes_ui::SIDEBAR_OPEN_PREFERENCE, serde_json::json!(true));
+        }
     }
 
     /// Reads the tasks for the ticket above the session that is in view.
@@ -1089,31 +1210,43 @@ impl Workspace {
                 cards,
             ));
         }
-        if let Some(detail) = &view.detail {
-            let sessions = detail.sessions.iter().map(|session| {
-                node(
-                    format!("board-session-{}", session.id),
-                    "listitem",
-                    format!("{}, {}", session.name, standing_line(session)),
-                    Vec::new(),
-                )
-            });
-            let past = detail.past.iter().map(|past| {
-                node(
-                    format!("board-session-{}", past.conversation_id),
-                    "listitem",
-                    format!("{}, closed", past.name),
-                    Vec::new(),
-                )
-            });
-            nodes.push(node(
-                "board-detail".to_owned(),
-                "group",
-                detail.title.clone(),
-                sessions.chain(past).collect(),
-            ));
-        }
         nodes
+    }
+
+    /// The opened card in the right sidebar, as UI inspection lists it.
+    pub(super) fn task_page_node(&self) -> Option<UiNode> {
+        let state = self.board.state.borrow();
+        let view = state.drawn.as_ref().filter(|_| self.board_is_visible())?;
+        let detail = view.detail.as_ref()?;
+        let is_visible = self.task_page_is_in_view();
+        let row = |id: &str, label: String| UiNode {
+            id: format!("board-session-{id}"),
+            role: "listitem".to_owned(),
+            label: Some(label),
+            is_visible,
+            is_enabled: true,
+            is_selected: false,
+            bounds: Bounds::default(),
+            children: Vec::new(),
+        };
+        let sessions = detail.sessions.iter().map(|session| {
+            let label = format!("{}, {}", session.name, standing_line(session));
+            row(&session.id, label)
+        });
+        let past = detail
+            .past
+            .iter()
+            .map(|past| row(&past.conversation_id, format!("{}, closed", past.name)));
+        Some(UiNode {
+            id: "board-detail".to_owned(),
+            role: "group".to_owned(),
+            label: Some(detail.title.clone()),
+            is_visible,
+            is_enabled: true,
+            is_selected: false,
+            bounds: widget_bounds(&self.board.detail, &self.window),
+            children: sessions.chain(past).collect(),
+        })
     }
 
     /// Reads a project's tasks when that is this long ago or never happened.
@@ -1530,6 +1663,11 @@ impl Workspace {
     fn render_board(&self) {
         let root = self.board.state.borrow().root.clone();
         self.make_session_tasks(&root);
+        self.render_tasks();
+        self.sync_task_page();
+    }
+
+    fn render_tasks(&self) {
         let (view, warning) = {
             let state = self.board.state.borrow();
             let boards = self.read_boards.borrow();
@@ -1549,7 +1687,6 @@ impl Workspace {
                     .message
                     .set_description(Some(&glib::markup_escape_text(&description)));
                 self.board.views.set_visible_child_name("message");
-                self.board.detail.set_visible(false);
                 clear(&self.board.questions);
                 return;
             };
@@ -1866,7 +2003,6 @@ impl Workspace {
         if let Some(detail) = &view.detail {
             self.fill_board_detail(detail);
         }
-        board.detail.set_visible(view.detail.is_some());
     }
 
     fn board_question(&self, question: &LooseQuestion) -> gtk::Box {
@@ -1907,16 +2043,8 @@ impl Workspace {
             &format!("{} asks", asks.name),
             &["caption", "dim-label"],
         ));
-        // Its long lines would ask for a wide panel.
-        let width = DETAIL_WIDTH - 4 * DETAIL_MARGIN;
         for part in self.ask_context_widgets(&asks.session_id, &asks.ask) {
-            row.append(
-                &adw::Clamp::builder()
-                    .maximum_size(width)
-                    .tightening_threshold(width)
-                    .child(&part)
-                    .build(),
-            );
+            row.append(&part);
         }
         let answer = self.answer_button(&asks.session_id, &asks.ask.id);
         answer.set_halign(gtk::Align::Start);
@@ -2056,7 +2184,9 @@ impl Workspace {
         let workspace = self.clone();
         let id = card.id.clone();
         button.connect_clicked(move |_| {
-            workspace.open_card((!is_opened).then(|| id.clone()), false);
+            // With another page in front, the click brings the card back.
+            let closes = is_opened && workspace.task_page_is_in_view();
+            workspace.open_card((!closes).then(|| id.clone()), false);
         });
         if !view.can_close {
             return button.upcast();
@@ -2077,8 +2207,9 @@ impl Workspace {
         frame.upcast()
     }
 
-    /// Opens a card next to the board, or closes the opened one.
+    /// Opens a card in the right sidebar, or closes the opened one.
     fn open_card(&self, id: Option<String>, is_lifted: bool) {
+        let is_opening = id.is_some();
         {
             let mut state = self.board.state.borrow_mut();
             state.opened = id;
@@ -2088,27 +2219,20 @@ impl Workspace {
         self.board.detail.vadjustment().set_value(0.0);
         // Leave the card's click before the cards are replaced.
         let workspace = self.clone();
-        glib::idle_add_local_once(move || workspace.render_board());
+        glib::idle_add_local_once(move || {
+            workspace.render_board();
+            if is_opening && workspace.has_opened_card() {
+                workspace.show_task_page();
+            }
+        });
     }
 
     fn fill_board_detail(&self, detail: &DetailView) {
         let content = &self.board.detail_content;
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let title = wrapped(&detail.title, &["title-4"]);
-        title.set_hexpand(true);
         title.set_selectable(true);
-        let close = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text("Close")
-            .valign(gtk::Align::Start)
-            .build();
-        close.add_css_class("flat");
-        let workspace = self.clone();
-        close.connect_clicked(move |_| workspace.open_card(None, false));
-        heading.append(&title);
-        heading.append(&close);
         let top = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        top.append(&heading);
+        top.append(&title);
         top.append(&wrapped(&detail.caption, &["caption", "dim-label"]));
         if let Some((url, label)) = &detail.link {
             let link = gtk::Button::builder()
@@ -2205,18 +2329,9 @@ impl Workspace {
             });
             if detail.is_session {
                 let workspace = self.clone();
-                let message = reader_ui::message_widget(&detail.notes, move |href| {
+                section.append(&reader_ui::message_widget(&detail.notes, move |href| {
                     workspace.open_pr_link(href);
-                });
-                // Its long lines would ask for a wide panel.
-                let width = DETAIL_WIDTH - 2 * DETAIL_MARGIN;
-                section.append(
-                    &adw::Clamp::builder()
-                        .maximum_size(width)
-                        .tightening_threshold(width)
-                        .child(&message)
-                        .build(),
-                );
+                }));
             } else {
                 let text = wrapped(&detail.notes, &[]);
                 text.set_selectable(true);

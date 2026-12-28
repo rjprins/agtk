@@ -502,6 +502,7 @@ impl Workspace {
     }
 
     fn reveal_pinned_panel(&self) {
+        self.keep_sidebar_open();
         if !self.changes.split.shows_sidebar() {
             self.changes.split.set_show_sidebar(true);
         }

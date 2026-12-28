@@ -113,6 +113,20 @@ Added on 2026-12-26, at the user's request.
     They fold to a strip and do not disappear, so there is always a way back. It is
     one choice for all boards, as it is about the user and not about a project.
 
+## The opened card
+
+Added on 2026-12-28, at the user's request.
+
+28. An opened card is a page of the right sidebar. It used to have a panel of its own
+    in the board, so with the sidebar open there were two panels next to each other,
+    and only one of them could change its width.
+29. The page is there only while the board shows a card. The sidebar opens for it, and
+    afterwards goes back to its page, or closes if it was closed. So a look at a card
+    changes nothing for the sessions, and agtk does not save the page as the user's choice.
+30. The page has no close button, as the sidebar has one right above it. Closing the
+    sidebar on a card closes the card.
+31. In a narrow window the right sidebar lies over the board, as it does over a session.
+
 ## Not decided
 
 A session exists once it is started, so this board does not show work that is still to

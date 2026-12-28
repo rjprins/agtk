@@ -488,6 +488,7 @@ impl Workspace {
         changes_children.extend(changes_content_nodes(self));
         changes_children.push(files_page_node(self));
         changes_children.push(brief_page_node(self));
+        changes_children.extend(self.task_page_node());
         changes_children.push(UiNode {
             id: "pinned-panel".to_owned(),
             role: "group".to_owned(),

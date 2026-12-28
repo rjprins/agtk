@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 
+use super::board_ui::TASK_PAGE;
 use super::brief_ui::{BRIEF_PAGE, BriefPage};
 use super::explorer_ui::{CHANGES_PAGE, FILES_PAGE, FileExplorer};
 use super::pinned_ui::PinnedPanel;
@@ -14,12 +15,14 @@ use crate::changes::{
     display_changed_path,
 };
 
+pub(super) const SIDEBAR_OPEN_PREFERENCE: &str = "changesSidebarOpen";
 const INITIAL_FILE_LIMIT: usize = 200;
 const COMMITS_AGO_OPTION: &str = "Commits ago…";
 
 /// The right sidebar: a Changes page and a Files page for the selected worktree,
-/// a Brief page for the daily brief and an Updates page for PRs. Under the
-/// pages sits the panel of the pinned session, when there is one.
+/// a Brief page for the daily brief, an Updates page for PRs and a Task page for
+/// the card that is open on the board. Under the pages sits the panel of the
+/// pinned session, when there is one.
 #[derive(Clone)]
 pub(super) struct ChangesSidebar {
     pub split: adw::OverlaySplitView,
@@ -65,7 +68,8 @@ pub(crate) struct ChangesSidebarState {
 }
 
 impl ChangesSidebar {
-    pub fn new(center: &impl IsA<gtk::Widget>) -> Self {
+    /// `task` is the page for the opened card, which the board fills and shows.
+    pub fn new(center: &impl IsA<gtk::Widget>, task: &impl IsA<gtk::Widget>) -> Self {
         let split = adw::OverlaySplitView::new();
         split.set_content(Some(center));
         split.set_sidebar_position(gtk::PackType::End);
@@ -185,6 +189,9 @@ impl ChangesSidebar {
         pages.add_titled(&brief.root, Some(BRIEF_PAGE), "Brief");
         let updates = UpdatesPage::new();
         pages.add_titled(&updates.root, Some(UPDATES_PAGE), "Updates");
+        pages
+            .add_titled(task, Some(TASK_PAGE), "Task")
+            .set_visible(false);
         let pinned = PinnedPanel::new(&pages);
         root.append(&pinned.panes);
 
@@ -245,8 +252,13 @@ impl ChangesSidebar {
         {
             return;
         }
+        self.restore_page(&page);
+    }
+
+    /// Shows a page without remembering it as the user's choice.
+    pub fn restore_page(&self, page: &str) {
         self.restoring_page.set(true);
-        self.pages.set_visible_child_name(&page);
+        self.pages.set_visible_child_name(page);
         self.restoring_page.set(false);
     }
 
@@ -267,6 +279,7 @@ impl ChangesSidebar {
             Some(FILES_PAGE) => "Files".to_owned(),
             Some(BRIEF_PAGE) => "Brief".to_owned(),
             Some(UPDATES_PAGE) => "Updates".to_owned(),
+            Some(TASK_PAGE) => "Task".to_owned(),
             _ => "Changes".to_owned(),
         }
     }

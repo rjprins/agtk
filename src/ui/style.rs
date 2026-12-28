@@ -279,7 +279,6 @@ button.board-close {
 .board-question.board-can-start { --board-color: var(--accent-color); }
 .board-question.board-working { --board-color: var(--warning-color); }
 .board-question.board-waiting { --board-color: color-mix(in srgb, currentColor 65%, transparent); }
-.board-detail { border-left: 1px solid var(--border-color); background: var(--sidebar-bg-color); }
 button.board-link { padding: 4px 6px; font-weight: normal; }
 /* What an agent asks, above its session. Green says it is the user's turn, as on the board. */
 .ask-panel {

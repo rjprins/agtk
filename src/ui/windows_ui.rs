@@ -285,9 +285,9 @@ impl Workspace {
         let recent_first = source.changes.explorer.recent_first.is_active();
         self.changes.explorer.set_recent_first(recent_first);
         self.changes.explorer.recent_first.set_active(recent_first);
-        if let Some(page) = source.changes.pages.visible_child_name() {
-            self.changes.pages.set_visible_child_name(&page);
-        }
+        self.changes
+            .pages
+            .set_visible_child_name(&source.page_besides_task());
     }
 
     /// The window the session's terminal is in, in its main area or its panel.

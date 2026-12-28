@@ -824,7 +824,7 @@ fn build_window(shared: SharedState) -> Workspace {
     center_content.append(&stack);
     main_pane.set_content(Some(&center_content));
 
-    let changes = changes_ui::ChangesSidebar::new(&main_pane);
+    let changes = changes_ui::ChangesSidebar::new(&main_pane, &board.detail);
     tabs_bar.pack_end(&changes.toggle);
 
     // A plain paned keeps the sidebar drag-resizable; .sidebar-pane gives it the libadwaita look.
@@ -1240,8 +1240,12 @@ fn build_window(shared: SharedState) -> Workspace {
     workspace.connect_reader_toggle();
     let changes_workspace = workspace.clone();
     changes.toggle.connect_toggled(move |toggle| {
-        changes_workspace
-            .save_preference("changesSidebarOpen", serde_json::json!(toggle.is_active()));
+        if !changes_workspace.is_sidebar_open_for_task() {
+            changes_workspace.save_preference(
+                changes_ui::SIDEBAR_OPEN_PREFERENCE,
+                serde_json::json!(toggle.is_active()),
+            );
+        }
         if toggle.is_active() {
             changes_workspace.refresh_changes();
         }

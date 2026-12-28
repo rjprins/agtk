@@ -683,6 +683,100 @@ fn the_board_button_opens_the_ticket_of_the_session_and_goes_back() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn an_opened_card_borrows_the_right_sidebar() {
+    let app = App::new();
+    let project = app.directory.path().canonicalize().unwrap().join("shop");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    write_fake_bd(&app);
+    std::fs::write(
+        app.directory.path().join("bd-issues.json"),
+        json!([
+            issue("sh-1", "Choose a style", "open", &[]),
+            issue("sh-2", "Build the shop", "open", &["sh-1"]),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let session = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"manager"}),
+    );
+    let node = |id: &str| find_node(&app.request("ui.inspect", json!({}))["root"], id).cloned();
+    // Whether the sidebar is open, its page and the card that shows in it.
+    let sidebar = || {
+        let card = node("board-detail").filter(|card| card["isVisible"] == true);
+        (
+            node("changes-sidebar").unwrap()["isVisible"] == true,
+            node("changes-header").unwrap()["label"].clone(),
+            card.map(|card| card["label"].clone()),
+        )
+    };
+    let wait = |what: &str, is_open: bool, page: &str, card: Option<&str>| {
+        let expected = (is_open, json!(page), card.map(|card| json!(card)));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while sidebar() != expected {
+            assert!(Instant::now() < deadline, "{what}: {:?}", sidebar());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let open_card = |id: &str| {
+        app.request("ui.open_board", json!({"projectRoot":project,"taskId":id}));
+    };
+    let leave = || app.request("session.select", json!({"sessionId":session["id"]}));
+    let preference = |key: &str| {
+        let store = Store::open(&app.paths.database()).unwrap();
+        store.preference(key).unwrap()
+    };
+
+    // The card opens the closed sidebar, which closes again with it.
+    wait("a closed sidebar", false, "Changes", None);
+    open_card("sh-1");
+    wait("the card", true, "Task", Some("Choose a style"));
+    open_card("sh-2");
+    wait("the next card", true, "Task", Some("Build the shop"));
+    leave();
+    wait("the closed sidebar again", false, "Changes", None);
+
+    // An open sidebar goes back to the page it had.
+    app.request("ui.show", json!({"surface":"files"}));
+    wait("the files", true, "Files", None);
+    open_card("sh-1");
+    wait(
+        "the card over the files",
+        true,
+        "Task",
+        Some("Choose a style"),
+    );
+    leave();
+    wait("the files again", true, "Files", None);
+
+    // With another page in front the card is still open, and it can come back.
+    open_card("sh-1");
+    wait("the card once more", true, "Task", Some("Choose a style"));
+    app.request("ui.show", json!({"surface":"brief"}));
+    wait("the brief", true, "Brief", None);
+    assert_eq!(node("board-detail").unwrap()["label"], "Choose a style");
+    open_card("sh-1");
+    wait(
+        "the card over the brief",
+        true,
+        "Task",
+        Some("Choose a style"),
+    );
+    leave();
+    wait("the brief again", true, "Brief", None);
+
+    // A card is no choice of a page, so a restart does not bring one back.
+    open_card("sh-1");
+    wait("the last card", true, "Task", Some("Choose a style"));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(preference("changesSidebarPage"), Some(json!("brief")));
+    let pages = preference("changesSidebarPages").unwrap_or_default();
+    assert!(!pages.to_string().contains("task"), "{pages}");
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
     let app = App::new();
     let here = app.directory.path().canonicalize().unwrap();

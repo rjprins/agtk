@@ -696,17 +696,21 @@ impl Workspace {
                     .visible_child_name()
                     .map(|name| name.to_string())
                     .unwrap_or_default();
-                workspace.save_preference(SIDEBAR_PAGE_PREFERENCE, serde_json::json!(page));
-                // The brief and updates are not about the worktree, so hide the branch line and refresh button.
-                let worktree_page =
-                    page != brief_ui::BRIEF_PAGE && page != updates_ui::UPDATES_PAGE;
+                // The opened card does not outlive the board, so its page is no choice to keep.
+                let is_task = page == board_ui::TASK_PAGE;
+                if !is_task {
+                    workspace.save_preference(SIDEBAR_PAGE_PREFERENCE, serde_json::json!(page));
+                }
+                // The other pages are not about the worktree, so hide the branch line and refresh button.
+                let worktree_page = matches!(page.as_str(), CHANGES_PAGE | FILES_PAGE);
                 workspace.sync_pr_updates_view();
                 workspace.changes.branch.set_visible(worktree_page);
                 workspace.changes.refresh.set_visible(worktree_page);
                 // Selecting a session restores its worktree's page; it refreshes and keeps focus.
-                if workspace.changes.restoring_page.get() {
+                if workspace.changes.restoring_page.get() || is_task {
                     return;
                 }
+                workspace.keep_sidebar_open();
                 let context = workspace
                     .workspace_tabs
                     .borrow()
