@@ -282,6 +282,8 @@ struct BoardState {
     opened: Option<String>,
     /// It was opened from elsewhere than its card, which may be out of sight.
     is_lifted: bool,
+    /// The card of the last click, for when a second click follows.
+    clicked: Option<String>,
     /// The columns that show all their cards.
     unfolded: BTreeSet<String>,
     drawn: Option<View>,
@@ -705,6 +707,26 @@ impl Workspace {
             });
             part.add_controller(keys);
         }
+        // The first click opens the sidebar, which moves the cards or lies over
+        // them. So the second one counts for the card of the first, wherever it
+        // lands, and is noticed on what holds both the board and the sidebar.
+        let clicks = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_PRIMARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let workspace = self.clone();
+        clicks.connect_pressed(move |clicks, n_press, _, _| {
+            let clicked = workspace.board.state.borrow_mut().clicked.take();
+            if n_press == 2
+                && workspace.board_is_visible()
+                && let Some(id) = clicked
+            {
+                clicks.set_state(gtk::EventSequenceState::Claimed);
+                let workspace = workspace.clone();
+                glib::idle_add_local_once(move || workspace.go_to_card_session(&id));
+            }
+        });
+        self.changes.split.add_controller(clicks);
         // Who closes the sidebar on a card is done with the card.
         let workspace = self.clone();
         self.changes
@@ -1248,14 +1270,18 @@ impl Workspace {
                 Vec::new(),
             )
         }));
-        for column in &view.columns {
+        let widgets = children(self.board.columns.upcast_ref());
+        for (column, widget) in view.columns.iter().zip(widgets) {
+            let widgets = card_widgets(&widget);
             let cards = column
                 .cards
                 .iter()
-                .map(|card| {
+                .zip(widgets)
+                .map(|(card, widget)| {
                     let line = move_line(&card.card.whose_move).unwrap_or_default();
                     UiNode {
                         is_selected: card.relation == Some(Relation::Opened),
+                        bounds: widget_bounds(&widget, &self.window),
                         ..node(
                             format!("board-card-{}", card.card.id),
                             "button",
@@ -2317,6 +2343,7 @@ impl Workspace {
         button.connect_clicked(move |_| {
             // With another page in front, the click brings the card back.
             let closes = is_opened && workspace.task_page_is_in_view();
+            workspace.board.state.borrow_mut().clicked = Some(id.clone());
             workspace.open_card((!closes).then(|| id.clone()), false);
         });
         if !view.can_close {
@@ -2356,6 +2383,27 @@ impl Workspace {
                 workspace.show_task_page();
             }
         });
+    }
+
+    /// Goes to the session on a card. Without one the card is open afterwards,
+    /// with what there is to do about it.
+    fn go_to_card_session(&self, id: &str) {
+        let session = {
+            let state = self.board.state.borrow();
+            let boards = self.read_boards.borrow();
+            let board = boards.get(&state.root).and_then(|read| read.board.as_ref());
+            board.and_then(|board| {
+                let standings = self.board_standings(board, &state.root);
+                Some(session_to_open(standings.sessions.get(id)?)?.id.clone())
+            })
+        };
+        if session.is_some_and(|session| self.show_session(&session)) {
+            return;
+        }
+        let is_open = self.board.state.borrow().opened.as_deref() == Some(id);
+        if !is_open || !self.task_page_is_in_view() {
+            self.open_card(Some(id.to_owned()), false);
+        }
     }
 
     fn fill_board_detail(&self, detail: &DetailView) {
@@ -2758,6 +2806,17 @@ fn standing_line(session: &TaskSession) -> String {
     }
 }
 
+/// Of the sessions on a task, the one that asks something, or else the first one
+/// that is not parked.
+fn session_to_open(sessions: &[TaskSession]) -> Option<&TaskSession> {
+    sessions.iter().min_by_key(|session| {
+        (
+            !matches!(session.standing, Standing::Asks(_)),
+            session.is_parked,
+        )
+    })
+}
+
 /// How a session without a card stands, and the agents it started. A manager at
 /// rest says nothing of itself, as its agents tell more.
 fn loose_session_line(loose: &LooseSession) -> String {
@@ -2935,8 +2994,22 @@ fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, is_set: bool) {
     }
 }
 
+fn children(container: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
+    std::iter::successors(container.first_child(), |child| child.next_sibling())
+}
+
 fn column_scroll(column: &gtk::Box) -> Option<gtk::ScrolledWindow> {
     column.last_child().and_downcast()
+}
+
+/// The cards of a column, in their order. A folded column shows none.
+fn card_widgets(column: &gtk::Widget) -> Vec<gtk::Widget> {
+    column
+        .downcast_ref()
+        .and_then(column_scroll)
+        .and_then(|scroll| scroll.child().and_downcast::<gtk::Viewport>()?.child())
+        .map(|cards| children(&cards).collect())
+        .unwrap_or_default()
 }
 
 /// How far each column is scrolled, by its state.
@@ -3022,6 +3095,32 @@ mod tests {
             line(Standing::Asks("Merge?".to_owned()), Some("2 working")),
             "asks you something · agents: 2 working"
         );
+    }
+
+    #[test]
+    fn a_card_leads_to_the_session_that_asks_and_else_to_one_that_is_not_parked() {
+        let session = |id: &str, standing, is_parked| TaskSession {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            standing,
+            is_parked,
+        };
+        let parked = session("parked", Standing::Rests, true);
+        let first = session("first", Standing::Works, false);
+        let second = session("second", Standing::Works, false);
+        let asking = session("asking", Standing::Asks("Merge?".to_owned()), true);
+        let mut sessions = Vec::new();
+        let leads_to = |sessions: &[TaskSession]| Some(session_to_open(sessions)?.id.clone());
+        assert_eq!(leads_to(&sessions), None);
+        for (session, expected) in [
+            (parked, "parked"),
+            (first, "first"),
+            (second, "first"),
+            (asking, "asking"),
+        ] {
+            sessions.push(session);
+            assert_eq!(leads_to(&sessions).as_deref(), Some(expected));
+        }
     }
 
     #[test]

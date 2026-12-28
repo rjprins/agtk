@@ -144,6 +144,18 @@ Added on 2026-12-28, at the user's request.
 35. New Session is a button with a label above the board, next to the plus of
     decision 26. The plus is small, and scrolls away with its column on a wide board.
 
+## From a card to its session
+
+Added on 2026-12-28, at the user's request.
+
+36. A double-click on a card goes to its session. The first click opens the card right
+    away, as it always did: waiting to see whether a second one follows would make every
+    look at a card slower. So the sidebar shows for a moment on the way to the session.
+37. The second click counts for the card of the first one. The sidebar that opens makes
+    the columns narrower, so another card can be under the pointer by then.
+38. A closed session is not resumed this way, as that starts an agent. The card opens,
+    with Resume in it.
+
 ## Not decided
 
 A session exists once it is started, so this board does not show work that is still to

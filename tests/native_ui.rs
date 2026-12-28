@@ -820,6 +820,135 @@ fn an_opened_card_borrows_the_right_sidebar() {
 }
 
 #[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn a_double_click_on_a_card_goes_to_its_session() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let app = App::maximized();
+    let project = app.directory.path().canonicalize().unwrap().join("shop");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    write_fake_bd(&app);
+    std::fs::write(
+        app.directory.path().join("bd-issues.json"),
+        json!([
+            issue("sh-1", "Choose a style", "open", &[]),
+            issue("sh-2", "Build the shop", "review", &[]),
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let create = |name: &str| {
+        let session = app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":project,"projectRoot":project,"name":name}),
+        );
+        session["id"].as_str().unwrap().to_owned()
+    };
+    let building = create("sh-2 shop");
+    let manager = create("manager");
+    app.request("session.select", json!({"sessionId":manager}));
+
+    let node = |id: &str| find_node(&app.request("ui.inspect", json!({}))["root"], id).cloned();
+    let selected = || app.request("app.get_state", json!({}))["selectedSessionId"].clone();
+    let opened = || node("board-detail").map(|card| card["label"].clone());
+    let wait = |what: &str, is_right: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !is_right() {
+            assert!(Instant::now() < deadline, "{what}: {:?}", opened());
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let send = |path: &str, interface: &str, method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            path,
+            interface,
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap()
+    };
+    let remote = send(
+        "/org/gnome/Mutter/RemoteDesktop",
+        destination,
+        "CreateSession",
+        None,
+    );
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        send(
+            &remote_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters,
+        );
+        thread::sleep(Duration::from_millis(40));
+    };
+    call("Start", None);
+    thread::sleep(Duration::from_millis(1_000));
+    // Near the right edge of the card, which the opening sidebar moves away.
+    let click = |id: &str, count: usize| {
+        // The sidebar may still be on its way.
+        thread::sleep(Duration::from_millis(800));
+        let bounds = node(id).unwrap()["bounds"].clone();
+        let at = |key: &str| bounds[key].as_f64().unwrap();
+        let x = at("x") + at("width") - 30.0;
+        let y = at("y") + at("height") / 2.0;
+        for motion in [(-10000.0, -10000.0), (x, y)] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+        }
+        for _ in 0..count {
+            for down in [true, false] {
+                call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+            }
+            // Time for the first click to open the card.
+            thread::sleep(Duration::from_millis(60));
+        }
+    };
+
+    // One click opens the card, and a later one closes it.
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait("the board", &|| node("board-card-sh-2").is_some());
+    click("board-card-sh-2", 1);
+    wait("the card", &|| opened() == Some(json!("Build the shop")));
+    click("board-card-sh-2", 1);
+    wait("the closed card", &|| opened().is_none());
+    assert_eq!(selected(), manager);
+
+    // A double-click goes to the session, and the sidebar closes again.
+    click("board-card-sh-2", 2);
+    wait("the session of the card", &|| {
+        selected() == building
+            && node("terminal-pane").is_some_and(|pane| pane["isVisible"] == true)
+            && node("changes-sidebar").unwrap()["isVisible"] == false
+    });
+
+    // Without a session there is only the card to open.
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait("the board again", &|| node("board-card-sh-1").is_some());
+    click("board-card-sh-1", 2);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(opened(), Some(json!("Choose a style")));
+    assert_eq!(selected(), building);
+    // Also when it was open already, and the first click closes it.
+    click("board-card-sh-1", 2);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(opened(), Some(json!("Choose a style")));
+    call("Stop", None);
+}
+
+#[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
     let app = App::new();
