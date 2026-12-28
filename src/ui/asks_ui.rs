@@ -199,6 +199,7 @@ impl AskPanel {
             .focus_on_click(false)
             .build();
         title.add_css_class("heading");
+        title.add_css_class("ask-title");
         let caption = gtk::Label::builder()
             .xalign(0.0)
             .ellipsize(gtk::pango::EllipsizeMode::End)

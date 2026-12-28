@@ -24,7 +24,8 @@ impl ChromeStyle {
     }
 
     /// Ctrl+plus and Ctrl+minus scale the system font rather than replacing it.
-    /// The reader view scales it too, by its own size: a rem is the system font's.
+    /// The reader view and the ask panel scale it too, by the reader's size: a rem is
+    /// the system font's.
     pub(super) fn apply(&self, font_size: u8, reader_size: u8, palette: Option<ChromePalette>) {
         let percent = u32::from(font_size) * 100 / u32::from(DEFAULT_UI_FONT_SIZE);
         let reader = f64::from(reader_size) / f64::from(DEFAULT_UI_FONT_SIZE);
@@ -33,7 +34,7 @@ impl ChromeStyle {
             .map(|palette| palette_css(&palette))
             .unwrap_or_default();
         self.provider.load_from_string(&format!(
-            "window {{ font-size: {percent}%; }}\n.reader {{ font-size: {reader:.3}rem; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{colors}{CHROME_CSS}"
+            "window {{ font-size: {percent}%; }}\n.reader, .ask-panel {{ font-size: {reader:.3}rem; }}\n.provider-icon {{ -gtk-icon-size: {icon}px; }}\n{colors}{CHROME_CSS}"
         ));
     }
 }
@@ -286,6 +287,8 @@ button.board-link { padding: 4px 6px; font-weight: normal; }
   border-bottom: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--success-color) 12%, transparent);
 }
+/* As large as the reader's prose. */
+.ask-title, .ask-context { font-size: 1.07em; line-height: 1.4; }
 .ask-context { padding: 2px 12px 8px 40px; }
 .ask-part { color: var(--success-color); }
 .ask-answer { padding: 6px 12px 6px 40px; }

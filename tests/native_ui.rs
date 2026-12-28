@@ -7253,7 +7253,7 @@ with open(sys.argv[1], "ab", buffering=0) as received:
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
-fn ctrl_scroll_over_the_reader_resizes_only_the_reader() {
+fn ctrl_scroll_over_the_reader_or_an_ask_resizes_only_those() {
     use glib::variant::ToVariant;
 
     assert_eq!(
@@ -7380,13 +7380,60 @@ fn ctrl_scroll_over_the_reader_resizes_only_the_reader() {
     // Over the sidebar only the UI changes, and the reader keeps its size.
     ctrl_scroll_at(120.0, 400.0, 2);
     wait_for_sizes((11, 17));
+
+    // The ask panel has the reader's size, so there a scroll changes that one.
+    let set_state = |state: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":state}));
+    };
+    set_state("busy");
+    let ask = app.request(
+        "session.ask_user",
+        json!({"sessionId":id,"title":"May it open?","about":"It is **tested**."}),
+    )["askId"]
+        .clone();
+    set_state("ready");
+    let panel = || {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        let panel = find_node(&root, "ask-panel").unwrap();
+        let bounds = panel["bounds"].clone();
+        let side = |name: &str| bounds[name].as_f64().unwrap_or_default();
+        (panel["isVisible"] == true)
+            .then(|| (side("x"), side("y"), side("width"), side("height")))
+            .filter(|(_, _, _, height)| *height > 0.0)
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while panel().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "no ask panel: {}",
+            app.request("app.get_state", json!({}))["sessions"]
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let (x, y, width, height) = panel().unwrap();
+    ctrl_scroll_at(x + width / 2.0, y + height / 2.0, -4);
+    wait_for_sizes((11, 21));
+    thread::sleep(Duration::from_millis(300));
+    let larger = panel().unwrap().3;
+    if let Ok(target) = std::env::var("AGTK_TEST_CAPTURE_DIR") {
+        let capture = app.request("ui.capture", json!({}));
+        std::fs::copy(
+            capture["path"].as_str().unwrap(),
+            std::path::Path::new(&target).join("ask-after.png"),
+        )
+        .unwrap();
+    }
+    assert!(larger > height, "the panel stayed {height} high: {larger}");
+    app.request("session.close_asks", json!({"sessionId":id,"askIds":[ask]}));
+
     app.activate_action("increase-font-size");
-    wait_for_sizes((12, 18));
+    wait_for_sizes((12, 22));
     call("Stop", None);
 
     app.stop();
     app.start();
-    assert_eq!(sizes(&app), (12, 18));
+    assert_eq!(sizes(&app), (12, 22));
     app.request("session.close", json!({"sessionId":id}));
 }
 

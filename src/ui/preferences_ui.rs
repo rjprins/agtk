@@ -80,7 +80,7 @@ impl PreferencesDialog {
         interface.add(&text_size);
         let reader_text_size = adw::SpinRow::builder()
             .title("Reader Text Size")
-            .subtitle("The reader view of a Claude session, independent of the interface")
+            .subtitle("The reader view and the ask panel, independent of the interface")
             .adjustment(&gtk::Adjustment::new(
                 f64::from(DEFAULT_UI_FONT_SIZE),
                 f64::from(MIN_READER_FONT_SIZE),

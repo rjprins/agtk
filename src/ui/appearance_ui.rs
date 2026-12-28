@@ -8,7 +8,7 @@ use crate::appearance::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FontSurface {
     Ui,
-    /// The reader view of a Claude session.
+    /// The reader view of a Claude session, and the ask panel above any session.
     Reader,
     Terminal,
     /// The terminal in the pinned session's panel, which has a size of its own.
@@ -374,7 +374,7 @@ impl Workspace {
                 }
             } else if widget.ancestor(webkit6::WebView::static_type()).is_some() {
                 FontSurface::Viewer
-            } else if reader_ui::is_in_reader(&widget) {
+            } else if reader_ui::has_reader_size(&widget) {
                 FontSurface::Reader
             } else {
                 FontSurface::Ui

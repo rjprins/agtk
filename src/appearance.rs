@@ -56,8 +56,9 @@ pub struct AppearancePreferences {
     pub font: String,
     #[serde(default = "default_ui_font_size")]
     pub ui_font_size: u8,
-    /// The text size of the reader view, on the scale of `ui_font_size`. None
-    /// in settings from before the reader had its own: it starts at the UI size.
+    /// The text size of the reader view and the ask panel, on the scale of
+    /// `ui_font_size`. None in settings from before the reader had its own: it
+    /// starts at the UI size.
     #[serde(default)]
     pub reader_font_size: Option<u8>,
     #[serde(default = "default_viewer_font_size")]

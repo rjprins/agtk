@@ -1839,10 +1839,11 @@ fn shell_command(code: &str) -> Option<String> {
     Some(lines.join("\n").trim().to_owned()).filter(|command| !command.is_empty())
 }
 
-/// Whether a widget is part of a reader view, its message box included.
-pub(super) fn is_in_reader(widget: &gtk::Widget) -> bool {
+/// Whether a widget has the reader's text size: it is part of a reader view, its
+/// message box included, or of the ask panel above a session.
+pub(super) fn has_reader_size(widget: &gtk::Widget) -> bool {
     std::iter::successors(Some(widget.clone()), gtk::Widget::parent)
-        .any(|widget| widget.has_css_class("reader"))
+        .any(|widget| widget.has_css_class("reader") || widget.has_css_class("ask-panel"))
 }
 
 /// The href of a link to a file found in the conversation, in the form
