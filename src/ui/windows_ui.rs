@@ -189,7 +189,7 @@ impl Workspace {
                 window.pin_session(id, false);
             }
             if let Some(id) = &snapshot.selected
-                && !window.focus_hides(id)
+                && !window.hides(id)
             {
                 window.activate_session(id);
             }

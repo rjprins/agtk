@@ -17,9 +17,9 @@ const NOT_AN_AGENT: &str = "only an agent that runs in an agtk session can ask t
 
 /// How the session's agent came to rest, or `None` while it works or will go
 /// on. An agent that waits for one it started itself is not done yet, and a
-/// parked one goes on when the user resumes it.
+/// parked or shelved one goes on when the user picks it up again.
 fn stop_of(record: &SessionRecord, facts: QueueFacts, now: u64) -> Option<Stop> {
-    if record.is_parked() || !has_rested(record, now) {
+    if record.is_parked() || record.shelved.is_some() || !has_rested(record, now) {
         return None;
     }
     match record.state {

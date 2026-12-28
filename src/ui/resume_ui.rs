@@ -181,6 +181,19 @@ impl Workspace {
         if ids.is_empty() {
             return;
         }
+        let count = ids.len();
+        let message = if count == 1 {
+            "Resuming 1 session".to_owned()
+        } else {
+            format!("Resuming {count} sessions")
+        };
+        self.overlay.add_toast(super::plain_toast(&message));
+        self.start_stopped_sessions(ids);
+    }
+
+    /// Starts sessions without a process again in their rows. Agents resume
+    /// their conversation, and the others start afresh in the same directory.
+    pub(super) fn start_stopped_sessions(&self, ids: Vec<String>) {
         let (agents, others): (Vec<_>, Vec<_>) = {
             let sessions = self.sessions.borrow();
             ids.into_iter()
@@ -191,13 +204,6 @@ impl Workspace {
                     })
                 })
         };
-        let count = agents.len() + others.len();
-        let message = if count == 1 {
-            "Resuming 1 session".to_owned()
-        } else {
-            format!("Resuming {count} sessions")
-        };
-        self.overlay.add_toast(super::plain_toast(&message));
         if !agents.is_empty() {
             self.restart_agents(agents, false, None);
         }
@@ -211,6 +217,11 @@ impl Workspace {
         let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
             return;
         };
+        // A shelved one starts once the project comes back, and one that is
+        // closing starts again already.
+        if self.record_is_shelved(&record) || self.closing_sessions.borrow().contains(id) {
+            return;
+        }
         let params = relaunch_params(&record);
         let placement = sessions::Placement {
             position: Some(record.position),

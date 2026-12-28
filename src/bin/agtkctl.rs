@@ -12,13 +12,13 @@ use agtk::control::{
     ControlClient, ControlCommand, ControlRequest, CreateSessionParams, ErrorCode,
     FocusEnterParams, GetTextParams, NudgePostParams, PrAcknowledgeParams, PrLaunchReviewParams,
     PrListParams, PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams,
-    RenameSessionParams, ResponseBody, SendInputParams, SessionCloseAsksParams, SessionIdParams,
-    SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
-    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
-    SessionState, SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams,
-    StateHookSetParams, TurnOutcome, UiDiffScope, UiOpenBoardParams, UiOpenDiffParams,
-    UiOpenFileParams, UiShowParams, UiSurface, WaitCondition, WorktreeCreateParams,
-    WorktreeListParams, WorktreeReapParams,
+    ProjectShelveParams, ProjectUnshelveParams, RenameSessionParams, ResponseBody, SendInputParams,
+    SessionCloseAsksParams, SessionIdParams, SessionKind, SessionMessageManagerParams,
+    SessionNotifyWhenDoneParams, SessionParkParams, SessionReportTurnEndParams,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionState, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope,
+    UiOpenBoardParams, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface, WaitCondition,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::history::submitted_prompt;
 use agtk::instance::{InstanceName, InstancePaths};
@@ -113,6 +113,20 @@ fn run() -> Result<(), Failure> {
         }
         [group, action, root] if group == "project" && action == "remove" => {
             ControlCommand::ProjectRemove(ProjectRemoveParams { root: root.into() })
+        }
+        [group, action, root, rest @ ..] if group == "project" && action == "shelve" => {
+            let force = match rest {
+                [] => false,
+                [flag] if flag == "--force" => true,
+                _ => return Err(usage_failure()),
+            };
+            ControlCommand::ProjectShelve(ProjectShelveParams {
+                root: root.into(),
+                force,
+            })
+        }
+        [group, action, root] if group == "project" && action == "unshelve" => {
+            ControlCommand::ProjectUnshelve(ProjectUnshelveParams { root: root.into() })
         }
         [group, action, rest @ ..] if group == "worktree" => parse_worktree_command(action, rest)?,
         [group, action, rest @ ..] if group == "pr" => parse_pr_command(action, rest)?,
@@ -1431,7 +1445,7 @@ fn usage_failure() -> Failure {
 }
 
 fn usage() -> &'static str {
-    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|ui board PROJECT_ROOT [TASK_ID]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID [--until DAY]|session unpark ID|session state ID STATE [--hook-input|--hook-note]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|read|none|session ask ID --json JSON|session close-asks ID ASK_ID...|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
+    "usage: agtkctl [--instance NAME] <state|ui inspect|ui capture|ui show SURFACE|ui diff SESSION_ID --scope SCOPE --path PATH [--commit OID]|ui file SESSION_ID --path PATH [--line N] [--column N]|ui board PROJECT_ROOT [TASK_ID]|appearance set OPTIONS|shortcut set OPTIONS|shortcut reset --action ACTION|hook show|hook set --command CMD [--states STATE,...]|hook clear|project set ROOT OPTIONS|project remove ROOT|project shelve ROOT [--force]|project unshelve ROOT|worktree list ROOT|worktree create ROOT OPTIONS|worktree reap PATH GUARDS|pr list ROOT|pr acknowledge ROOT ID MARKER|pr auto-review ROOT on|off|pr review ROOT ID|claude presets [--json JSON]|claude apply SESSION_ID PRESET_ID|brief|brief post --json JSON|nudge TEXT|nudge --clear|focus enter [--name NAME] ID...|focus exit|agent list OPTIONS|agent preview PROVIDER ID OPTIONS|agent restore PROVIDER ID OPTIONS|session create OPTIONS|session select ID|session pin ID|session unpin|session visits [--since MS] [--limit N]|session input ID --text TEXT [--no-enter]|session text ID [--lines N]|session rename ID --name NAME|session worktree ID --path PATH|session close ID [--allow-missing]|session restart ID|session fork ID|session park ID [--until DAY]|session unpark ID|session state ID STATE [--hook-input|--hook-note]|session waiting-on-others ID [--reason TEXT] [--until TIME] [--session ID]|session waiting-on-others ID --clear|session report-turn ID question TEXT|done|read|none|session ask ID --json JSON|session close-asks ID ASK_ID...|session notify-when-done ID [--off]|session message-manager TEXT|session magit ID|session review ID|wait OPTIONS> (SURFACE includes changes, files, brief and updates, SCOPE is all|staged|unstaged|untracked|committed|commit)"
 }
 
 fn client_exit_code(error: &ClientError) -> u8 {

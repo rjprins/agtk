@@ -10,12 +10,13 @@ use agtk::control::{
     ClaudePresetApplyParams, ClaudePresetsSetParams, CloseSessionParams, ControlCommand,
     ControlResponse, ControlServer, CreateSessionParams, FocusEnterParams, GetTextParams,
     NudgePostParams, PrAcknowledgeParams, ProjectRemoveParams, ProjectSetParams,
-    RenameSessionParams, SendInputParams, SessionAskUserParams, SessionCloseAsksParams,
-    SessionIdParams, SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams,
-    SessionParkParams, SessionReportTurnEndParams, SessionSetStateParams,
-    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
-    ShortcutSetParams, StateHookSetParams, TurnOutcome, UiShowParams, UiSurface,
-    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
+    ProjectShelveParams, ProjectUnshelveParams, RenameSessionParams, SendInputParams,
+    SessionAskUserParams, SessionCloseAsksParams, SessionIdParams, SessionKind,
+    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
+    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
+    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
+    TurnOutcome, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
+    WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -615,6 +616,24 @@ fn project_set_command_has_a_typed_protocol_mapping() {
     assert_fixture_command(
         &["project", "remove", "/work/agtk"],
         ControlCommand::ProjectRemove(ProjectRemoveParams {
+            root: "/work/agtk".into(),
+        }),
+    );
+    for (arguments, force) in [
+        (&["project", "shelve", "/work/agtk"][..], false),
+        (&["project", "shelve", "/work/agtk", "--force"][..], true),
+    ] {
+        assert_fixture_command(
+            arguments,
+            ControlCommand::ProjectShelve(ProjectShelveParams {
+                root: "/work/agtk".into(),
+                force,
+            }),
+        );
+    }
+    assert_fixture_command(
+        &["project", "unshelve", "/work/agtk"],
+        ControlCommand::ProjectUnshelve(ProjectUnshelveParams {
             root: "/work/agtk".into(),
         }),
     );

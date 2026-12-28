@@ -55,7 +55,8 @@ impl Workspace {
     }
 
     /// Lists every project in the order of the project list: the pinned ones, the
-    /// others with sessions, and the inactive ones, with a line between those.
+    /// others with sessions, the inactive ones and the shelved ones, with a line
+    /// between those.
     fn fill_project_menu(&self) {
         self.fit_project_menu();
         let rows = &self.queue.projects.rows;
@@ -69,8 +70,14 @@ impl Workspace {
             rows.append(&empty);
             return;
         }
-        let group =
-            |project: &crate::control::ProjectSummary| (project.is_pinned, project.is_active);
+        let group = |project: &crate::control::ProjectSummary| {
+            let is_shelved = project.shelved_at.is_some();
+            (
+                project.is_pinned && !is_shelved,
+                project.is_active,
+                is_shelved,
+            )
+        };
         for (index, project) in projects.iter().enumerate() {
             if index > 0 && group(&projects[index - 1]) != group(project) {
                 let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -78,7 +85,11 @@ impl Workspace {
                 separator.set_margin_bottom(6);
                 rows.append(&separator);
             }
-            rows.append(&self.project_menu_row(project));
+            rows.append(&if project.shelved_at.is_some() {
+                self.shelved_project_menu_row(project)
+            } else {
+                self.project_menu_row(project)
+            });
         }
     }
 
@@ -93,14 +104,34 @@ impl Workspace {
         menu.scroll.set_max_content_height(room.max(MIN_MAX_HEIGHT));
     }
 
+    fn close_project_menu_on_click(&self, button: &gtk::Button) {
+        let popover = self.queue.projects.popover.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
+    }
+
+    /// A shelved project has one thing to do: it comes back first.
+    fn shelved_project_menu_row(&self, project: &crate::control::ProjectSummary) -> gtk::Box {
+        let label = project_menu_label(&project.name);
+        label.add_css_class("dim-label");
+        label.set_hexpand(true);
+        // In line with the names above, which are buttons with padding.
+        label.set_margin_start(17);
+        label.set_tooltip_text(Some(&format!("Shelved\n{}", project.root)));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        row.append(&label);
+        let button = self.bring_back_button(&project.root);
+        self.close_project_menu_on_click(&button);
+        row.append(&button);
+        row
+    }
+
     fn project_menu_row(&self, project: &crate::control::ProjectSummary) -> gtk::Box {
         let root = project.root.as_str();
-        let label = gtk::Label::new(Some(&project.name));
-        label.set_xalign(0.0);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.set_max_width_chars(NAME_WIDTH);
-        // Button labels are bold, which would make every project read as a header.
-        label.add_css_class("body");
+        let label = project_menu_label(&project.name);
         let open = gtk::Button::builder()
             .child(&label)
             .hexpand(true)
@@ -118,16 +149,22 @@ impl Workspace {
             self.quick_claude_button(root),
             self.launch_button(root),
             self.resume_button(root),
+            self.shelve_button(project),
         ];
         for button in buttons {
-            let popover = self.queue.projects.popover.downgrade();
-            button.connect_clicked(move |_| {
-                if let Some(popover) = popover.upgrade() {
-                    popover.popdown();
-                }
-            });
+            self.close_project_menu_on_click(&button);
             row.append(&button);
         }
         row
     }
+}
+
+fn project_menu_label(name: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(name));
+    label.set_xalign(0.0);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_max_width_chars(NAME_WIDTH);
+    // Button labels are bold, which would make every project read as a header.
+    label.add_css_class("body");
+    label
 }

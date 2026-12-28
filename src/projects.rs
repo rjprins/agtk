@@ -84,6 +84,10 @@ pub struct ProjectSettings {
     /// `--remote-control` instead.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_control: bool,
+    /// When the user shelved the project, in Unix milliseconds: its sessions
+    /// stopped, and agtk shows nothing of it until it comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelved_at: Option<u64>,
 }
 
 /// Every project a session ran in, with its settings. A project stays listed
@@ -115,6 +119,17 @@ impl ProjectPreferences {
             .entry(root.to_owned())
             .or_default()
             .remote_control = remote_control;
+    }
+
+    /// Puts a project on the shelf, or takes it off with `None`.
+    pub fn set_shelved(&mut self, root: &str, shelved_at: Option<u64>) {
+        self.projects.entry(root.to_owned()).or_default().shelved_at = shelved_at;
+    }
+
+    pub fn is_shelved(&self, root: &Path) -> bool {
+        self.projects
+            .get(root.to_string_lossy().as_ref())
+            .is_some_and(|settings| settings.shelved_at.is_some())
     }
 
     /// Lists a project a session runs in. True when it was not listed yet.

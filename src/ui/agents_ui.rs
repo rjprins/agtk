@@ -743,6 +743,12 @@ impl Workspace {
                 Ok(mut sessions) => {
                     workspace.agents.loading.set(false);
                     workspace.claim_live_conversations(&mut sessions, &[]);
+                    sessions.retain(|item| {
+                        !item
+                            .project_root
+                            .as_deref()
+                            .is_some_and(|root| workspace.projects.borrow().is_shelved(root))
+                    });
                     workspace.agents.sessions.replace(sessions);
                     workspace.agents.selected.borrow_mut().take();
                     workspace.refresh_agent_project_choices();
@@ -1515,6 +1521,35 @@ impl Workspace {
         let Some(provider) = AgentProvider::from_kind(record.kind) else {
             return;
         };
+        // Twice at once would start two agents on one conversation.
+        if self.closing_sessions.borrow().contains(id) {
+            if pending.is_some() {
+                self.report_failure(
+                    pending,
+                    ErrorCode::OperationRefused,
+                    "Could not start the session",
+                    "it is closing or starts again already".to_owned(),
+                );
+            }
+            return;
+        }
+        if let Some(root) = record
+            .project_root
+            .as_deref()
+            .filter(|_| self.record_is_shelved(&record))
+        {
+            // One that was about to start again when its project went back on
+            // the shelf starts with the project.
+            if pending.is_some() || record.shelved.is_none() {
+                self.report_failure(
+                    pending,
+                    ErrorCode::OperationRefused,
+                    "Could not start the session",
+                    shelf_ui::ShelvedProject::new(root).to_string(),
+                );
+            }
+            return;
+        }
         let mut args = conversation_id
             .as_deref()
             .map(|id| provider.resume_args(id))
@@ -2380,7 +2415,7 @@ fn is_between_turns(state: SessionState) -> bool {
 
 /// Whether the agent has no turn in flight and left nothing running in the
 /// background, which a restart would stop.
-fn restart_loses_nothing(session: &SessionView) -> bool {
+pub(super) fn restart_loses_nothing(session: &SessionView) -> bool {
     is_between_turns(session.record.state)
         && !crate::agent_status::rules_for(session.record.kind)
             .has_background_work(&status_ui::screen_text(&session.terminal))

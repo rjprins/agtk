@@ -79,8 +79,12 @@ pub struct ProjectSummary {
     pub name: String,
     pub is_pinned: bool,
     pub is_collapsed: bool,
-    /// Pinned or with sessions. Other projects wait under Inactive Projects.
+    /// Pinned or with sessions, and not shelved. Other projects wait under
+    /// Inactive Projects.
     pub is_active: bool,
+    /// When the user shelved the project. Its sessions are stopped, and hidden
+    /// until it comes back.
+    pub shelved_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,6 +118,8 @@ pub struct SessionSummary {
     pub parked_at: Option<u64>,
     /// When a parked session comes back to the user.
     pub parked_until: Option<u64>,
+    /// Its project is on the shelf, so the user does not see the session.
+    pub is_shelved: bool,
     /// When the agent's last turn ended; looking at the session leaves it alone.
     pub waiting_since: Option<u64>,
     /// The session whose agent started this one through agtk.

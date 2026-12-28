@@ -263,6 +263,12 @@ impl Workspace {
         self.add_target_action("project-remote-control", |workspace, root| {
             workspace.toggle_project_remote_control(root)
         });
+        self.add_target_action("project-shelve", |workspace, root| {
+            workspace.ask_to_shelve_project(root)
+        });
+        self.add_target_action("project-bring-back", |workspace, root| {
+            workspace.bring_back_project(root, None)
+        });
     }
 
     pub(super) fn add_target_action(&self, name: &str, activate: impl Fn(&Self, &str) + 'static) {

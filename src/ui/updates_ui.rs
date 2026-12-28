@@ -147,11 +147,13 @@ impl Workspace {
                 .get(&id)
                 .and_then(|session| session.record.project_root.clone())
         });
-        let Some(root) = root else {
-            return Vec::new();
-        };
+        root.map_or_else(Vec::new, |root| self.project_pr_updates(&root))
+    }
+
+    /// The updates of one project, as `pr_update_list` gives them.
+    pub(super) fn project_pr_updates(&self, root: &Path) -> Vec<PrUpdate> {
         let cache = self.pr_context_cache.borrow();
-        let Some(context) = cache.get(&azure_ui::pr_cache_key(&root)) else {
+        let Some(context) = cache.get(&azure_ui::pr_cache_key(root)) else {
             return Vec::new();
         };
         let mut updates = pr_updates(

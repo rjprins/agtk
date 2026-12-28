@@ -134,7 +134,7 @@ impl Workspace {
             .set(source.inactive_projects_expanded.get());
     }
 
-    fn report_projects_loading(&self, pending: Option<PendingRequest>) {
+    pub(super) fn report_projects_loading(&self, pending: Option<PendingRequest>) {
         self.report_failure(
             pending,
             ErrorCode::InternalError,
@@ -144,7 +144,7 @@ impl Workspace {
     }
 
     /// Saves the projects as they are now, then answers `pending` with all of them.
-    fn save_projects(&self, pending: Option<PendingRequest>) {
+    pub(super) fn save_projects(&self, pending: Option<PendingRequest>) {
         let Some(store) = self.store.borrow().clone() else {
             self.report_projects_loading(pending);
             return;
@@ -215,7 +215,9 @@ impl Workspace {
                     root: root.clone(),
                     is_pinned: settings.is_pinned,
                     is_collapsed: settings.is_collapsed,
-                    is_active: settings.is_pinned || with_sessions.contains(root),
+                    is_active: settings.shelved_at.is_none()
+                        && (settings.is_pinned || with_sessions.contains(root)),
+                    shelved_at: settings.shelved_at,
                 }
             })
             .collect::<Vec<_>>();
@@ -293,6 +295,12 @@ impl Workspace {
                 self.inactive_projects_header(count, is_expanded)
             }
             Some(SidebarKey::InactiveProject(root)) => self.inactive_project_row(root),
+            Some(SidebarKey::Shelved { count, is_expanded }) => {
+                self.shelved_projects_header(count, is_expanded)
+            }
+            Some(SidebarKey::ShelvedProject { root, caption }) => {
+                self.shelved_project_row(root, caption)
+            }
             Some(SidebarKey::QueueGroup {
                 group,
                 count,
@@ -312,6 +320,9 @@ impl Workspace {
     pub(super) fn window_rebuild_sidebar(&self) {
         let projects = self.project_summaries();
         self.menus.worktrees.set_enabled(!projects.is_empty());
+        let (shelved, projects): (Vec<_>, Vec<_>) = projects
+            .into_iter()
+            .partition(|project| project.shelved_at.is_some());
         let (projects, inactive): (Vec<_>, Vec<_>) =
             projects.into_iter().partition(|project| project.is_active);
         let roots = projects
@@ -322,19 +333,19 @@ impl Workspace {
         let focus_active = self.focus_is_active();
         let is_queue = self.queue.is_queue.get();
         let visible_board = self.visible_board();
+        // Focus mode and the shelf leave rows out, and with them their is_visible.
+        for session in self.sessions.borrow().values() {
+            if self.hides(&session.record.id)
+                && let Some(row) = session.row(self.window_id)
+            {
+                row.row.set_visible(false);
+            }
+        }
         if is_queue {
             keys = self.queue_sidebar_keys();
         } else {
             let sessions = self.sessions.borrow();
-            // Focus mode leaves hidden rows out, and with them their is_visible.
-            for session in sessions.values() {
-                if self.focus_hides(&session.record.id)
-                    && let Some(row) = session.row(self.window_id)
-                {
-                    row.row.set_visible(false);
-                }
-            }
-            let shows = |session: &&SessionView| !self.focus_hides(&session.record.id);
+            let shows = |session: &&SessionView| !self.hides(&session.record.id);
             for project in projects {
                 let members = sessions
                     .values()
@@ -355,7 +366,7 @@ impl Workspace {
                 let settings = ProjectSettings {
                     is_pinned: project.is_pinned,
                     is_collapsed,
-                    remote_control: self.projects.borrow().get(&project.root).remote_control,
+                    ..self.projects.borrow().get(&project.root)
                 };
                 keys.push(SidebarKey::project_key(
                     &project.root,
@@ -390,6 +401,16 @@ impl Workspace {
         }
         self.show_queue_captions();
         let mut inactive_keys = Vec::new();
+        if !shelved.is_empty() && !focus_active && !is_queue {
+            let is_expanded = self.shelved_projects_expanded.get();
+            inactive_keys.push(SidebarKey::shelved_key(shelved.len(), is_expanded));
+            if is_expanded {
+                inactive_keys.extend(shelved.iter().map(|project| {
+                    let caption = self.shelved_project_caption(&project.root);
+                    SidebarKey::shelved_project_key(&project.root, &caption)
+                }));
+            }
+        }
         if !inactive.is_empty() && !focus_active && !is_queue {
             let is_expanded = self.inactive_projects_expanded.get();
             inactive_keys.push(SidebarKey::inactive_key(inactive.len(), is_expanded));
@@ -419,7 +440,7 @@ impl Workspace {
     pub(super) fn highlight_selected_session(&self) {
         let selected = self
             .selected_session_id()
-            .filter(|id| self.visible_board().is_none() && !self.focus_hides(id))
+            .filter(|id| self.visible_board().is_none() && !self.hides(id))
             .and_then(|id| self.listed_row_of(&id));
         if let Some(row) = selected
             && self.list.selected_row().as_ref() != Some(&row)
@@ -729,6 +750,13 @@ impl Workspace {
             root,
         ));
         menu.append_section(None, &pin);
+        let shelve = gio::Menu::new();
+        shelve.append_item(&menus::targeted_item(
+            "Shelve Project",
+            "win.project-shelve",
+            root,
+        ));
+        menu.append_section(None, &shelve);
         let more = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .menu_model(&menu)
@@ -803,42 +831,21 @@ impl Workspace {
 
     /// Heads the projects without sessions; the list under it starts collapsed.
     fn inactive_projects_header(&self, count: usize, is_expanded: bool) -> gtk::ListBoxRow {
-        let row = gtk::ListBoxRow::new();
-        row.set_selectable(false);
-        row.set_activatable(false);
-        let contents = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        contents.add_css_class("dim-label");
-        let icon = gtk::Image::from_icon_name(if is_expanded {
-            "pan-down-symbolic"
+        let tooltip = if is_expanded {
+            "Hide projects without sessions"
         } else {
-            "pan-end-symbolic"
-        });
-        icon.set_pixel_size(14);
-        let label = gtk::Label::new(Some("Inactive Projects"));
-        label.set_xalign(0.0);
-        label.set_hexpand(true);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        label.add_css_class("heading");
-        let count_label = gtk::Label::new(Some(&count.to_string()));
-        count_label.add_css_class("numeric");
-        contents.append(&icon);
-        contents.append(&label);
-        contents.append(&count_label);
-        let toggle = gtk::Button::builder()
-            .child(&contents)
-            .hexpand(true)
-            .tooltip_text(if is_expanded {
-                "Hide projects without sessions"
-            } else {
-                "Show projects without sessions"
-            })
-            .build();
-        toggle.add_css_class("flat");
-        toggle.update_state(&[gtk::accessible::State::Expanded(Some(is_expanded))]);
+            "Show projects without sessions"
+        };
         let workspace = self.clone();
-        toggle.connect_clicked(move |_| workspace.set_inactive_projects_expanded(!is_expanded));
-        row.set_child(Some(&toggle));
-        row
+        folding_header(
+            "Inactive Projects",
+            count,
+            is_expanded,
+            tooltip,
+            move || {
+                workspace.set_inactive_projects_expanded(!is_expanded);
+            },
+        )
     }
 
     /// Opening an inactive project launches in it, and its clock button resumes a session there.
@@ -1056,6 +1063,47 @@ fn can_join_project(record: &SessionRecord, root: &Path) -> bool {
     record.worktree_path.is_none() && record.project_root.as_deref() != Some(root)
 }
 
+/// Heads a group of projects under the list, which folds with a click.
+pub(super) fn folding_header(
+    title: &str,
+    count: usize,
+    is_expanded: bool,
+    tooltip: &str,
+    on_toggle: impl Fn() + 'static,
+) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_selectable(false);
+    row.set_activatable(false);
+    let contents = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    contents.add_css_class("dim-label");
+    let icon = gtk::Image::from_icon_name(if is_expanded {
+        "pan-down-symbolic"
+    } else {
+        "pan-end-symbolic"
+    });
+    icon.set_pixel_size(14);
+    let label = gtk::Label::new(Some(title));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.add_css_class("heading");
+    let count_label = gtk::Label::new(Some(&count.to_string()));
+    count_label.add_css_class("numeric");
+    contents.append(&icon);
+    contents.append(&label);
+    contents.append(&count_label);
+    let toggle = gtk::Button::builder()
+        .child(&contents)
+        .hexpand(true)
+        .tooltip_text(tooltip)
+        .build();
+    toggle.add_css_class("flat");
+    toggle.update_state(&[gtk::accessible::State::Expanded(Some(is_expanded))]);
+    toggle.connect_clicked(move |_| on_toggle());
+    row.set_child(Some(&toggle));
+    row
+}
+
 fn group_label(text: &str) -> gtk::ListBoxRow {
     let row = gtk::ListBoxRow::new();
     row.set_selectable(false);
@@ -1069,20 +1117,21 @@ fn group_label(text: &str) -> gtk::ListBoxRow {
 }
 
 /// Pinned projects, then the others with sessions, then the inactive ones, each by
-/// name without regard to case.
+/// name without regard to case. The shelved ones come last.
 fn project_order(
     left: &crate::control::ProjectSummary,
     right: &crate::control::ProjectSummary,
 ) -> std::cmp::Ordering {
-    right
-        .is_active
-        .cmp(&left.is_active)
+    let is_shelved = |project: &crate::control::ProjectSummary| project.shelved_at.is_some();
+    is_shelved(left)
+        .cmp(&is_shelved(right))
+        .then_with(|| right.is_active.cmp(&left.is_active))
         .then_with(|| right.is_pinned.cmp(&left.is_pinned))
         .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
         .then_with(|| left.root.cmp(&right.root))
 }
 
-fn project_name(path: &str) -> String {
+pub(super) fn project_name(path: &str) -> String {
     Path::new(path)
         .file_name()
         .and_then(|name| name.to_str())
@@ -1115,6 +1164,15 @@ enum SidebarKey<'a> {
         is_expanded: bool,
     },
     InactiveProject(&'a str),
+    /// The header above the shelved projects.
+    Shelved {
+        count: usize,
+        is_expanded: bool,
+    },
+    ShelvedProject {
+        root: &'a str,
+        caption: &'a str,
+    },
     /// The header of one group of the Queue view.
     QueueGroup {
         group: QueueGroup,
@@ -1167,6 +1225,18 @@ impl<'a> SidebarKey<'a> {
         format!("inactive-project{KEY_SEPARATOR}{root}")
     }
 
+    fn shelved_key(count: usize, is_expanded: bool) -> String {
+        format!(
+            "shelved{KEY_SEPARATOR}{}{KEY_SEPARATOR}{count}",
+            u8::from(is_expanded)
+        )
+    }
+
+    /// The caption is part of the key, so changing it rebuilds the row.
+    fn shelved_project_key(root: &str, caption: &str) -> String {
+        format!("shelved-project{KEY_SEPARATOR}{root}{KEY_SEPARATOR}{caption}")
+    }
+
     /// The count and expansion are part of the key, so changing them rebuilds the header.
     fn queue_group_key(group: QueueGroup, count: usize, is_expanded: bool) -> String {
         format!(
@@ -1195,6 +1265,17 @@ impl<'a> SidebarKey<'a> {
                 })
             }
             "inactive-project" => Some(Self::InactiveProject(parts.next()?)),
+            "shelved" => {
+                let is_expanded = parts.next()? == "1";
+                Some(Self::Shelved {
+                    is_expanded,
+                    count: parts.next()?.parse().ok()?,
+                })
+            }
+            "shelved-project" => Some(Self::ShelvedProject {
+                root: parts.next()?,
+                caption: parts.next()?,
+            }),
             "queue-group" => {
                 let group = QueueGroup::parse(parts.next()?)?;
                 let is_expanded = parts.next()? == "1";
@@ -1217,6 +1298,7 @@ impl<'a> SidebarKey<'a> {
                         is_pinned,
                         is_collapsed,
                         remote_control,
+                        shelved_at: None,
                     },
                     pr_attention,
                     has_open_board,
@@ -1266,6 +1348,7 @@ mod sidebar_tests {
             is_pinned,
             is_collapsed: false,
             is_active,
+            shelved_at: None,
         };
         let mut projects = [
             project("Archive", false, false),
@@ -1318,6 +1401,7 @@ mod sidebar_tests {
                 is_pinned: true,
                 is_collapsed: false,
                 remote_control: true,
+                shelved_at: None,
             },
             Some(2),
             true,
@@ -1353,6 +1437,27 @@ mod sidebar_tests {
             panic!("inactive project key did not parse");
         };
         assert_eq!(root, "/work/old project");
+    }
+
+    #[test]
+    fn shelved_project_keys_round_trip() {
+        let header = SidebarKey::shelved_key(2, false);
+        let Some(SidebarKey::Shelved { count, is_expanded }) = SidebarKey::parse(&header) else {
+            panic!("shelved header key did not parse");
+        };
+        assert_eq!((count, is_expanded), (2, false));
+
+        for caption in ["", "4 open · 3 parked"] {
+            let row = SidebarKey::shelved_project_key("/work/learn app", caption);
+            let Some(SidebarKey::ShelvedProject {
+                root,
+                caption: shown,
+            }) = SidebarKey::parse(&row)
+            else {
+                panic!("shelved project key did not parse");
+            };
+            assert_eq!((root, shown), ("/work/learn app", caption));
+        }
     }
 
     #[test]

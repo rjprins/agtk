@@ -881,7 +881,7 @@ impl Workspace {
     pub(super) fn refresh_launch_project_choices(&self) {
         let current = self.launch.project.text().trim().to_owned();
         let mut roots = self
-            .project_summaries()
+            .projects_off_shelf()
             .into_iter()
             .map(|project| project.root)
             .collect::<Vec<_>>();

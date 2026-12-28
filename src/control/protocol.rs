@@ -78,6 +78,8 @@ pub enum ControlCommand {
     StateHookSet(StateHookSetParams),
     ProjectSet(ProjectSetParams),
     ProjectRemove(ProjectRemoveParams),
+    ProjectShelve(ProjectShelveParams),
+    ProjectUnshelve(ProjectUnshelveParams),
     WorktreeList(WorktreeListParams),
     WorktreeCreate(WorktreeCreateParams),
     WorktreeReap(WorktreeReapParams),
@@ -283,6 +285,21 @@ pub struct ProjectSetParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectRemoveParams {
+    pub root: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectShelveParams {
+    pub root: PathBuf,
+    /// Also when an agent is at work, or a session cannot come back as it was.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectUnshelveParams {
     pub root: PathBuf,
 }
 
@@ -767,6 +784,16 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             validate_absolute_path(&params.root, "project root")?;
             ControlCommand::ProjectRemove(params)
         }
+        "project.shelve" => {
+            let params: ProjectShelveParams = decode_params(wire.params)?;
+            validate_absolute_path(&params.root, "project root")?;
+            ControlCommand::ProjectShelve(params)
+        }
+        "project.unshelve" => {
+            let params: ProjectUnshelveParams = decode_params(wire.params)?;
+            validate_absolute_path(&params.root, "project root")?;
+            ControlCommand::ProjectUnshelve(params)
+        }
         "worktree.list" => {
             let params: WorktreeListParams = decode_params(wire.params)?;
             validate_absolute_path(&params.project_root, "project root")?;
@@ -1139,6 +1166,8 @@ impl ControlCommand {
             Self::StateHookSet(_) => "state_hook.set",
             Self::ProjectSet(_) => "project.set",
             Self::ProjectRemove(_) => "project.remove",
+            Self::ProjectShelve(_) => "project.shelve",
+            Self::ProjectUnshelve(_) => "project.unshelve",
             Self::WorktreeList(_) => "worktree.list",
             Self::WorktreeCreate(_) => "worktree.create",
             Self::WorktreeReap(_) => "worktree.reap",
@@ -1199,6 +1228,10 @@ impl ControlCommand {
             Self::StateHookSet(params) => Ok(("state_hook.set", serde_json::to_value(params)?)),
             Self::ProjectSet(params) => Ok(("project.set", serde_json::to_value(params)?)),
             Self::ProjectRemove(params) => Ok(("project.remove", serde_json::to_value(params)?)),
+            Self::ProjectShelve(params) => Ok(("project.shelve", serde_json::to_value(params)?)),
+            Self::ProjectUnshelve(params) => {
+                Ok(("project.unshelve", serde_json::to_value(params)?))
+            }
             Self::WorktreeList(params) => Ok(("worktree.list", serde_json::to_value(params)?)),
             Self::WorktreeCreate(params) => Ok(("worktree.create", serde_json::to_value(params)?)),
             Self::WorktreeReap(params) => Ok(("worktree.reap", serde_json::to_value(params)?)),

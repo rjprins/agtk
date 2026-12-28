@@ -22,6 +22,7 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 - Claude Code reports its state through hooks that agtk adds when it starts Claude. Codex, Gemini and Antigravity are read from the screen. You don't change any agent configuration.
 - The status bar shows your Claude and Codex quota, with a graph of the week. For the selected session it shows the tokens, how full the context is, and the model and effort. Click the model or the effort to pick another one for Claude from a menu.
 - Focus mode shows only the sessions you work on now. The others keep running, hidden. See [Focus mode](#focus-mode).
+- Shelve a project you don't work on for now: its sessions stop, and all of it is out of sight. Bring it back, and it is as you left it. See [Shelving a project](#shelving-a-project).
 
 ### See what to do next in a project
 
@@ -332,6 +333,22 @@ Pin one session, such as your assistant, to the right sidebar. It then stays in 
 - agtk remembers the pinned session when it restarts. It stays pinned after Restart Agent and after a resume following a reboot.
 - In a narrow window the right sidebar lies over the main area. Going to a session in the main area then closes the sidebar. Going to the pinned session opens it again.
 
+### Shelving a project
+
+Shelve a project when you are not working on it, and bring it back when you are. Parking is for one session, shelving for the whole project.
+
+- Choose Shelve Project in the project's menu, or click the button with the down arrow on its row in the Start menu. agtk stops the sessions that run, and hides the project everywhere: in the project list, the queue, the counts, the tabs, the board and the Updates page.
+- agtk asks first when an agent is at work, or when a session cannot come back as it was.
+- To bring the project back, open Shelved at the bottom of the project list and click Bring Back, or do so in the Start menu, where shelved projects are at the end. Right after shelving, the message at the bottom has the same button.
+- The sessions that ran then start again. The ones you had parked stay parked, and the ones that had exited stay exited.
+- An agent resumes its conversation. One that was stopped in the middle of its work comes to Your Turn, and its row says so: it does not go on by itself.
+- A shell, a custom command, Gemini and Antigravity start afresh in the same directory, without what ran or showed there.
+- A shelved project stays quiet. Its row under Shelved says how many sessions are open and parked, how many updates there are on your own PRs since you shelved it, and how many parked sessions have reached their day. agtk starts no automatic reviews there.
+- Nothing starts in a shelved project. The launch and resume dialogs leave it out, and a script or an agent that tries gets an error that says to bring it back first.
+- The project stays on the shelf when agtk restarts, and after a reboot agtk does not offer to resume its sessions. Its worktrees stay in use, so a cleanup leaves them alone.
+- A pinned session of the project leaves the side panel, and is not pinned again when the project comes back.
+- From the command line, run `agtkctl project shelve /absolute/project` and `agtkctl project unshelve /absolute/project`. Shelving is refused when it stops work or loses something, with the names of the sessions; add `--force` to do it anyway. `agtkctl state` gives `shelvedAt` for a project, and `isShelved` for its sessions.
+
 ### Focus mode
 
 Focus mode shows only the sessions you choose in the session list. The other sessions keep running, out of sight, until you exit focus mode.
@@ -504,6 +521,8 @@ agtkctl ui capture
 agtkctl ui show changes
 agtkctl ui diff SESSION_ID --scope unstaged --path src/main.rs
 agtkctl ui board /absolute/project
+agtkctl project shelve /absolute/project
+agtkctl project unshelve /absolute/project
 agtkctl pr list /absolute/project
 agtkctl claude presets
 agtkctl claude apply SESSION_ID opus-high

@@ -2502,6 +2502,36 @@ fn azure_pr_attention_and_review_launch_use_the_project_context() {
     );
     app.request("session.close", json!({"sessionId":auto_review_id}));
     assert!(review_checkout(44).is_dir());
+
+    // A project on the shelf starts no reviews, and its PRs do not count.
+    app.request("project.shelve", json!({"root":project}));
+    std::fs::write(
+        &pr_file,
+        json!([pr(44, "later-attention"), pr(45, "later-attention")]).to_string(),
+    )
+    .unwrap();
+    let listed = app.request("pr.list", json!({"projectRoot":project}));
+    assert_eq!(listed["pullRequests"].as_array().unwrap().len(), 2);
+    match app.request_body(
+        "pr.launch_review",
+        json!({"projectRoot":project,"pullRequestId":45}),
+    ) {
+        ResponseBody::Failure(error) => assert_eq!(error.code, ErrorCode::OperationRefused),
+        body => panic!("a review started in a shelved project: {body:?}"),
+    }
+    thread::sleep(Duration::from_millis(700));
+    let state = app.request("app.get_state", json!({}));
+    let sessions = state["sessions"].as_array().unwrap();
+    assert!(
+        !sessions
+            .iter()
+            .any(|session| session["name"] == "review: PR #45")
+    );
+    assert_eq!(state["attention"]["count"], 0);
+    assert!(!review_checkout(45).exists());
+    app.request("project.unshelve", json!({"root":project}));
+    let state = app.request("app.get_state", json!({}));
+    assert!(state["attention"]["count"].as_u64().unwrap() > 0);
 }
 
 #[test]
@@ -4131,6 +4161,269 @@ fn a_project_without_sessions_stays_listed_as_inactive_until_removed() {
     app.stop();
     app.start();
     assert!(listed(&app).is_none());
+}
+
+/// What the shelf tests look at, in one app with two projects.
+struct Shelf {
+    app: App,
+    project: std::path::PathBuf,
+}
+
+impl Shelf {
+    fn new() -> Self {
+        let app = App::new();
+        let base = app.directory.path().canonicalize().unwrap();
+        for name in ["learn-app", "other"] {
+            std::fs::create_dir(base.join(name)).unwrap();
+        }
+        let logs = base.join("codex/sessions/2026/12/28");
+        std::fs::create_dir_all(&logs).unwrap();
+        for conversation in ["resting", "working", "parked"] {
+            std::fs::write(
+                logs.join(format!("rollout-2026-12-28T10-00-00-{conversation}.jsonl")),
+                format!(
+                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{conversation}\"}}}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let project = base.join("learn-app");
+        Self { app, project }
+    }
+
+    /// An agent in the project whose conversation has its own name.
+    fn agent(&self, name: &str, state: &str) -> String {
+        let id = self.start("codex", name, &self.project);
+        self.app.request(
+            "session.set_state",
+            json!({"sessionId":id,"state":state,"conversationId":name}),
+        );
+        id
+    }
+
+    fn start(&self, kind: &str, name: &str, project: &std::path::Path) -> String {
+        let session = self.app.request(
+            "session.create",
+            json!({
+                "kind":kind,"command":"/bin/sh","args":["-c","exec sleep 60"],
+                "cwd":project,"projectRoot":project,"name":name
+            }),
+        );
+        session["id"].as_str().unwrap().to_owned()
+    }
+
+    fn session(&self, name: &str) -> Option<Value> {
+        self.app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["name"] == name)
+            .cloned()
+    }
+
+    /// Waits until the named session is in `state`; it is gone for a moment
+    /// while it starts again.
+    fn wait_state(&self, name: &str, state: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let session = self.session(name);
+            if let Some(session) = &session
+                && session["state"] == state
+            {
+                return session["id"].as_str().unwrap().to_owned();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} is not {state}: {session:?}"
+            );
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn is_listed(&self, name: &str) -> bool {
+        let id = self.session(name).unwrap()["id"].clone();
+        let row = format!("session-{}", id.as_str().unwrap());
+        fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+            (node["id"] == id).then_some(node).or_else(|| {
+                node["children"]
+                    .as_array()?
+                    .iter()
+                    .find_map(|child| find(child, id))
+            })
+        }
+        let inspection = self.app.request("ui.inspect", json!({}));
+        find(&inspection["root"], &row).unwrap()["isVisible"] == true
+    }
+
+    fn root(&self) -> Value {
+        json!({"root":self.project})
+    }
+
+    fn refusal(&self, method: &str, params: Value) -> ErrorCode {
+        match self.app.request_body(method, params) {
+            ResponseBody::Failure(error) => error.code,
+            body => panic!("{method} was not refused: {body:?}"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_shelved_project_is_out_of_sight_and_comes_back_as_it_was() {
+    let mut shelf = Shelf::new();
+    let resting = shelf.agent("resting", "idle");
+    shelf.agent("working", "busy");
+    let parked = shelf.agent("parked", "idle");
+    shelf
+        .app
+        .request("session.park", json!({"sessionId":parked}));
+    shelf.wait_state("parked", "exited");
+    shelf.start("custom", "server", &shelf.project);
+    let other = shelf.start(
+        "custom",
+        "elsewhere",
+        &shelf.project.with_file_name("other"),
+    );
+    shelf
+        .app
+        .request("session.select", json!({"sessionId":resting}));
+
+    // An agent at work and a program without a conversation need a second word.
+    assert_eq!(
+        shelf.refusal("project.shelve", shelf.root()),
+        ErrorCode::OperationRefused
+    );
+    assert!(shelf.is_listed("resting"));
+    assert_eq!(
+        shelf.refusal("project.unshelve", shelf.root()),
+        ErrorCode::OperationRefused
+    );
+
+    let shelved = shelf
+        .app
+        .request("project.shelve", json!({"root":shelf.project,"force":true}));
+    let project = |answer: &Value| {
+        answer["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|listed| listed["name"] == "learn-app")
+            .unwrap()
+            .clone()
+    };
+    assert!(project(&shelved)["shelvedAt"].is_u64());
+    assert_eq!(project(&shelved)["isActive"], false);
+    for name in ["resting", "working", "parked", "server"] {
+        shelf.wait_state(name, "exited");
+        assert!(!shelf.is_listed(name), "{name} still shows");
+        assert_eq!(shelf.session(name).unwrap()["isShelved"], true);
+    }
+    assert!(shelf.is_listed("elsewhere"));
+    let state = shelf.app.request("app.get_state", json!({}));
+    assert_eq!(state["selectedSessionId"], other.as_str());
+    assert_eq!(state["attention"]["count"], 0);
+
+    // Nothing starts or shows there, and nothing in it gets lost by trying.
+    for (method, params) in [
+        ("session.select", json!({"sessionId":resting})),
+        ("session.pin", json!({"sessionId":resting})),
+        ("session.unpark", json!({"sessionId":parked})),
+        ("session.restart", json!({"sessionId":resting})),
+        ("ui.open_board", json!({"projectRoot":shelf.project})),
+        (
+            "session.create",
+            json!({"kind":"custom","command":"/bin/sh","cwd":shelf.project,"projectRoot":shelf.project}),
+        ),
+    ] {
+        assert_eq!(shelf.refusal(method, params), ErrorCode::OperationRefused);
+    }
+
+    // It stays on the shelf when agtk starts again.
+    shelf.app.stop();
+    shelf.app.start();
+    for name in ["resting", "working", "parked", "server"] {
+        shelf.wait_state(name, "exited");
+        assert!(!shelf.is_listed(name), "{name} shows after a restart");
+    }
+
+    let back = shelf.app.request("project.unshelve", shelf.root());
+    assert!(project(&back)["shelvedAt"].is_null());
+    let resumed = shelf.wait_state("resting", "idle");
+    shelf
+        .app
+        .wait_text(&resumed, "__RESTORE_ARGS_resume_resting__");
+    let resumed = shelf.wait_state("working", "idle");
+    shelf
+        .app
+        .wait_text(&resumed, "__RESTORE_ARGS_resume_working__");
+    shelf.wait_state("server", "running");
+    for name in ["resting", "working", "server"] {
+        assert!(shelf.is_listed(name), "{name} did not come back");
+        assert_eq!(shelf.session(name).unwrap()["isShelved"], false);
+    }
+    let parked = shelf.session("parked").unwrap();
+    assert_eq!(parked["state"], "exited");
+    assert!(parked["parkedAt"].is_u64());
+
+    // The one cut off in the middle of its turn is the user's move.
+    let state = shelf.app.request("app.get_state", json!({}));
+    assert_eq!(state["attention"]["count"], 1);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_project_brought_back_or_shelved_at_once_keeps_its_open_sessions() {
+    let shelf = Shelf::new();
+    shelf.agent("resting", "idle");
+    shelf.start("custom", "server", &shelf.project);
+    let force = json!({"root":shelf.project,"force":true});
+    // The sessions still stop, or are about to start, when the next change comes.
+    for _ in 0..3 {
+        shelf.app.request("project.shelve", force.clone());
+        shelf.app.request("project.unshelve", shelf.root());
+    }
+    shelf.wait_state("resting", "idle");
+    shelf.wait_state("server", "running");
+    shelf.app.request("project.shelve", force);
+    for name in ["resting", "server"] {
+        shelf.wait_state(name, "exited");
+    }
+    shelf.app.request("project.unshelve", shelf.root());
+    shelf.wait_state("resting", "idle");
+    shelf.wait_state("server", "running");
+    let state = shelf.app.request("app.get_state", json!({}));
+    assert_eq!(state["sessions"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn a_crash_around_the_shelf_loses_no_session() {
+    let mut shelf = Shelf::new();
+    let resting = shelf.agent("resting", "idle");
+    let root = shelf.project.to_string_lossy().into_owned();
+    shelf.app.stop();
+    // As if agtk crashed after it saved the project, and before it stopped the agent.
+    let store = Store::open(&shelf.app.paths.database()).unwrap();
+    let preference = |shelved_at: Value| {
+        let mut projects = store.preference("projects").unwrap().unwrap();
+        projects["projects"][&root]["shelvedAt"] = shelved_at;
+        store.set_preference("projects", &projects).unwrap();
+    };
+    preference(json!(1));
+    shelf.app.start();
+    shelf.wait_state("resting", "exited");
+    assert!(!shelf.is_listed("resting"));
+    shelf.app.stop();
+
+    // As if it crashed while the project came back: the agent did not start yet.
+    preference(Value::Null);
+    shelf.app.start();
+    let inspection = shelf.app.request("ui.inspect", json!({}));
+    let offered = inspection.to_string();
+    assert!(
+        offered.contains(&format!("resume-session-{resting}")),
+        "agtk does not offer to resume it"
+    );
 }
 
 #[test]

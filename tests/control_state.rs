@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use agtk::appearance::ThemeKey;
 use agtk::control::{
     AppState, AppearanceSummary, AttentionSummary, Bounds, CaptureResult, FocusSummary,
@@ -47,7 +49,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
             name: "agtk".to_owned(),
             is_pinned: true,
             is_collapsed: false,
-            is_active: true,
+            is_active: false,
+            shelved_at: Some(3),
         }],
         worktree_groups: vec![agtk::control::WorktreeGroupSummary {
             project_root: "/work/agtk".to_owned(),
@@ -65,6 +68,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
             position: 0,
             parked_at: None,
             parked_until: None,
+            is_shelved: true,
             waiting_since: None,
             started_by: None,
             waiting_on_others: Some(agtk::control::WaitingOnOthersSummary {
@@ -132,7 +136,8 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "name": "agtk",
                 "isPinned": true,
                 "isCollapsed": false,
-                "isActive": true
+                "isActive": false,
+                "shelvedAt": 3
             }],
             "worktreeGroups": [{
                 "projectRoot": "/work/agtk",
@@ -156,6 +161,7 @@ fn application_state_has_a_stable_machine_readable_shape() {
                 "position": 0,
                 "parkedAt": null,
                 "parkedUntil": null,
+                "isShelved": true,
                 "waitingSince": null,
                 "startedBy": null,
                 "waitingOnOthers": {

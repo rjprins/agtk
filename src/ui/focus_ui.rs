@@ -127,17 +127,6 @@ pub(super) fn unfocus_menu_item(id: &str) -> gio::MenuItem {
     item
 }
 
-/// Scripts get the same answer for every request that would show a hidden session.
-pub(super) fn hidden_session_refusal(request_id: String, session_id: &str) -> ControlResponse {
-    ControlResponse::failure(
-        request_id,
-        ErrorCode::OperationRefused,
-        "Focus mode hides this session in this window; exit focus mode, add it to the focus \
-         set, or use the agtk window whose focus holds it",
-        Some(serde_json::json!({ "sessionId": session_id })),
-    )
-}
-
 /// The banner's line: how many sessions show and how many focus mode hides.
 pub(super) fn banner_title(shown: usize, hidden: usize) -> String {
     let sessions = |count: usize| {
@@ -340,17 +329,43 @@ impl Workspace {
         }
     }
 
+    /// Scripts get the same answer for every request that would show a hidden session.
+    pub(super) fn hidden_session_refusal(
+        &self,
+        request_id: String,
+        session_id: &str,
+    ) -> ControlResponse {
+        ControlResponse::failure(
+            request_id,
+            ErrorCode::OperationRefused,
+            if self.is_shelved(session_id) {
+                "This session's project is shelved; bring the project back first"
+            } else {
+                "Focus mode hides this session in this window; exit focus mode, add it to the \
+                 focus set, or use the agtk window whose focus holds it"
+            },
+            Some(serde_json::json!({ "sessionId": session_id })),
+        )
+    }
+
     /// Says why a jump to a hidden session does nothing. True when it is hidden.
     pub(super) fn refuse_hidden_session(&self, id: &str) -> bool {
-        if !self.focus_hides(id) {
+        if !self.hides(id) {
             return false;
         }
-        let name = self
-            .sessions
-            .borrow()
-            .get(id)
-            .map(|session| session.record.name.clone())
-            .unwrap_or_else(|| id.to_owned());
+        let record = self.sessions.borrow().get(id).map(|s| s.record.clone());
+        let name = record
+            .as_ref()
+            .map_or_else(|| id.to_owned(), |record| record.name.clone());
+        if let Some(root) = record
+            .filter(|record| self.record_is_shelved(record))
+            .and_then(|record| record.project_root)
+        {
+            let root = root.to_string_lossy();
+            let project = projects_ui::project_name(&root);
+            self.offer_to_bring_back(&format!("{name} is in {project}, which is shelved."), &root);
+            return true;
+        }
         let message = match self.focus_holder(id).filter(|_| !self.focus_is_active()) {
             Some(window) => format!("{name} is in focus in {window}."),
             None => format!("{name} is hidden by focus mode. Exit focus mode to see it."),
@@ -369,7 +384,7 @@ impl Workspace {
             window.render_workspace_tabs();
             if window
                 .selected_session_id()
-                .is_some_and(|id| window.focus_hides(&id))
+                .is_some_and(|id| window.hides(&id))
             {
                 window.select_another_session(None);
             }
@@ -400,8 +415,12 @@ impl Workspace {
         let active = self.focus_is_active();
         let (hidden, shown) = {
             let sessions = self.sessions.borrow();
-            let hidden = sessions.keys().filter(|id| self.focus_hides(id)).count();
-            (hidden, sessions.len() - hidden)
+            // What is on the shelf is hidden either way.
+            let (hidden, shown): (Vec<_>, Vec<_>) = sessions
+                .values()
+                .filter(|session| !self.record_is_shelved(&session.record))
+                .partition(|session| self.focus_hides(&session.record.id));
+            (hidden.len(), shown.len())
         };
         let banner = &self.focus_banner;
         if active {
@@ -452,7 +471,7 @@ impl Workspace {
             }
         };
         let projects = self
-            .project_summaries()
+            .projects_off_shelf()
             .into_iter()
             .map(|project| (Some(project.root), project.name))
             .chain([(None, "Other".to_owned())]);

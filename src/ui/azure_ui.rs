@@ -1549,7 +1549,13 @@ impl Workspace {
                 let linked_before = workspace.linked_pr_ids();
                 workspace.match_sessions_to_prs(&loaded.context, &loaded.settled);
                 workspace.observe_pr_news(&loaded, &linked_before);
-                workspace.remove_merged_reviews(&loaded.context);
+                let is_shelved = workspace.is_shelved_checkout(&loaded.context.project_root);
+                if is_shelved {
+                    // Its row on the shelf counts what came in.
+                    workspace.rebuild_sidebar();
+                } else {
+                    workspace.remove_merged_reviews(&loaded.context);
+                }
                 if pr_cache_key(Path::new(workspace.prs.root.text().trim()))
                     == pr_cache_key(&loaded.context.project_root)
                 {
@@ -1576,7 +1582,7 @@ impl Workspace {
                     }
                 }
 
-                if loaded.context.auto_review {
+                if loaded.context.auto_review && !is_shelved {
                     for item in loaded.context.pull_requests.iter().filter(|item| {
                         loaded.changed.contains(&item.pull_request.id)
                             && item
@@ -2114,6 +2120,16 @@ impl Workspace {
         placement: super::sessions::Placement,
         pending: Option<PendingRequest>,
     ) {
+        // Before the review gets a checkout.
+        if self.is_shelved_checkout(project_root) {
+            self.report_failure(
+                pending,
+                ErrorCode::OperationRefused,
+                "Could not start the review",
+                shelf_ui::ShelvedProject::new(project_root).to_string(),
+            );
+            return;
+        }
         let project_root = project_root.to_path_buf();
         let pull_request = item.pull_request.clone();
         let attic = self.paths.attic_dir();
@@ -2152,8 +2168,9 @@ impl Workspace {
         self.pr_preferences
             .borrow()
             .projects
-            .values()
-            .map(|state| state.attention.len())
+            .iter()
+            .filter(|(root, _)| !self.is_shelved_checkout(Path::new(root)))
+            .map(|(_, state)| state.attention.len())
             .sum()
     }
 
@@ -2253,7 +2270,8 @@ impl Workspace {
     }
 
     /// Finds the Azure DevOps projects in the sidebar and refreshes their PR attention.
-    /// Inactive projects show no PR button, so they are not polled.
+    /// Inactive projects show no PR button, so they are not polled. The row of a
+    /// shelved one counts the updates on the user's own PRs.
     pub(super) fn poll_pull_requests(&self) {
         if self.store.borrow().is_none() || self.pr_polls.get() > 0 {
             return;
@@ -2262,7 +2280,7 @@ impl Workspace {
         let roots = self
             .project_summaries()
             .into_iter()
-            .filter(|project| project.is_active)
+            .filter(|project| project.is_active || project.shelved_at.is_some())
             .map(|project| project.root)
             .collect::<Vec<_>>();
         if roots.is_empty() {

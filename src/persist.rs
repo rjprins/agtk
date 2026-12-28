@@ -60,6 +60,10 @@ pub struct SessionRecord {
     /// Its agent was in the middle of a turn when it was parked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked_at_work: bool,
+    /// Set while the session is stopped because its project is on the shelf: it
+    /// ran before, so it starts again when the project comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelved: Option<ShelvedSession>,
     /// When the agent's last turn ended, in Unix milliseconds. Looking at the
     /// session leaves it alone; only new work for the agent moves it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -96,6 +100,15 @@ pub struct SessionRecord {
     pub always_on: bool,
 }
 
+/// What a session was doing when its project went on the shelf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShelvedSession {
+    AtRest,
+    /// Its agent was in the middle of a turn, which does not go on by itself.
+    AtWork,
+}
+
 /// Whose move a session is, as the user set it by hand or its agent reported.
 /// The newest of the two counts. The user's lasts until the agent gets work or
 /// ends a turn, the agent's until it gets new work; news on the session's pull
@@ -114,7 +127,8 @@ pub struct TurnMark {
     /// Set when the session's agent reported this, not the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<WaitReport>,
-    /// What the session waits for, when the user said so with their own mark.
+    /// What the session waits for, when the user said so with their own mark, or
+    /// why it is the user's move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -173,6 +187,7 @@ impl SessionRecord {
             parked_until: None,
             parked_by_agent: false,
             parked_at_work: false,
+            shelved: None,
             waiting_since: None,
             turn_mark: None,
             asks: Vec::new(),
@@ -188,9 +203,23 @@ impl SessionRecord {
     }
 
     /// Whether the session keeps its worktree in use: a running one, or one
-    /// parked to pick up again.
+    /// that is parked or shelved to pick up again.
     pub fn holds_worktree(&self) -> bool {
-        self.state != SessionState::Exited || self.is_parked()
+        self.state != SessionState::Exited || self.is_parked() || self.shelved.is_some()
+    }
+
+    /// Makes it the user's move when the session is about to come back from the
+    /// shelf and its agent was at work: the turn does not go on by itself.
+    pub fn mark_cut_off_by_shelf(&mut self, now: u64) {
+        if self.shelved == Some(ShelvedSession::AtWork) {
+            self.turn_mark = Some(TurnMark {
+                on_others: false,
+                at: now,
+                pr_id: None,
+                report: None,
+                reason: Some("Stopped mid-work when you shelved the project".to_owned()),
+            });
+        }
     }
 }
 

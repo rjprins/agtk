@@ -757,13 +757,17 @@ impl Workspace {
     /// The projects to choose a board from, in the order of the sidebar. Without
     /// a ticket system an inactive one has little to show.
     fn board_projects(&self) -> Vec<crate::control::ProjectSummary> {
-        let mut projects = self.project_summaries();
+        let mut projects = self.projects_off_shelf();
         projects.retain(|project| project.is_active || has_ticket_system(&project.root));
         projects
     }
 
     /// Every project has a board, and so has a directory with a ticket system.
+    /// The board of a shelved project comes back with the project.
     fn has_board(&self, root: &str) -> bool {
+        if self.projects.borrow().is_shelved(Path::new(root)) {
+            return false;
+        }
         let projects = self.project_summaries();
         projects.iter().any(|project| project.root == root) || has_ticket_system(root)
     }
@@ -808,7 +812,7 @@ impl Workspace {
     }
 
     /// Goes back to the tab whose place the board took.
-    fn leave_board(&self) {
+    pub(super) fn leave_board(&self) {
         let before = self.board.state.borrow_mut().came_from.take();
         let before = before.filter(|tab| {
             let tabs = self.workspace_tabs.borrow();
@@ -1143,6 +1147,15 @@ impl Workspace {
         params: crate::control::UiOpenBoardParams,
         pending: PendingRequest,
     ) {
+        if self.projects.borrow().is_shelved(&params.project_root) {
+            self.report_failure(
+                Some(pending),
+                ErrorCode::OperationRefused,
+                "Could not open the board",
+                shelf_ui::ShelvedProject::new(&params.project_root).to_string(),
+            );
+            return;
+        }
         if !self.has_board(&params.project_root.to_string_lossy()) {
             self.report_failure(
                 Some(pending),

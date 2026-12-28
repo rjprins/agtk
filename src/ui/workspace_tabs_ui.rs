@@ -179,11 +179,9 @@ impl Workspace {
             ));
             return;
         };
-        if self.focus_hides(&params.session_id) {
-            let _ = pending.respond(super::focus_ui::hidden_session_refusal(
-                request_id,
-                &params.session_id,
-            ));
+        if self.hides(&params.session_id) {
+            let refusal = self.hidden_session_refusal(request_id, &params.session_id);
+            let _ = pending.respond(refusal);
             return;
         }
         // Diffs show among their worktree's tabs, which a pinned session has left.
@@ -1295,7 +1293,7 @@ impl Workspace {
             match &tab {
                 WorkspaceTabId::Session(session_id) => {
                     // A worktree's other sessions stay out of view in focus mode too.
-                    if self.focus_hides(session_id) {
+                    if self.hides(session_id) {
                         continue;
                     }
                     let Some((session_name, session_kind)) = self

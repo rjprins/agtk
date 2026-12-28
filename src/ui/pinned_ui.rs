@@ -427,7 +427,7 @@ impl Workspace {
             if self.focus_filters() {
                 self.rebuild_sidebar();
             }
-            if (select || self.selected_session_id().is_none()) && !self.focus_hides(&id) {
+            if (select || self.selected_session_id().is_none()) && !self.hides(&id) {
                 self.list.select_row(Some(&row));
             }
         }
@@ -534,6 +534,12 @@ impl Workspace {
     pub(super) fn handle_pin_control(&self, pending: PendingRequest) {
         match pending.request.command.clone() {
             ControlCommand::SessionPin(params) => {
+                if self.is_shelved(&params.session_id) {
+                    let id = pending.request.id.clone();
+                    let refusal = self.hidden_session_refusal(id, &params.session_id);
+                    let _ = pending.respond(refusal);
+                    return;
+                }
                 if !self.pin_session(&params.session_id, true) {
                     let id = pending.request.id.clone();
                     let _ = pending.respond(session_not_found(id, &params.session_id));

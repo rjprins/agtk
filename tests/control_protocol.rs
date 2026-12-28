@@ -144,6 +144,16 @@ fn every_core_method_decodes_to_a_typed_command() {
             "ProjectRemove",
         ),
         (
+            "project.shelve",
+            r#"{"root":"/work/agtk","force":true}"#,
+            "ProjectShelve",
+        ),
+        (
+            "project.unshelve",
+            r#"{"root":"/work/agtk"}"#,
+            "ProjectUnshelve",
+        ),
+        (
             "worktree.list",
             r#"{"projectRoot":"/work/agtk"}"#,
             "WorktreeList",

@@ -125,6 +125,13 @@ impl Workspace {
         }
         if matches!(
             &pending.request.command,
+            ControlCommand::ProjectShelve(_) | ControlCommand::ProjectUnshelve(_)
+        ) {
+            self.handle_shelf_control(pending);
+            return;
+        }
+        if matches!(
+            &pending.request.command,
             ControlCommand::FocusEnter(_) | ControlCommand::FocusExit
         ) {
             self.handle_focus_control(pending);
@@ -428,8 +435,8 @@ impl Workspace {
                 ControlResponse::success(id, serde_json::json!({ "nudge": null }))
             }
             ControlCommand::SessionSelect(params) => {
-                if self.focus_hides(&params.session_id) {
-                    super::focus_ui::hidden_session_refusal(id, &params.session_id)
+                if self.hides(&params.session_id) {
+                    self.hidden_session_refusal(id, &params.session_id)
                 } else if self.is_pinned(&params.session_id) {
                     // It is in view already; the main area keeps its selection.
                     self.focus_pinned_session();
@@ -499,6 +506,8 @@ impl Workspace {
             | ControlCommand::StateHookSet(_)
             | ControlCommand::ProjectSet(_)
             | ControlCommand::ProjectRemove(_)
+            | ControlCommand::ProjectShelve(_)
+            | ControlCommand::ProjectUnshelve(_)
             | ControlCommand::WorktreeList(_)
             | ControlCommand::WorktreeCreate(_)
             | ControlCommand::WorktreeReap(_)

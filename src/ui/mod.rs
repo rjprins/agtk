@@ -91,6 +91,7 @@ pub use rebuild_ui::take_restart_executable;
 mod search_ui;
 mod session_worktree_ui;
 mod sessions;
+mod shelf_ui;
 mod shortcuts_ui;
 mod sidebar;
 mod started_ui;
@@ -251,6 +252,7 @@ struct Workspace {
     projects: Rc<RefCell<ProjectPreferences>>,
     /// Whether the sidebar lists the projects under Inactive Projects, per window.
     inactive_projects_expanded: Rc<Cell<bool>>,
+    shelved_projects_expanded: Rc<Cell<bool>>,
     /// The sidebar's choice between projects and the queue, per window.
     queue: queue_ui::QueueSidebar,
     /// Claude Code has agtk's MCP server; None until that was looked up.
@@ -998,6 +1000,7 @@ fn build_window(shared: SharedState) -> Workspace {
         state_hook: shared.state_hook,
         projects: shared.projects,
         inactive_projects_expanded: Rc::default(),
+        shelved_projects_expanded: Rc::default(),
         queue: queue.clone(),
         claude_has_agtk_tools: Rc::default(),
         asks,
@@ -1492,7 +1495,7 @@ impl Workspace {
                 session
                     .row(self.window_id)
                     .is_some_and(|row| row.row.is_selectable())
-                    && !self.focus_hides(&session.record.id)
+                    && !self.hides(&session.record.id)
             })
             // Taking a session another window shows would leave that one empty.
             .min_by_key(|session| {
@@ -1505,7 +1508,7 @@ impl Workspace {
             .map(|row| row.row.clone());
         if let Some(row) = row {
             self.list.select_row(Some(&row));
-        } else if let Some(fallback_id) = fallback.filter(|id| !self.focus_hides(id)) {
+        } else if let Some(fallback_id) = fallback.filter(|id| !self.hides(id)) {
             // Release the borrow first: selecting a row re-enters the sessions map.
             let row = self.session_row(&fallback_id).map(|row| row.row);
             if let Some(row) = row {

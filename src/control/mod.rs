@@ -11,14 +11,15 @@ pub use protocol::{
     ControlError, ControlRequest, ControlResponse, CreateSessionParams, ErrorCode,
     FocusEnterParams, GetTextParams, MAX_QUESTION_CHARS, MAX_WAIT_REASON_CHARS, NudgePostParams,
     PROTOCOL_VERSION, PrAcknowledgeParams, PrLaunchReviewParams, PrListParams,
-    PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams, RenameSessionParams,
-    ResponseBody, SendInputParams, SessionAskUserParams, SessionCloseAsksParams, SessionIdParams,
-    SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
-    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
-    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
-    TurnOutcome, UiDiffScope, UiOpenBoardParams, UiOpenDiffParams, UiOpenFileParams, UiShowParams,
-    UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout,
-    decode_request, decode_response, encode_request, encode_response, one_line,
+    PrSetAutoReviewParams, ProjectRemoveParams, ProjectSetParams, ProjectShelveParams,
+    ProjectUnshelveParams, RenameSessionParams, ResponseBody, SendInputParams,
+    SessionAskUserParams, SessionCloseAsksParams, SessionIdParams, SessionMessageManagerParams,
+    SessionNotifyWhenDoneParams, SessionParkParams, SessionReportTurnEndParams,
+    SessionSetStateParams, SessionSetWaitingOnOthersParams, SessionVisitsParams,
+    SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams, TurnOutcome, UiDiffScope,
+    UiOpenBoardParams, UiOpenDiffParams, UiOpenFileParams, UiShowParams, UiSurface,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout, decode_request,
+    decode_response, encode_request, encode_response, one_line,
 };
 pub use server::{ControlServer, PendingRequest};
 pub use state::{

@@ -3,7 +3,7 @@ use super::sidebar::{
 };
 use super::turn_end_ui::PromptSender;
 use super::*;
-use crate::persist::now_millis;
+use crate::persist::{ShelvedSession, now_millis};
 use crate::providers::DiscoveryRoots;
 use crate::session::Attachment;
 use std::ffi::OsString;
@@ -350,10 +350,26 @@ impl Workspace {
                 for mut record in records {
                     backfill_restored_session_context(&mut record, &known_project_roots, &manager);
                     let connected = connect_session(&record.socket_path).ok();
-                    // A parked session stays stopped until the user resumes it.
-                    if resume_ui::lost_its_host(record.state, connected.is_some())
-                        && !record.is_parked()
-                    {
+                    let is_shelved = record
+                        .project_root
+                        .as_deref()
+                        .is_some_and(|root| projects.is_shelved(root));
+                    let lost_its_host = resume_ui::lost_its_host(record.state, connected.is_some());
+                    // A parked session stays stopped until the user resumes it, and
+                    // one on the shelf until its project comes back.
+                    if is_shelved {
+                        // It ran, so it starts again with the project.
+                        if record.state != SessionState::Exited && !record.is_parked() {
+                            record.shelved.get_or_insert(ShelvedSession::AtRest);
+                        }
+                    } else if record.shelved.is_some() {
+                        // agtk stopped while the project came off the shelf.
+                        if connected.is_none() {
+                            record.mark_cut_off_by_shelf(now_millis());
+                            lost.push(record.id.clone());
+                        }
+                        record.shelved = None;
+                    } else if lost_its_host && !record.is_parked() {
                         lost.push(record.id.clone());
                     }
                     record.state = if connected.is_some() {
@@ -519,14 +535,16 @@ impl Workspace {
                     workspace.load_focus_mode(focus_mode);
                     workspace.load_window_name(window_name);
                     let mut last = None;
-                    let mut parked_but_running = Vec::new();
+                    let mut stopped_but_running = Vec::new();
                     for (record, connected) in recovered {
                         let (control, attachment) =
                             connected.map_or((None, None), |(c, a)| (Some(c), Some(a)));
                         let id = record.id.clone();
-                        // agtk stopped between parking it and stopping its agent.
-                        if record.is_parked() && control.is_some() {
-                            parked_but_running.push(id.clone());
+                        // agtk stopped between parking or shelving it and stopping it.
+                        if (record.is_parked() || workspace.record_is_shelved(&record))
+                            && control.is_some()
+                        {
+                            stopped_but_running.push(id.clone());
                         }
                         // Its redraw waits in the PTY until the terminal reads past the replay.
                         resume_claude(&record, attachment.as_ref());
@@ -548,7 +566,7 @@ impl Workspace {
                         let shows = |s: &&SessionView| {
                             s.row(workspace.window_id)
                                 .is_some_and(|row| row.row.is_selectable())
-                                && !workspace.focus_hides(&s.record.id)
+                                && !workspace.hides(&s.record.id)
                         };
                         let in_main_area =
                             |id: Option<String>| id.and_then(|id| sessions.get(&id)).filter(shows);
@@ -577,9 +595,7 @@ impl Workspace {
                     }
                     workspace.offer_to_resume_lost_sessions(&lost);
                     workspace.restore_restart_windows();
-                    for id in parked_but_running {
-                        workspace.stop_parked_host(&id);
-                    }
+                    workspace.stop_hosts(&stopped_but_running);
                     workspace.backfill_waiting_since();
                     workspace.backfill_parked_questions();
                     workspace.backfill_ask_context();
@@ -718,6 +734,7 @@ impl Workspace {
                     .filter(|origin| self.sessions.borrow().contains_key(origin))
             });
         let replaces = placement.as_ref().and_then(|p| p.replaces.clone());
+        let is_new = replaces.is_none();
         let always_on = placement.as_ref().is_some_and(|p| p.always_on);
         let turn = placement.map_or(turn_end_ui::KeptTurn::NONE, |p| p.turn);
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
@@ -728,6 +745,14 @@ impl Workspace {
         self.run_io(
             move || {
                 let plan = SessionLaunchPlan::new(params)?;
+                // A new session would run out of sight. One that takes the place
+                // of a row belongs to a project that was off the shelf just now.
+                if let Some(root) = plan.project_root.as_deref()
+                    && is_new
+                    && projects.is_shelved(root)
+                {
+                    return Err(shelf_ui::ShelvedProject::new(root).into());
+                }
                 ensure_private_dir(socket.parent().ok_or("invalid socket path")?)?;
                 let mut record = SessionRecord::discovered(&id, socket.clone());
                 record.name = match plan.name {
@@ -904,6 +929,7 @@ impl Workspace {
                             if focus_pinned {
                                 workspace.focus_pinned_session();
                             }
+                            workspace.shelve_late_session(&id);
                             let terminal = workspace
                                 .sessions
                                 .borrow()
@@ -958,6 +984,8 @@ impl Workspace {
                         .is_some()
                     {
                         ErrorCode::InvalidParams
+                    } else if error.is::<shelf_ui::ShelvedProject>() {
+                        ErrorCode::OperationRefused
                     } else {
                         ErrorCode::InternalError
                     };

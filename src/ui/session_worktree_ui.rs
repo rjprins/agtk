@@ -39,6 +39,15 @@ impl Workspace {
                 Ok((worktree, location.project_root))
             },
             move |workspace, result| match result {
+                // The session would leave the user's view.
+                Ok((_, project_root)) if workspace.projects.borrow().is_shelved(&project_root) => {
+                    workspace.report_failure(
+                        pending,
+                        ErrorCode::OperationRefused,
+                        "Could not change worktree",
+                        shelf_ui::ShelvedProject::new(&project_root).to_string(),
+                    );
+                }
                 Ok((worktree, project_root)) => {
                     workspace.save_session_worktree(&id, worktree, project_root, pending)
                 }

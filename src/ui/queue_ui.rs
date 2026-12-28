@@ -5,7 +5,6 @@
 //! each ask, and the sessions that cannot go on. Below that it lists the
 //! sessions by what they wait for, the longest waiting at the top.
 
-use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::Instant;
 
@@ -589,6 +588,9 @@ fn your_turn_reason(record: &SessionRecord, facts: QueueFacts) -> Option<String>
         return Some("Waits for your answer in the session".to_owned());
     }
     if let Some(mark) = standing_mark(record, facts) {
+        if !mark.on_others {
+            return mark.reason.clone();
+        }
         return Some(facts.wait_over?.describe(mark.wait_reason()));
     }
     if record.state == SessionState::Exited {
@@ -762,7 +764,7 @@ impl Workspace {
         let mut ranked = Vec::new();
         for session in sessions.values() {
             let record = &session.record;
-            if self.focus_hides(&record.id) {
+            if self.hides(&record.id) {
                 continue;
             }
             let facts = facts.get(&record.id).copied().unwrap_or_default();
@@ -797,6 +799,7 @@ impl Workspace {
         self.sessions
             .borrow()
             .values()
+            .filter(|session| !self.record_is_shelved(&session.record))
             .map(|session| {
                 let record = &session.record;
                 let facts = facts.get(&record.id).copied().unwrap_or_default();
@@ -1428,7 +1431,7 @@ impl Workspace {
         let mut waiting = sessions
             .values()
             .map(|session| &session.record)
-            .filter(|record| !self.focus_hides(&record.id))
+            .filter(|record| !self.hides(&record.id))
             .filter(|record| {
                 !self.is_pinned(&record.id)
                     || matches!(record.state, SessionState::Ready | SessionState::Waiting)
@@ -1656,40 +1659,64 @@ impl Workspace {
         self.show_park_state(id);
         self.rebuild_sidebar();
         if parked.state != SessionState::Exited {
-            self.stop_parked_host(id);
+            self.stop_hosts(&[id.to_owned()]);
         }
         Ok(())
     }
 
-    /// Stops the host of a parked session. Its row stays: the terminal's end
-    /// marks it exited, as for any agent that stops.
-    pub(super) fn stop_parked_host(&self, id: &str) {
-        let target = self.sessions.borrow().get(id).map(|session| {
-            (
-                session.record.socket_path.clone(),
-                session.control.as_ref().map(UnixStream::try_clone),
-            )
-        });
-        let Some((socket, Some(control))) = target else {
-            return;
+    /// Stops the hosts of parked or shelved sessions, all at once. Their rows
+    /// stay: the terminal's end marks each exited, as for any agent that stops.
+    pub(super) fn stop_hosts(&self, ids: &[String]) {
+        let targets = {
+            let sessions = self.sessions.borrow();
+            ids.iter()
+                .filter_map(|id| {
+                    let session = sessions.get(id)?;
+                    Some((
+                        session.record.name.clone(),
+                        session.record.socket_path.clone(),
+                        session.control.as_ref()?.try_clone(),
+                    ))
+                })
+                .collect::<Vec<_>>()
         };
+        if targets.is_empty() {
+            return;
+        }
         self.run_io(
             move || {
-                let mut control = control?;
-                control.set_write_timeout(Some(Duration::from_secs(1)))?;
-                control.write_all(b"K")?;
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while socket.exists() {
-                    if Instant::now() >= deadline {
-                        return Err("its session host did not stop".into());
+                let mut stopping = Vec::new();
+                for (name, socket, control) in targets {
+                    let sent = control.and_then(|mut control| {
+                        control.set_write_timeout(Some(Duration::from_secs(1)))?;
+                        control.write_all(b"K")
+                    });
+                    if let Err(error) = sent {
+                        eprintln!("agtk: could not ask the host of {name} to stop: {error}");
                     }
-                    thread::sleep(Duration::from_millis(20));
+                    stopping.push((name, socket));
                 }
-                Ok(())
+                let deadline = Instant::now() + Duration::from_secs(2);
+                // The rest had the same time, so each gets one last look.
+                stopping.retain(|(_, socket)| {
+                    while socket.exists() {
+                        if Instant::now() >= deadline {
+                            return true;
+                        }
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    false
+                });
+                Ok(stopping)
             },
             |workspace, result| {
-                if let Err(error) = result {
-                    workspace.show_error(&format!("Could not stop the parked session: {error}"));
+                let names = result
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>();
+                if !names.is_empty() {
+                    workspace.show_error(&format!("Could not stop {}", names.join(", ")));
                 }
             },
         );
