@@ -142,29 +142,6 @@ pub(super) fn indexed_paths(root: &Path) -> Result<Vec<Vec<u8>>, String> {
         .collect())
 }
 
-pub(super) fn base_refs(root: &Path) -> Result<Vec<String>, String> {
-    let output = run_checked(
-        root,
-        [
-            "for-each-ref",
-            "--format=%(refname:short)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?;
-    let mut refs = output
-        .stdout
-        .split(|byte| *byte == b'\n')
-        .filter(|reference| !reference.is_empty())
-        .filter_map(|reference| std::str::from_utf8(reference).ok())
-        .filter(|reference| !reference.ends_with("/HEAD"))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    refs.sort();
-    refs.dedup();
-    Ok(refs)
-}
-
 pub(super) fn index_identity(root: &Path) -> Result<Vec<u8>, String> {
     let output = run_checked(root, ["ls-files", "--stage", "-z"])?;
     Ok(output.stdout)

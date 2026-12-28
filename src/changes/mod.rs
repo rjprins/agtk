@@ -13,8 +13,22 @@ pub use git::{
     parse_status_porcelain_v2_z,
 };
 
-pub fn list_base_refs(root: &Path) -> Result<Vec<String>, String> {
-    git::base_refs(root)
+/// The branches a worktree can be compared with.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BaseRefs {
+    /// The repository's default branch, such as origin/main.
+    pub default: Option<String>,
+    /// Every other branch, by name.
+    pub others: Vec<String>,
+}
+
+pub fn list_base_refs(root: &Path) -> Result<BaseRefs, String> {
+    let default = crate::git::default_base(root);
+    let mut others = crate::git::branches(root)?;
+    others.retain(|reference| Some(reference) != default.as_ref());
+    others.sort();
+    others.dedup();
+    Ok(BaseRefs { default, others })
 }
 
 /// Every file on disk below `root`, including hidden and Git-ignored files.

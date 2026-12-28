@@ -348,34 +348,26 @@ impl WorktreeManager {
         })
     }
 
+    /// Branches a new worktree can start from. The first is the default:
+    /// origin's main branch, whatever it is called, when there is one.
     pub fn branch_names(&self, repo_root: &Path) -> WorktreeResult<Vec<String>> {
         let repo_root = canonical_repo(repo_root)?;
-        let default = default_branch(&repo_root).ok();
-        let output = git_text(
-            &repo_root,
-            [
-                "for-each-ref",
-                "--format=%(refname:short)",
-                "refs/heads",
-                "refs/remotes",
-            ],
-        )?;
-        let mut branches = BTreeSet::new();
-        for branch in output
-            .lines()
-            .map(str::trim)
-            .filter(|branch| !branch.is_empty())
-        {
-            let branch = branch.strip_prefix("origin/").unwrap_or(branch);
-            if branch != "HEAD" {
-                branches.insert(branch.to_owned());
-            }
-        }
-        let mut branches = branches.into_iter().collect::<Vec<_>>();
-        branches.sort();
-        if let Some(default) = default {
-            branches.retain(|branch| branch != &default);
-            branches.insert(0, default);
+        let mut branches = git::branches(&repo_root)?
+            .into_iter()
+            .map(|branch| match branch.strip_prefix("origin/") {
+                Some(name) => name.to_owned(),
+                None => branch,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let first = [
+            git::default_base(&repo_root),
+            default_branch(&repo_root).ok(),
+        ];
+        for branch in first.into_iter().flatten().rev() {
+            branches.retain(|other| other != &branch);
+            branches.insert(0, branch);
         }
         Ok(branches)
     }

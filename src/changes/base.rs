@@ -149,33 +149,10 @@ fn select_base(
         }
     }
 
-    let origin_head = run_git(
-        root,
-        [
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    )?;
-    if origin_head.status.success() {
-        let reference = output_text(&origin_head);
-        if let Some(oid) = validate_base_ref(root, &reference)? {
-            return Ok(Some((reference, oid)));
-        }
-    }
-
-    for branch in ["main", "master"] {
-        let remote = format!("origin/{branch}");
-        if let Some(oid) = validate_base_ref(root, &format!("refs/remotes/{remote}"))? {
-            return Ok(Some((remote, oid)));
-        }
-        let reference = format!("refs/heads/{branch}");
-        if let Some(oid) = validate_base_ref(root, &reference)? {
-            return Ok(Some((branch.to_owned(), oid)));
-        }
-    }
-    Ok(None)
+    let Some(reference) = crate::git::default_base(root) else {
+        return Ok(None);
+    };
+    Ok(validate_base_ref(root, &reference)?.map(|oid| (reference, oid)))
 }
 
 /// A local base branch is compared through origin's copy when there is one:

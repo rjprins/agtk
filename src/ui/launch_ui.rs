@@ -111,6 +111,8 @@ pub(super) struct LaunchDialog {
     pub(super) base_branch: gtk::Entry,
     pub(super) base_branch_dropdown: gtk::DropDown,
     pub(super) base_branch_choices: gtk::StringList,
+    /// The base branch that new worktrees of the chosen project start from.
+    pub(super) default_base: Rc<RefCell<String>>,
     pub(super) base_branch_completion: gtk::ListStore,
     pub(super) base_branch_completion_items: Rc<RefCell<Vec<(String, String)>>>,
     pub(super) worktree_values: Rc<RefCell<Vec<Option<String>>>>,
@@ -427,6 +429,7 @@ impl LaunchDialog {
             base_branch,
             base_branch_dropdown,
             base_branch_choices,
+            default_base: Rc::new(RefCell::new(DEFAULT_BASE_BRANCH.to_owned())),
             base_branch_completion,
             base_branch_completion_items,
             worktree_values: Rc::new(RefCell::new(Vec::new())),
@@ -526,10 +529,12 @@ impl Workspace {
             if self.launch.branch.text().trim().is_empty() {
                 self.launch.branch.set_text(&generated_branch_name());
             }
-            if self.launch.base_branch.text().trim().is_empty()
-                || self.launch.base_branch.text() == "main"
-            {
-                self.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+            // The local copy of the default branch lags behind origin's.
+            let base = self.launch.base_branch.text().trim().to_owned();
+            let is_local_default =
+                self.launch.default_base.borrow().strip_prefix("origin/") == Some(base.as_str());
+            if base.is_empty() || is_local_default {
+                self.reset_launch_base_branch();
             }
             self.launch.new_worktree_radio.set_active(true);
         } else {
@@ -777,9 +782,10 @@ impl Workspace {
         self.set_launch_location(root, root);
         self.set_launch_worktree_mode(WorktreeMode::Existing);
         self.launch.branch.set_text(&generated_branch_name());
-        self.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+        self.reset_launch_base_branch();
         self.refresh_launch_project_choices();
         self.refresh_launch_worktree_choices();
+        self.refresh_launch_base_branches();
         self.launch.modal.present();
     }
 
@@ -816,9 +822,10 @@ impl Workspace {
         );
         self.set_launch_worktree_mode(WorktreeMode::Existing);
         self.launch.branch.set_text(&generated_branch_name());
-        self.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+        self.reset_launch_base_branch();
         self.refresh_launch_project_choices();
         self.refresh_launch_worktree_choices();
+        self.refresh_launch_base_branches();
         self.worktrees.modal.hide();
         self.launch.modal.present();
     }
@@ -852,6 +859,7 @@ impl Workspace {
         self.launch
             .base_branch
             .set_text(&format!("origin/{}", item.pull_request.source_branch));
+        self.refresh_launch_base_branches();
         self.prs.modal.hide();
         self.launch.modal.present();
     }
@@ -864,7 +872,7 @@ impl Workspace {
             self.set_launch_worktree_mode(WorktreeMode::Existing);
         }
         if had_context {
-            self.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+            self.reset_launch_base_branch();
         }
     }
 
@@ -1041,7 +1049,7 @@ impl Workspace {
         self.launch.cwd.set_text(&root);
         self.set_launch_worktree_mode(self.launch.worktree_mode.get());
         self.launch.branch.set_text(&generated_branch_name());
-        self.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+        self.reset_launch_base_branch();
         self.refresh_launch_worktree_choices();
         self.refresh_launch_base_branches();
     }
@@ -1152,10 +1160,15 @@ impl Workspace {
             });
     }
 
+    fn reset_launch_base_branch(&self) {
+        let default = self.launch.default_base.borrow().clone();
+        self.launch.base_branch.set_text(&default);
+    }
+
     fn refresh_launch_base_branches(&self) {
         let root = launch_path_text(&self.launch.project).unwrap_or_default();
         if root.is_empty() {
-            let branches = base_branch_choices(Vec::new());
+            let branches = [DEFAULT_BASE_BRANCH.to_owned()];
             self.launch.updating_choices.set(true);
             replace_string_list(&self.launch.base_branch_choices, &branches);
             self.launch
@@ -1187,17 +1200,16 @@ impl Workspace {
                 let Ok(branches) = result else {
                     return;
                 };
-                let branches = base_branch_choices(branches);
+                let Some(default) = branches.first().cloned() else {
+                    return;
+                };
+                let previous = workspace.launch.default_base.replace(default);
                 workspace.launch.updating_choices.set(true);
                 replace_string_list(&workspace.launch.base_branch_choices, &branches);
                 workspace
                     .launch
                     .base_branch
-                    .set_placeholder_text(Some(if branches.is_empty() {
-                        DEFAULT_BASE_BRANCH
-                    } else {
-                        "Search branches…"
-                    }));
+                    .set_placeholder_text(Some("Search branches…"));
                 replace_completion_items(
                     &workspace.launch.base_branch_completion,
                     &workspace.launch.base_branch_completion_items,
@@ -1206,8 +1218,10 @@ impl Workspace {
                         .map(|branch| (branch.clone(), branch.clone()))
                         .collect(),
                 );
-                if workspace.launch.base_branch.text().trim().is_empty() {
-                    workspace.launch.base_branch.set_text(DEFAULT_BASE_BRANCH);
+                // The default of the project before this one may not exist here.
+                let base = workspace.launch.base_branch.text().trim().to_owned();
+                if base.is_empty() || base == previous {
+                    workspace.reset_launch_base_branch();
                 }
                 let selected = branches
                     .iter()
@@ -1442,12 +1456,6 @@ impl Workspace {
 fn replace_string_list(model: &gtk::StringList, values: &[String]) {
     let values = values.iter().map(String::as_str).collect::<Vec<_>>();
     model.splice(0, model.n_items(), &values);
-}
-
-fn base_branch_choices(mut branches: Vec<String>) -> Vec<String> {
-    branches.retain(|branch| branch != DEFAULT_BASE_BRANCH);
-    branches.insert(0, DEFAULT_BASE_BRANCH.to_owned());
-    branches
 }
 
 fn replace_completion_items(
@@ -1750,7 +1758,7 @@ fn searchable_path_dropdown(model: &gtk::StringList) -> gtk::DropDown {
 
 #[cfg(test)]
 mod tests {
-    use super::{WorktreeMode, base_branch_choices, worktree_mode_presentation};
+    use super::{WorktreeMode, worktree_mode_presentation};
 
     #[test]
     fn both_worktree_mode_rows_remain_visible() {
@@ -1771,13 +1779,5 @@ mod tests {
         assert!(pr.new_row_visible);
         assert!(!pr.existing_fields_enabled);
         assert!(!pr.new_fields_enabled);
-    }
-
-    #[test]
-    fn origin_main_is_the_first_base_branch_choice() {
-        assert_eq!(
-            base_branch_choices(vec!["feature/test".to_owned(), "main".to_owned()]),
-            ["origin/main", "feature/test", "main"]
-        );
     }
 }

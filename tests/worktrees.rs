@@ -429,6 +429,34 @@ fn create_records_purpose_and_base_and_groups_worktrees_by_repository_under_home
 }
 
 #[test]
+fn base_branch_choices_start_with_origins_default_branch() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    git(fixture.root(), &["branch", "feature/base"]);
+    assert_eq!(
+        manager.branch_names(fixture.root()).unwrap(),
+        ["main", "feature/base"],
+        "without a remote there is no origin/main to offer"
+    );
+
+    git(fixture.root(), &["branch", "-m", "main", "master"]);
+    let clone = fixture.root().parent().unwrap().join("clone");
+    git(
+        fixture.root(),
+        &[
+            "clone",
+            "-q",
+            fixture.root().to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        manager.branch_names(&clone).unwrap(),
+        ["origin/master", "master", "feature/base"]
+    );
+}
+
+#[test]
 fn a_new_branch_from_a_remote_base_tracks_nothing_until_pushed() {
     let fixture = Repository::new();
     let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());

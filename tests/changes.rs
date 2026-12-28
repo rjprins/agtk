@@ -123,6 +123,51 @@ fn a_local_base_branch_is_compared_through_origins_copy() {
 }
 
 #[test]
+fn the_default_branch_is_the_one_origins_head_points_to() {
+    let dir = repository();
+    let root = dir.path();
+    for branch in ["main", "master", "trunk"] {
+        git(
+            root,
+            &[
+                "update-ref",
+                &format!("refs/remotes/origin/{branch}"),
+                "HEAD",
+            ],
+        );
+    }
+    let default = || agtk::changes::list_base_refs(root).unwrap().default;
+    assert_eq!(default().as_deref(), Some("origin/main"));
+
+    git(
+        root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    assert_eq!(default().as_deref(), Some("origin/trunk"));
+    let refs = agtk::changes::list_base_refs(root).unwrap();
+    // Git calls origin's HEAD "origin", which is no branch to choose.
+    assert_eq!(refs.others, ["main", "origin/main", "origin/master"]);
+    let snapshot = read_changes_snapshot(root, None, 0, 0).unwrap().unwrap();
+    assert_eq!(snapshot.context.base_ref, refs.default);
+}
+
+#[test]
+fn without_a_recorded_default_origins_master_is_preferred_over_the_local_one() {
+    let dir = repository();
+    let root = dir.path();
+    git(root, &["branch", "-m", "main", "master"]);
+    let default = || agtk::changes::list_base_refs(root).unwrap().default;
+    assert_eq!(default().as_deref(), Some("master"));
+
+    git(root, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+    assert_eq!(default().as_deref(), Some("origin/master"));
+}
+
+#[test]
 fn unavailable_ancestor_keeps_selection_instead_of_falling_back_to_main() {
     let dir = repository();
     let snapshot = read_changes_snapshot(dir.path(), Some("HEAD~10"), 0, 0)

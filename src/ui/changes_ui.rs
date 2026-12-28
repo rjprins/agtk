@@ -11,12 +11,13 @@ use super::pinned_ui::PinnedPanel;
 use super::sidebar::{DEFAULT_CHANGES_WIDTH, MAX_CHANGES_WIDTH, MIN_CHANGES_WIDTH};
 use super::updates_ui::{UPDATES_PAGE, UpdatesPage};
 use crate::changes::{
-    ChangeStatus, ChangedFile, ChangesSnapshot, CommitSummary, DiffScope, LineCounts,
+    BaseRefs, ChangeStatus, ChangedFile, ChangesSnapshot, CommitSummary, DiffScope, LineCounts,
     display_changed_path,
 };
 
 pub(super) const SIDEBAR_OPEN_PREFERENCE: &str = "changesSidebarOpen";
 const INITIAL_FILE_LIMIT: usize = 200;
+const NO_BASE_OPTION: &str = "Choose comparison base";
 const COMMITS_AGO_OPTION: &str = "Commits ago…";
 
 /// The right sidebar: a Changes page and a Files page for the selected worktree,
@@ -127,7 +128,7 @@ impl ChangesSidebar {
         base_label.add_css_class("caption");
         changes_page.append(&base_label);
         let base = gtk::DropDown::new(
-            Some(gtk::StringList::new(&["Choose comparison base"])),
+            Some(gtk::StringList::new(&[NO_BASE_OPTION])),
             Some(gtk::PropertyExpression::new(
                 gtk::StringObject::static_type(),
                 None::<&gtk::Expression>,
@@ -318,23 +319,15 @@ impl ChangesSidebar {
         self.explorer.set_message(text);
     }
 
-    pub fn set_base_refs(&self, refs: Vec<String>, selected: Option<&str>) {
+    pub fn set_base_refs(&self, refs: BaseRefs, selected: Option<&str>) {
         let count = selected.and_then(crate::changes::commits_ago_count);
-        let selected = selected.unwrap_or("Choose comparison base");
+        let selected = selected.unwrap_or(NO_BASE_OPTION);
         let selected = if count.is_some() {
             COMMITS_AGO_OPTION
         } else {
             selected
         };
-        let mut options = vec![
-            "Choose comparison base".to_owned(),
-            COMMITS_AGO_OPTION.to_owned(),
-        ];
-        for reference in refs {
-            if !options.contains(&reference) {
-                options.push(reference);
-            }
-        }
+        let mut options = base_options(refs);
         if !options.iter().any(|reference| reference == selected) {
             options.push(selected.to_owned());
         }
@@ -363,7 +356,7 @@ impl ChangesSidebar {
     }
 
     pub fn update_comparison_hint(&self) {
-        let relative = self.base.selected() == 1;
+        let relative = self.selected_base_option().as_deref() == Some(COMMITS_AGO_OPTION);
         self.commits_ago_row.set_visible(relative);
         let count = self.commits_ago.value_as_int();
         let unit = if count == 1 { "commit" } else { "commits" };
@@ -371,15 +364,19 @@ impl ChangesSidebar {
             .set_text(&format!("Changes since {count} {unit} ago"));
     }
 
-    pub fn selected_base(&self) -> Option<String> {
+    fn selected_base_option(&self) -> Option<String> {
         let index = self.base.selected() as usize;
-        if index == 0 {
-            return None;
-        }
-        if index == 1 {
-            return Some(format!("HEAD~{}", self.commits_ago.value_as_int()));
-        }
         self.state.borrow().base_refs.get(index).cloned()
+    }
+
+    pub fn selected_base(&self) -> Option<String> {
+        match self.selected_base_option()? {
+            option if option == NO_BASE_OPTION => None,
+            option if option == COMMITS_AGO_OPTION => {
+                Some(format!("HEAD~{}", self.commits_ago.value_as_int()))
+            }
+            reference => Some(reference),
+        }
     }
 
     pub fn set_base_preference(&self, context: &str, selected: Option<String>) {
@@ -821,6 +818,15 @@ fn line_counts_label(lines: LineCounts) -> Option<gtk::Box> {
     Some(counts)
 }
 
+/// The rows of the comparison list: the default branch leads the choices.
+fn base_options(refs: BaseRefs) -> Vec<String> {
+    let mut options = vec![NO_BASE_OPTION.to_owned()];
+    options.extend(refs.default);
+    options.push(COMMITS_AGO_OPTION.to_owned());
+    options.extend(refs.others);
+    options
+}
+
 fn status_glyph(status: ChangeStatus) -> &'static str {
     crate::explorer::status_glyph(status)
 }
@@ -835,4 +841,34 @@ fn short(oid: &Option<String>) -> String {
     oid.as_deref()
         .map(|oid| oid.chars().take(12).collect())
         .unwrap_or_else(|| "unborn".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BaseRefs, COMMITS_AGO_OPTION, NO_BASE_OPTION, base_options};
+
+    #[test]
+    fn the_default_branch_leads_the_comparison_choices() {
+        let others = vec!["feature".to_owned(), "master".to_owned()];
+        assert_eq!(
+            base_options(BaseRefs {
+                default: Some("origin/master".to_owned()),
+                others: others.clone(),
+            }),
+            [
+                NO_BASE_OPTION,
+                "origin/master",
+                COMMITS_AGO_OPTION,
+                "feature",
+                "master"
+            ]
+        );
+        assert_eq!(
+            base_options(BaseRefs {
+                default: None,
+                others
+            }),
+            [NO_BASE_OPTION, COMMITS_AGO_OPTION, "feature", "master"]
+        );
+    }
 }

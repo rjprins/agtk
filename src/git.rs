@@ -200,3 +200,48 @@ pub fn default_branch(root: &Path) -> Option<String> {
         .find(|branch| commit_exists(root, &format!("refs/heads/{branch}")))
         .map(str::to_owned)
 }
+
+/// The base to offer first and to compare with by default: the branch that
+/// origin's HEAD points to, such as origin/main or origin/master. Without that
+/// record it is main or master, preferably origin's copy.
+pub fn default_base(root: &Path) -> Option<String> {
+    if let Some(reference) = optional(
+        root,
+        [
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    ) && commit_exists(root, &reference)
+    {
+        return Some(reference);
+    }
+    ["main", "master"].into_iter().find_map(|branch| {
+        let remote = format!("origin/{branch}");
+        if commit_exists(root, &format!("refs/remotes/{remote}")) {
+            return Some(remote);
+        }
+        commit_exists(root, &format!("refs/heads/{branch}")).then(|| branch.to_owned())
+    })
+}
+
+/// The short names of all local and remote branches. A remote's HEAD is left
+/// out: it is no branch, and git shortens it to the bare name of the remote.
+pub fn branches(root: &Path) -> Result<Vec<String>, String> {
+    let output = text(
+        root,
+        [
+            "for-each-ref",
+            "--format=%(refname) %(refname:short)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )?;
+    Ok(output
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(full, _)| !(full.starts_with("refs/remotes/") && full.ends_with("/HEAD")))
+        .map(|(_, short)| short.to_owned())
+        .collect())
+}
