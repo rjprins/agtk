@@ -102,8 +102,6 @@ impl Suggestions {
         contents.append(&done);
         contents.append(&stack);
         let root = adw::Clamp::builder()
-            // As wide as the reader above it.
-            .maximum_size(860)
             .child(&contents)
             .visible(false)
             .build();
@@ -125,6 +123,11 @@ impl Suggestions {
             typed_in_reader: Cell::default(),
             covered: Cell::default(),
         }))
+    }
+
+    /// Keeps the row as wide as the reader above it, at the reader's text size.
+    pub(super) fn set_text_size(&self, size: u8) {
+        reader_ui::fit_column(&self.0.root, size);
     }
 
     /// Fills in the mark for finished work.
@@ -291,6 +294,7 @@ impl Workspace {
         id: &str,
     ) -> (gtk::Widget, Suggestions) {
         let suggestions = Suggestions::new();
+        suggestions.set_text_size(self.appearance.borrow().reader_size());
         for (index, (button, _)) in suggestions.0.buttons.iter().enumerate() {
             let workspace = self.clone();
             let id = id.to_owned();

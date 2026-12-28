@@ -510,7 +510,8 @@ button.brief-action.image-button.success {
 .reader-edit-banner { padding: 6px 6px 0 12px; font-size: 0.92em; }
 .reader-edit-banner label { opacity: 0.75; }
 .suggested-replies.under-reader { background: var(--view-bg-color); }
-.suggested-replies { padding: 4px 20px 6px 20px; }
+/* Inside the clamp, as in the reader, so that both line up. */
+.suggested-replies > box { padding: 4px 20px 6px 20px; }
 /* Under a session whose agent reported its work done. */
 .done-mark { color: var(--success-color); font-weight: bold; font-size: 0.92em; }
 .done-mark.done-guess { color: inherit; opacity: 0.65; }

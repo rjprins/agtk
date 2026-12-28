@@ -41,6 +41,13 @@ const PROMPT_IMAGE_SIZE: (i32, i32) = (420, 300);
 /// The largest a pasted image shows in the composer.
 const ATTACHMENT_SIZE: (i32, i32) = (140, 80);
 const READER_STACK_NAME: &str = "agtk-reader-stack";
+/// The room for text in the reader's column, per point of the reader's text
+/// size: about 110 characters. The column gets there in a window with room to
+/// spare, and starts to keep margins from the second width on.
+const LINE_WIDTH: f64 = 820.0 / 14.0;
+const TIGHT_LINE_WIDTH: f64 = 600.0 / 14.0;
+/// What the style sheet pads the column with, left and right together.
+const COLUMN_PADDING: f64 = 40.0;
 /// Claude sessions show their reader rather than their terminal, in every window.
 pub(super) const READER_VIEW_PREFERENCE: &str = "readerView";
 
@@ -51,6 +58,21 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
     /// Whether tool activity is hidden entirely; shared by every reader.
     static HIDE_ACTIVITY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Makes a column as wide as the reader's at this text size, so larger text
+/// takes from the margins rather than from the characters on a line.
+pub(super) fn fit_column(clamp: &adw::Clamp, reader_size: u8) {
+    let (maximum, threshold) = column_widths(reader_size);
+    clamp.set_maximum_size(maximum);
+    clamp.set_tightening_threshold(threshold);
+}
+
+/// The widest the reader's column gets, and the width up to which it takes all
+/// there is.
+fn column_widths(reader_size: u8) -> (i32, i32) {
+    let width = |line: f64| (line * f64::from(reader_size) + COLUMN_PADDING).round() as i32;
+    (width(LINE_WIDTH), width(TIGHT_LINE_WIDTH))
 }
 
 /// The composer of the reader that shows in place of `terminal`, if one does.
@@ -169,6 +191,8 @@ struct Inner {
     previous_prompt: gtk::Button,
     next_prompt: gtk::Button,
     column: gtk::Box,
+    /// What keeps the conversation and the message box to the column's width.
+    clamps: [adw::Clamp; 2],
     earlier: gtk::Button,
     empty: adw::StatusPage,
     status: gtk::Box,
@@ -271,11 +295,7 @@ impl Reader {
         earlier.set_halign(gtk::Align::Center);
         earlier.set_visible(false);
         column.append(&earlier);
-        let clamp = adw::Clamp::builder()
-            .maximum_size(860)
-            .tightening_threshold(640)
-            .child(&column)
-            .build();
+        let clamp = adw::Clamp::builder().child(&column).build();
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -416,11 +436,7 @@ impl Reader {
         let input = gtk::Box::new(gtk::Orientation::Vertical, 0);
         input.append(&queue);
         input.append(&input_row);
-        let input_clamp = adw::Clamp::builder()
-            .maximum_size(860)
-            .tightening_threshold(640)
-            .child(&input)
-            .build();
+        let input_clamp = adw::Clamp::builder().child(&input).build();
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("reader");
@@ -442,6 +458,7 @@ impl Reader {
             previous_prompt,
             next_prompt,
             column,
+            clamps: [clamp, input_clamp],
             earlier,
             empty,
             status,
@@ -484,6 +501,13 @@ impl Reader {
         });
         reader.connect_signals(&empty_terminal);
         reader
+    }
+
+    /// Fits the column to the text size, which the style sheet sets.
+    pub(super) fn set_text_size(&self, size: u8) {
+        for clamp in &self.0.clamps {
+            fit_column(clamp, size);
+        }
     }
 
     fn connect_signals(&self, empty_terminal: &gtk::Button) {
@@ -2339,6 +2363,7 @@ impl Workspace {
         base_dir: Option<PathBuf>,
     ) -> Reader {
         let reader = Reader::new(terminal_page, base_dir, self.reader_view.get());
+        reader.set_text_size(self.appearance.borrow().reader_size());
         let conversation_workspace = self.clone();
         let conversation_id = id.to_owned();
         let project_workspace = self.clone();
@@ -2605,6 +2630,19 @@ mod tests {
         }
         assert!(!is_label_markup("<a href=\"https://x.y\">open"));
         assert!(!is_label_markup("<b><a href=\"https://x.y\">x</b></a>"));
+    }
+
+    #[test]
+    fn the_column_grows_with_its_text() {
+        use crate::appearance::{MAX_READER_FONT_SIZE, MIN_READER_FONT_SIZE};
+
+        assert_eq!(column_widths(14), (860, 640));
+        for size in MIN_READER_FONT_SIZE..=MAX_READER_FONT_SIZE {
+            let (maximum, threshold) = column_widths(size);
+            let line = (f64::from(maximum) - COLUMN_PADDING) / f64::from(size);
+            assert!((line - LINE_WIDTH).abs() < 0.1, "{size}: {line}");
+            assert!(threshold < maximum, "{size}");
+        }
     }
 
     #[test]

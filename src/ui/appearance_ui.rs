@@ -194,6 +194,14 @@ impl Workspace {
             preferences.reader_size(),
             theme(effective).chrome,
         );
+        for session in self.sessions.borrow().values() {
+            if let Some(reader) = &session.reader {
+                reader.set_text_size(preferences.reader_size());
+            }
+            if let Some(suggestions) = &session.suggestions {
+                suggestions.set_text_size(preferences.reader_size());
+            }
+        }
         self.preferences.show_appearance(&preferences);
         let pinned_font = pinned_terminal_font(&preferences);
         let terminals = self
