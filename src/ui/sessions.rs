@@ -650,16 +650,7 @@ impl Workspace {
         params: CreateSessionParams,
         pending: Option<PendingRequest>,
     ) {
-        self.launch_controlled_with_conversation(params, None, pending);
-    }
-
-    pub(super) fn launch_controlled_with_conversation(
-        &self,
-        params: CreateSessionParams,
-        conversation_id: Option<String>,
-        pending: Option<PendingRequest>,
-    ) {
-        self.launch_session(params, conversation_id, None, pending);
+        self.launch_session(params, None, None, pending);
     }
 
     /// Launches a session, in the place of a row it replaces when `placement` is given.
@@ -983,7 +974,15 @@ impl Workspace {
 
     pub(super) fn stop_session(&self, id: &str, pending: Option<PendingRequest>) {
         let closed_id = id.to_owned();
-        self.stop_session_then(id, pending, move |_, pending| {
+        let record = self.sessions.borrow().get(id).map(|s| s.record.clone());
+        let copy = record.and_then(|record| {
+            let conversation = record.conversation_id.as_deref()?;
+            self.session_with_conversation(record.kind, conversation, Some(id))
+        });
+        self.stop_session_then(id, pending, move |workspace, pending| {
+            if let Some(copy) = copy {
+                workspace.hand_over_links(&closed_id, &copy.id);
+            }
             if let Some(pending) = pending {
                 let request_id = pending.request.id.clone();
                 let _ = pending.respond(ControlResponse::success(

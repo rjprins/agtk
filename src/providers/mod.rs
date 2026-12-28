@@ -167,6 +167,23 @@ pub struct RestoreTarget {
     pub name: Option<String>,
 }
 
+impl RestoreTarget {
+    /// Puts what was chosen in `params`, and leaves the rest as it is. Another
+    /// directory brings its own project and worktree.
+    pub fn apply(self, params: &mut CreateSessionParams) {
+        if self.cwd.is_some() || self.worktree_path.is_some() {
+            params.cwd = self.cwd.or_else(|| self.worktree_path.clone());
+            params.project_root = self.project_root;
+            params.worktree_path = self.worktree_path;
+        } else if self.project_root.is_some() {
+            params.project_root = self.project_root;
+        }
+        if self.name.is_some() {
+            params.name = self.name;
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestorationPlan {
     pub params: CreateSessionParams,

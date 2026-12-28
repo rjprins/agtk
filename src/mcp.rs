@@ -810,7 +810,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "unpark_session",
             "Resume a parked session",
-            "Resume a parked session's conversation in a new agent in its row. The session then has a new ID, which the result gives.",
+            "Resume a parked session's conversation in a new agent in its row. The session then has a new ID, which the result gives. Refused when another session already runs that conversation; the error names it.",
             schema(&[("sessionId", string())], &["sessionId"]),
         ),
         tool(
@@ -965,7 +965,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "restore_agent_session",
             "Restore agent session",
-            "Resume one exact provider conversation in a chosen directory or worktree.",
+            "Resume one exact provider conversation in a chosen directory or worktree. agtk runs a conversation in one session only: when a parked or exited session has it, that one starts again in its row, and when a running session has it, this is refused and the error names that session, which send_input reaches.",
             provider_session_schema(false, true),
         ),
         tool(

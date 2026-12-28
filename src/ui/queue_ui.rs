@@ -1571,6 +1571,13 @@ impl Workspace {
                     "Could not resume the session",
                     "its agent is still stopping; try again in a moment".to_owned(),
                 );
+            } else if let Some(copy) = self.running_copy_of(&record) {
+                self.report_failure(
+                    Some(pending),
+                    ErrorCode::OperationRefused,
+                    "Could not resume the session",
+                    agents_ui::already_open(&copy),
+                );
             } else {
                 self.relaunch_agent(&session_id, record.conversation_id, false, Some(pending));
             }

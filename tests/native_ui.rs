@@ -4709,6 +4709,109 @@ fn a_restarted_agent_resumes_its_conversation_in_the_same_place() {
 
 #[test]
 #[ignore = "requires a private display"]
+fn a_conversation_runs_in_one_session_only() {
+    let app = App::new();
+    // A script, because Codex has a `-c` of its own, which a relaunch keeps.
+    let script = app.directory.path().join("ready.sh");
+    std::fs::write(&script, "printf '__READY__\\n'; read line\n").unwrap();
+    let agent = |origin: Option<&str>, name: &str| {
+        let body = app.request_body_from(
+            origin,
+            "session.create",
+            json!({
+                "kind":"codex",
+                "command":"/bin/sh",
+                "args":[script],
+                "cwd":app.directory.path(),
+                "projectRoot":app.directory.path(),
+                "name":name
+            }),
+        );
+        let ResponseBody::Success(session) = body else {
+            panic!("{body:?}");
+        };
+        let id = session["id"].as_str().unwrap().to_owned();
+        app.wait_text(&id, "__READY__");
+        id
+    };
+    let report = |id: &str| {
+        app.request(
+            "session.set_state",
+            json!({"sessionId":id,"state":"idle","conversationId":"codex-conv-1"}),
+        );
+    };
+    let sessions = || {
+        app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let refusal = |method: &str, params: Value| match app.request_body(method, params) {
+        ResponseBody::Failure(error) => {
+            assert_eq!(error.code, ErrorCode::OperationRefused);
+            error.details.unwrap()["reason"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+        body => panic!("{method} started the conversation twice: {body:?}"),
+    };
+    let logs = app.directory.path().join("codex/sessions/2026/12/28");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("rollout-2026-12-28T10-00-00-codex-conv-1.jsonl"),
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"codex-conv-1\",\"cwd\":{:?}}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"role\":\"user\",\"content\":\"Manage it\"}}}}\n",
+            app.directory.path().to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let manager = agent(None, "manager");
+    let last = agent(None, "last");
+    report(&manager);
+    let restore = json!({"provider":"codex","providerSessionId":"codex-conv-1"});
+    let reason = refusal("agent.restore", restore.clone());
+    assert!(reason.contains(&manager), "{reason}");
+
+    // A parked one starts again in its row, not in a second one.
+    let position = sessions()[0]["position"].clone();
+    app.request("session.park", json!({"sessionId":manager}));
+    app.wait_text(&manager, "Press Enter to resume the conversation");
+    let restored = app.request("agent.restore", restore);
+    let manager = restored["id"].as_str().unwrap().to_owned();
+    app.wait_text(&manager, "__RESTORE_ARGS_resume_codex-conv-1__");
+    assert_eq!(restored["name"], "manager");
+    assert_eq!(restored["position"], position);
+    assert_eq!(sessions().len(), 2);
+
+    // A copy can still come about, as with /resume inside an agent.
+    let copy = agent(None, "copy");
+    report(&copy);
+    let worker = agent(Some(&copy), "worker");
+    app.request("session.park", json!({"sessionId":manager}));
+    app.wait_text(&manager, "Press Enter to resume the conversation");
+    let reason = refusal("session.unpark", json!({"sessionId":manager}));
+    assert!(reason.contains(&copy), "{reason}");
+
+    // The user gets to see the one that runs.
+    app.request("session.select", json!({"sessionId":last}));
+    app.activate_target_action("session-resume", &manager);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.request("app.get_state", json!({}))["selectedSessionId"] != copy.as_str() {
+        assert!(Instant::now() < deadline, "the running one did not show");
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(sessions().len(), 4);
+
+    // The one that stays takes over what the closed one started.
+    app.request("session.close", json!({"sessionId":copy}));
+    let sessions = sessions();
+    let worker = sessions.iter().find(|session| session["id"] == worker);
+    assert_eq!(worker.unwrap()["startedBy"], manager);
+}
+
+#[test]
+#[ignore = "requires a private display"]
 fn a_shell_runs_its_initial_command_once_it_starts() {
     let app = App::new();
     let session = app.request(

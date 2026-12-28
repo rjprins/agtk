@@ -6,7 +6,7 @@ use crate::control::{AgentListParams, AgentPreviewParams, AgentRestoreParams};
 use crate::persist::now_millis;
 use crate::providers::{
     AgentProvider, ConversationRole, DiscoveryRoots, ForkPlan, ProviderDiscovery, ProviderPreview,
-    ProviderSession, RestoreTarget,
+    ProviderSession, RestorationPlan, RestoreTarget,
 };
 
 const LIST_WIDTH: i32 = 440;
@@ -164,6 +164,24 @@ fn restore_target_for_location(
         worktree_path: location.worktree_path,
         name: None,
     }
+}
+
+/// Where the plan starts the conversation, when the user chose that.
+fn chosen_location(plan: &RestorationPlan) -> RestoreTarget {
+    RestoreTarget {
+        cwd: plan.params.cwd.clone(),
+        project_root: plan.params.project_root.clone(),
+        worktree_path: plan.params.worktree_path.clone(),
+        name: None,
+    }
+}
+
+/// Why a conversation does not start: `holder` runs it already.
+pub(super) fn already_open(holder: &SessionRecord) -> String {
+    format!(
+        "session {} (\"{}\") already has this conversation open",
+        holder.id, holder.name
+    )
 }
 
 pub(super) fn agent_project_name(root: &Path) -> String {
@@ -766,16 +784,81 @@ impl Workspace {
                 Ok(session.restore_plan(target))
             },
             |workspace, result| match result {
-                Ok(plan) => workspace.launch_controlled_with_conversation(
-                    plan.params,
-                    Some(plan.conversation_id),
-                    None,
-                ),
+                Ok(plan) => workspace.launch_restored(plan, RestoreTarget::default(), None),
                 Err(error) => {
                     workspace.show_error(&format!("Could not restore agent session: {error}"))
                 }
             },
         );
+    }
+
+    /// Starts a closed conversation again. agtk runs a conversation only once:
+    /// two agents on it write to one log and do not know of each other's work.
+    /// So one that is open is shown instead, and one whose agent stopped, such
+    /// as a parked one, starts again in its row. `chosen` is where it should
+    /// run, as far as somebody chose that; the row keeps the rest.
+    fn launch_restored(
+        &self,
+        plan: RestorationPlan,
+        chosen: RestoreTarget,
+        pending: Option<PendingRequest>,
+    ) {
+        let holder = self.session_with_conversation(plan.params.kind, &plan.conversation_id, None);
+        match holder {
+            None => {
+                // Restores over the control socket stay out of the way like any scripted launch.
+                let placement = pending
+                    .is_some()
+                    .then(super::sessions::Placement::in_background);
+                self.launch_session(plan.params, Some(plan.conversation_id), placement, pending);
+            }
+            Some(holder) if holder.state == SessionState::Exited => self.relaunch_agent_at(
+                &holder.id,
+                Some(plan.conversation_id),
+                chosen,
+                pending.is_none(),
+                pending,
+            ),
+            Some(holder) if pending.is_some() => self.report_failure(
+                pending,
+                ErrorCode::OperationRefused,
+                "Could not restore agent session",
+                already_open(&holder),
+            ),
+            Some(holder) => {
+                self.show_session(&holder.id);
+            }
+        }
+    }
+
+    /// The session that has the conversation, other than `except`: rather one
+    /// whose agent runs than one whose agent stopped.
+    pub(super) fn session_with_conversation(
+        &self,
+        kind: SessionKind,
+        conversation_id: &str,
+        except: Option<&str>,
+    ) -> Option<SessionRecord> {
+        let closing = self.closing_sessions.borrow();
+        self.sessions
+            .borrow()
+            .values()
+            .map(|session| &session.record)
+            .filter(|record| {
+                record.kind == kind
+                    && record.conversation_id.as_deref() == Some(conversation_id)
+                    && except != Some(record.id.as_str())
+                    && !closing.contains(&record.id)
+            })
+            .min_by_key(|record| (record.state == SessionState::Exited, record.position))
+            .cloned()
+    }
+
+    /// The other session whose agent already runs the conversation of `record`.
+    pub(super) fn running_copy_of(&self, record: &SessionRecord) -> Option<SessionRecord> {
+        let conversation = record.conversation_id.as_deref()?;
+        self.session_with_conversation(record.kind, conversation, Some(&record.id))
+            .filter(|copy| copy.state != SessionState::Exited)
     }
 
     pub(super) fn provider_discovery(&self) -> ProviderDiscovery {
@@ -808,6 +891,7 @@ impl Workspace {
             .get(index)
             .cloned()
             .unwrap_or(AgentRestoreDestination::LastKnown);
+        let is_last_known = matches!(destination, AgentRestoreDestination::LastKnown);
         let cwd = match destination {
             AgentRestoreDestination::LastKnown => session.cwd.clone(),
             AgentRestoreDestination::ExistingWorktree(path) => Some(path),
@@ -852,11 +936,10 @@ impl Workspace {
                         }))
                     },
                     |workspace, result| match result {
-                        Ok(plan) => workspace.launch_controlled_with_conversation(
-                            plan.params,
-                            Some(plan.conversation_id),
-                            None,
-                        ),
+                        Ok(plan) => {
+                            let chosen = chosen_location(&plan);
+                            workspace.launch_restored(plan, chosen, None);
+                        }
                         Err(error) => workspace
                             .show_error(&format!("Could not create a restore worktree: {error}")),
                     },
@@ -878,12 +961,15 @@ impl Workspace {
                     restore_target_for_location(cwd, project_root, &known_project_roots, &manager);
                 Ok(session.restore_plan(target))
             },
-            |workspace, result| match result {
-                Ok(plan) => workspace.launch_controlled_with_conversation(
-                    plan.params,
-                    Some(plan.conversation_id),
-                    None,
-                ),
+            move |workspace, result| match result {
+                Ok(plan) => {
+                    let chosen = if is_last_known {
+                        RestoreTarget::default()
+                    } else {
+                        chosen_location(&plan)
+                    };
+                    workspace.launch_restored(plan, chosen, None);
+                }
                 Err(error) => {
                     workspace.show_error(&format!("Could not restore agent session: {error}"))
                 }
@@ -949,19 +1035,14 @@ impl Workspace {
             worktree_path: params.worktree_path,
             name: params.name,
         };
+        let chosen = target.clone();
         self.run_slow(
             move || {
                 let preview = discovery.preview(params.provider, &params.provider_session_id, 1)?;
                 Ok(preview.session.restore_plan(target))
             },
             move |workspace, result| match result {
-                // Restores over the control socket stay out of the way like any scripted launch.
-                Ok(plan) => workspace.launch_session(
-                    plan.params,
-                    Some(plan.conversation_id),
-                    Some(super::sessions::Placement::in_background()),
-                    Some(pending),
-                ),
+                Ok(plan) => workspace.launch_restored(plan, chosen, Some(pending)),
                 Err(error) => workspace.report_failure(
                     Some(pending),
                     ErrorCode::OperationRefused,
@@ -1003,6 +1084,14 @@ impl Workspace {
             );
             return;
         };
+        if let Some(copy) = self.running_copy_of(&record) {
+            self.show_session(&copy.id);
+            self.show_error(&format!(
+                "This conversation already runs here, in \"{}\"",
+                copy.name
+            ));
+            return;
+        }
         self.relaunch_agent(id, Some(conversation_id), true, None);
     }
 
@@ -1406,6 +1495,20 @@ impl Workspace {
         take_focus: bool,
         pending: Option<PendingRequest>,
     ) {
+        let chosen = RestoreTarget::default();
+        self.relaunch_agent_at(id, conversation_id, chosen, take_focus, pending);
+    }
+
+    /// Like `relaunch_agent`, with the place and the name in `chosen` instead
+    /// of the row's own.
+    fn relaunch_agent_at(
+        &self,
+        id: &str,
+        conversation_id: Option<String>,
+        chosen: RestoreTarget,
+        take_focus: bool,
+        pending: Option<PendingRequest>,
+    ) {
         let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
             return;
         };
@@ -1421,7 +1524,7 @@ impl Workspace {
             &record.args,
         ));
         let existing = |path: Option<PathBuf>| path.filter(|path| path.exists());
-        let params = crate::control::CreateSessionParams {
+        let mut params = crate::control::CreateSessionParams {
             kind: provider.kind(),
             command: None,
             args,
@@ -1431,6 +1534,7 @@ impl Workspace {
             worktree_path: existing(record.worktree_path.clone()),
             initial_input: None,
         };
+        chosen.apply(&mut params);
         let placement = super::sessions::Placement {
             position: Some(record.position),
             select: take_focus || self.selected_session_id().as_deref() == Some(id),

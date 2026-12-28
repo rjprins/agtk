@@ -88,21 +88,39 @@ impl Workspace {
     /// first when they restart together.
     pub(super) fn follow_relaunch(&self, record: &mut SessionRecord, replaced: Option<&str>) {
         if let Some(replaced) = replaced {
-            self.relaunched_sessions
-                .borrow_mut()
-                .insert(replaced.to_owned(), record.id.clone());
-            self.pr_news.borrow_mut().move_session(replaced, &record.id);
-            self.save_pr_news();
-            self.agent_news
-                .borrow_mut()
-                .move_session(replaced, &record.id);
-            self.save_agent_news();
+            self.move_news(replaced, &record.id);
         }
+        if relink(record, &self.relaunched_sessions.borrow()) {
+            self.persist_record(record.clone());
+        }
+        self.relink_sessions();
+    }
+
+    /// `closed` is gone, and `copy` has the same conversation. So `copy` now
+    /// manages the sessions that `closed` started, and hears their news.
+    pub(super) fn hand_over_links(&self, closed: &str, copy: &str) {
+        if !self.sessions.borrow().contains_key(copy) {
+            return;
+        }
+        self.move_news(closed, copy);
+        self.relink_sessions();
+        self.refresh_queue();
+    }
+
+    /// From now on `to` stands for `from`, also in the news they wait for.
+    fn move_news(&self, from: &str, to: &str) {
+        self.relaunched_sessions
+            .borrow_mut()
+            .insert(from.to_owned(), to.to_owned());
+        self.pr_news.borrow_mut().move_session(from, to);
+        self.save_pr_news();
+        self.agent_news.borrow_mut().move_session(from, to);
+        self.save_agent_news();
+    }
+
+    fn relink_sessions(&self) {
         let relaunched = self.relaunched_sessions.borrow();
         let mut moved = Vec::new();
-        if relink(record, &relaunched) {
-            moved.push(record.clone());
-        }
         for session in self.sessions.borrow_mut().values_mut() {
             if relink(&mut session.record, &relaunched) {
                 moved.push(session.record.clone());

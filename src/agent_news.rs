@@ -316,7 +316,8 @@ impl AgentNews {
         changed
     }
 
-    /// A relaunch gave the session a new id.
+    /// A relaunch gave the session a new id, or it closed and `to` is another
+    /// session with its conversation. That one can follow the same agents.
     pub fn move_session(&mut self, from: &str, to: &str) {
         let ids = self
             .follows
@@ -330,6 +331,18 @@ impl AgentNews {
         for id in ids.filter(|id| *id == from) {
             to.clone_into(id);
         }
+        let mut follows = Vec::<Follow>::new();
+        for follow in std::mem::take(&mut self.follows) {
+            let same = follows
+                .iter_mut()
+                .find(|it| it.session == follow.session && it.listener == follow.listener);
+            if let Some(same) = same {
+                same.worked |= follow.worked;
+            } else if follow.session != follow.listener {
+                follows.push(follow);
+            }
+        }
+        self.follows = follows;
         self.gone.remove(from);
     }
 
@@ -842,6 +855,22 @@ mod tests {
         let message = news.message("manager-2").unwrap();
         assert!(message.prompt.contains("(worker-2) ended its turn."));
         assert!(message.prompt.contains("Message from \"fix\" (worker-2)"));
+    }
+
+    #[test]
+    fn a_copy_that_takes_over_hears_of_each_agent_once() {
+        let mut news = AgentNews::default();
+        for (session, listener) in [("worker", "a"), ("worker", "b"), ("other", "a"), ("b", "a")] {
+            news.follow(session, session, listener, true).unwrap();
+        }
+        news.move_session("a", "b");
+        let mut pairs = news
+            .follows
+            .iter()
+            .map(|follow| (follow.session.as_str(), follow.listener.as_str()))
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        assert_eq!(pairs, [("other", "b"), ("worker", "b")]);
     }
 
     #[test]
