@@ -967,14 +967,25 @@ fn an_ask_needs_enough_to_decide_on() {
         "sessionId":"claude-1", "title":" May the PRs\n open? ", "about":" Two PRs.\n\n- One ",
         "advice":"Yes", "ifYes":"They open", "ifNo":"  ",
         "links":[{"label":"PR 7","url":"https://example.org/7"},{"label":"Notes","url":"/tmp/n.md"}],
-        "tickets":["250582"]
+        "tickets":["250582"],
+        "suggestedAnswers":[
+            {"text":" Yes,\n both ","result":" They open. ","isAdvised":true},
+            {"text":"Only the first","result":" "}
+        ]
     });
     let ControlCommand::SessionAskUser(params) = ask(full.clone()).unwrap() else {
         panic!("not an ask");
     };
     assert_eq!(params.title.as_deref(), Some("May the PRs open?"));
     assert_eq!(params.about.as_deref(), Some("Two PRs.\n\n- One"));
+    // An agent from before there were suggested answers still gives these.
+    assert_eq!(params.if_yes.as_deref(), Some("They open"));
     assert_eq!(params.if_no, None);
+    let answers = params.suggested_answers.unwrap();
+    assert_eq!(answers[0].text, "Yes, both");
+    assert_eq!(answers[0].result.as_deref(), Some("They open."));
+    assert!(answers[0].is_advised);
+    assert_eq!(answers[1].result, None);
 
     // Without context the user would have to read the conversation back.
     let refused = ask(serde_json::json!({"sessionId":"claude-1","title":"Merge it?"}));
@@ -996,6 +1007,27 @@ fn an_ask_needs_enough_to_decide_on() {
             serde_json::json!([{"label":"","url":"https://example.org"}]),
         ),
         ("tickets", serde_json::json!(["two words"])),
+        ("suggestedAnswers", serde_json::json!([{"text":" "}])),
+        (
+            "suggestedAnswers",
+            serde_json::json!([{"text":"x".repeat(81)}]),
+        ),
+        (
+            "suggestedAnswers",
+            serde_json::json!([{"text":"Yes","result":"x".repeat(601)}]),
+        ),
+        (
+            "suggestedAnswers",
+            serde_json::json!([{"text":"Yes"},{"text":" Yes"}]),
+        ),
+        (
+            "suggestedAnswers",
+            serde_json::json!([{"text":"A","isAdvised":true},{"text":"B","isAdvised":true}]),
+        ),
+        (
+            "suggestedAnswers",
+            serde_json::json!([{"text":"1"},{"text":"2"},{"text":"3"},{"text":"4"},{"text":"5"}]),
+        ),
         ("askId", serde_json::json!("not an id")),
     ] {
         let mut params = full.clone();

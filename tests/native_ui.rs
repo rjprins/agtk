@@ -8429,7 +8429,7 @@ fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
-fn an_answer_typed_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
+fn an_answer_given_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
     use glib::variant::ToVariant;
 
     assert_eq!(
@@ -8644,6 +8644,64 @@ fn an_answer_typed_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
     wait_for("the answer did not arrive", &|| titles().is_empty());
     let heard = app.wait_text(&again, "GOT[yes]");
     assert!(heard.contains("GOT[> May the PRs open?]"), "{heard}");
+
+    // A click gives an answer the agent suggests, with what is typed as a remark.
+    let suggest = |title: &str, answers: Value| {
+        let ask = app.request(
+            "session.ask_user",
+            json!({
+                "sessionId":again,"title":title,"about":"Why it matters.",
+                "suggestedAnswers":answers
+            }),
+        );
+        ask["askId"].as_str().unwrap().to_owned()
+    };
+    app.request(
+        "session.set_state",
+        json!({"sessionId":again,"state":"busy","conversationId":"asking-1"}),
+    );
+    suggest(
+        "Which color?",
+        json!([{"text":"Red","result":"It stands out.","isAdvised":true},{"text":"Blue"}]),
+    );
+    suggest("Which size?", json!([{"text":"Small"},{"text":"Large"}]));
+    app.request(
+        "session.set_state",
+        json!({"sessionId":again,"state":"ready"}),
+    );
+    wait_for("no suggested answers", &|| {
+        node("ask-suggested-1").is_some_and(|button| button["label"] == "Red")
+            && node("ask-suggested-2").unwrap()["isVisible"] == true
+    });
+    click_node("ask-answer");
+    type_yes();
+    // A click on an ask that has only just appeared does not count.
+    thread::sleep(Duration::from_millis(700));
+    // The next ask has its buttons in the same place, but nobody has read it.
+    let bounds = node("ask-suggested-1").unwrap()["bounds"].clone();
+    click_node("ask-suggested-1");
+    for down in [true, false] {
+        call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+    }
+    wait_for("the next ask does not show its answers", &|| {
+        node("ask-suggested-1").is_some_and(|button| button["label"] == "Small")
+    });
+    assert_eq!(node("ask-suggested-1").unwrap()["bounds"]["x"], bounds["x"]);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(titles(), ["Which size?"]);
+    let heard = app.wait_text(&again, "GOT[Red]");
+    let heard = &heard[heard.find("GOT[> Which color?]").expect("no question")..];
+    assert!(heard.contains("GOT[yes]"), "{heard}");
+
+    // With Ctrl it goes into the box, to change it first.
+    const CTRL: u32 = 29;
+    call("NotifyKeyboardKeycode", Some((CTRL, true).to_variant()));
+    click_node("ask-suggested-2");
+    wait_for("the answer is not in the box", &|| {
+        node("ask-answer").unwrap()["label"] == "Large"
+    });
+    call("NotifyKeyboardKeycode", Some((CTRL, false).to_variant()));
+    assert_eq!(titles(), ["Which size?"]);
     call("Stop", None);
 }
 

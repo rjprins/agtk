@@ -67,6 +67,8 @@ struct Inner {
     generation: Cell<u64>,
     typed_in_terminal: Cell<bool>,
     typed_in_reader: Cell<bool>,
+    /// An ask above the session has answers of its own.
+    covered: Cell<bool>,
 }
 
 impl Suggestions {
@@ -121,6 +123,7 @@ impl Suggestions {
             generation: Cell::default(),
             typed_in_terminal: Cell::default(),
             typed_in_reader: Cell::default(),
+            covered: Cell::default(),
         }))
     }
 
@@ -238,7 +241,8 @@ impl Suggestions {
     fn sync(&self) {
         let shown = !self.0.replies.borrow().is_empty()
             && !self.0.typed_in_terminal.get()
-            && !self.0.typed_in_reader.get();
+            && !self.0.typed_in_reader.get()
+            && !self.0.covered.get();
         self.0
             .stack
             .set_visible_child_name(if shown { "replies" } else { "none" });
@@ -250,11 +254,28 @@ impl Suggestions {
         }
     }
 
+    pub(super) fn set_covered(&self, covered: bool) {
+        if self.0.covered.replace(covered) != covered {
+            self.sync();
+        }
+    }
+
     pub(super) fn set_state(&self, state: SessionState) {
         if !awaits_reply(state) {
             self.clear();
         }
     }
+}
+
+/// Whether the user holds Ctrl, such as during a click.
+pub(super) fn is_control_held(widget: &impl IsA<gtk::Widget>) -> bool {
+    let seat = widget.display().default_seat();
+    seat.and_then(|seat| seat.keyboard())
+        .is_some_and(|keyboard| {
+            keyboard
+                .modifier_state()
+                .contains(gtk::gdk::ModifierType::CONTROL_MASK)
+        })
 }
 
 fn awaits_reply(state: SessionState) -> bool {
@@ -274,16 +295,7 @@ impl Workspace {
             let workspace = self.clone();
             let id = id.to_owned();
             button.connect_clicked(move |button| {
-                let edit = button
-                    .display()
-                    .default_seat()
-                    .and_then(|seat| seat.keyboard())
-                    .is_some_and(|keyboard| {
-                        keyboard
-                            .modifier_state()
-                            .contains(gtk::gdk::ModifierType::CONTROL_MASK)
-                    });
-                workspace.use_suggestion(&id, index, edit);
+                workspace.use_suggestion(&id, index, is_control_held(button));
             });
         }
         if let Some(reader) = reader {
@@ -378,6 +390,7 @@ impl Workspace {
             let conversation = session.record.conversation_id.clone()?;
             (awaits_reply(session.record.state)
                 && suggestions.0.stack.is_mapped()
+                && !suggestions.0.covered.get()
                 && suggestions.0.asked.borrow().as_ref() != Some(&conversation))
             .then(|| (suggestions.clone(), provider, conversation))
         });

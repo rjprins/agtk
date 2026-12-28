@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 
-use agtk::ask::AskLink;
+use agtk::ask::{AskLink, SuggestedAnswer};
 use agtk::brief::{BriefCommentClear, BriefItemInput, BriefLink, BriefPostParams, BriefSession};
 use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
@@ -366,7 +366,8 @@ fn asks_map_to_the_typed_local_control_protocol() {
             10,
             "ask_user",
             json!({
-                "sessionId":"claude-1","title":"Merge it?","about":"PR 7","ifYes":"It merges",
+                "sessionId":"claude-1","title":"Merge it?","about":"PR 7",
+                "suggestedAnswers":[{"text":"Yes","result":"It merges","isAdvised":true},{"text":"Not yet"}],
                 "links":[{"label":"PR 7","url":"https://example.org/7"}],"tickets":["12"]
             }),
         ),
@@ -392,7 +393,18 @@ fn asks_map_to_the_typed_local_control_protocol() {
                 session_id: "claude-1".to_owned(),
                 title: Some("Merge it?".to_owned()),
                 about: Some("PR 7".to_owned()),
-                if_yes: Some("It merges".to_owned()),
+                suggested_answers: Some(vec![
+                    SuggestedAnswer {
+                        text: "Yes".to_owned(),
+                        result: Some("It merges".to_owned()),
+                        is_advised: true,
+                    },
+                    SuggestedAnswer {
+                        text: "Not yet".to_owned(),
+                        result: None,
+                        is_advised: false,
+                    },
+                ]),
                 links: Some(vec![AskLink {
                     label: "PR 7".to_owned(),
                     url: "https://example.org/7".to_owned(),

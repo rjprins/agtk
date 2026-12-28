@@ -237,7 +237,7 @@ show_asks() {
   ctl session ask "$id" --json '{"title":"May the five PRs open, without auto-complete?",
     "about":"Five finished parts of the move to the new pipeline. Two can open **now**:\n\n- the change to the deals key, with its jobs\n- writing the schedules of a day again\n\nThe pool deals, the reserve capacity and the day-ahead prices follow as PR slots come free. All tests pass; nothing has run on ACC yet.",
     "advice":"Yes, in this order. The orders PR has to merge before the one for the capacity, because they touch the same file.",
-    "ifYes":"The first two open right away.","ifNo":"The finished work stays on its branches.",
+    "suggestedAnswers":[{"text":"Yes, all five","result":"The first two open right away, the others when a slot comes free.","isAdvised":true},{"text":"Only the first two","result":"The other three wait on their branches until you say so."},{"text":"None yet"}],
     "links":[{"label":"PR 4217","url":"https://dev.azure.com/org/project/_git/demo-service/pullrequest/4217"},{"label":"Release notes","url":"/tmp/notes.md"}],
     "tickets":["2417","2418"]}' >/dev/null
   ctl session ask "$id" --json '{"title":"Did the message to the data team go out yesterday?","about":"One date in it is wrong. If it went out I write a correction."}' >/dev/null

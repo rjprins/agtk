@@ -1,10 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::appearance::ThemeKey;
-use crate::ask::{self, AskLink};
+use crate::ask::{self, AskLink, SuggestedAnswer};
 use crate::azure::PrAttention;
 use crate::brief::BriefPostParams;
 use crate::claude_presets::{ClaudeModelPreset, ClaudePresetPreferences};
@@ -485,6 +486,10 @@ pub struct SessionAskUserParams {
     pub about: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
+    /// Answers the user can give with one click.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_answers: Option<Vec<SuggestedAnswer>>,
+    /// From an agent that started before there were suggested answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_yes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1407,6 +1412,9 @@ fn validate_ask(params: &mut SessionAskUserParams) -> Result<(), ControlError> {
             ));
         }
     }
+    if let Some(answers) = &mut params.suggested_answers {
+        validate_suggested_answers(answers)?;
+    }
     let links = params.links.as_deref().unwrap_or_default();
     if links.len() > ask::MAX_LINKS {
         return Err(invalid_params("an ask has at most 8 links"));
@@ -1433,6 +1441,41 @@ fn validate_ask(params: &mut SessionAskUserParams) -> Result<(), ControlError> {
     }
     for ticket in tickets {
         validate_id("ticket", ticket, 80)?;
+    }
+    Ok(())
+}
+
+/// Tidies the answers an agent suggests, which are the texts of buttons.
+fn validate_suggested_answers(answers: &mut [SuggestedAnswer]) -> Result<(), ControlError> {
+    if answers.len() > ask::MAX_ANSWERS {
+        return Err(invalid_params("an ask has at most 4 suggested answers"));
+    }
+    if answers.iter().filter(|answer| answer.is_advised).count() > 1 {
+        return Err(invalid_params(
+            "at most one suggested answer can be the advised one",
+        ));
+    }
+    for answer in answers.iter_mut() {
+        answer.text = one_line(&answer.text)
+            .filter(|text| text.chars().count() <= ask::MAX_ANSWER_CHARS)
+            .ok_or_else(|| {
+                invalid_params(
+                    "a suggested answer's text must have between 1 and 80 characters: put what \
+                     happens then in result",
+                )
+            })?;
+        let result = answer.result.as_deref().map(str::trim);
+        answer.result = result.filter(|it| !it.is_empty()).map(str::to_owned);
+        let length = answer.result.as_ref().map_or(0, |it| it.chars().count());
+        if length > ask::MAX_RESULT_CHARS {
+            return Err(invalid_params(
+                "a suggested answer's result is longer than 600 characters",
+            ));
+        }
+    }
+    let texts = answers.iter().map(|answer| &answer.text);
+    if texts.collect::<HashSet<_>>().len() < answers.len() {
+        return Err(invalid_params("two suggested answers are the same"));
     }
     Ok(())
 }

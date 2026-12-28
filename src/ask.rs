@@ -10,6 +10,8 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_ABOUT_CHARS: usize = 4_000;
 pub const MAX_ADVICE_CHARS: usize = 2_000;
 pub const MAX_RESULT_CHARS: usize = 600;
+pub const MAX_ANSWERS: usize = 4;
+pub const MAX_ANSWER_CHARS: usize = 80;
 pub const MAX_LINKS: usize = 8;
 pub const MAX_LINK_LABEL_CHARS: usize = 80;
 pub const MAX_TICKETS: usize = 20;
@@ -27,6 +29,20 @@ pub struct AskLink {
     pub url: String,
 }
 
+/// An answer the agent suggests, which the user can give with one click.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SuggestedAnswer {
+    /// The answer itself, as the user would say it.
+    pub text: String,
+    /// What happens then. Markdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// The one the agent would pick.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_advised: bool,
+}
+
 /// What the user needs to know to decide without reading the conversation
 /// back. Markdown, in the agent's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +53,10 @@ pub struct AskContext {
     /// What the agent would do, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advice: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_answers: Vec<SuggestedAnswer>,
+    /// What a yes and a no lead to, from an agent that started before there
+    /// were suggested answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub if_yes: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +66,23 @@ pub struct AskContext {
     /// The tickets it is about, by their ID in the ticket system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tickets: Vec<String>,
+}
+
+impl AskContext {
+    /// The answers the user can pick from. One that only says what a yes or a
+    /// no leads to has those two.
+    pub fn answers(&self) -> Vec<SuggestedAnswer> {
+        if !self.suggested_answers.is_empty() || (self.if_yes.is_none() && self.if_no.is_none()) {
+            return self.suggested_answers.clone();
+        }
+        [("Yes", &self.if_yes), ("No", &self.if_no)]
+            .map(|(text, result)| SuggestedAnswer {
+                text: text.to_owned(),
+                result: result.clone(),
+                is_advised: false,
+            })
+            .into()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +134,19 @@ impl Ask {
         format!("{}\n\n{answer}", self.quote())
     }
 
+    /// The answer the user picked, with what they typed in the box as a remark.
+    /// The box can hold their earlier answer, which this one replaces.
+    pub fn picked_answer(&self, picked: &str, typed: &str) -> String {
+        let typed = typed.trim();
+        let is_remark =
+            !typed.is_empty() && typed != picked && self.answer.as_deref() != Some(typed);
+        if is_remark {
+            format!("{picked}\n\n{typed}")
+        } else {
+            picked.to_owned()
+        }
+    }
+
     fn quote(&self) -> String {
         format!("> {}", self.title)
     }
@@ -105,15 +155,23 @@ impl Ask {
     pub fn as_text(&self) -> String {
         let context = &self.context;
         let mut parts = vec![self.title.clone()];
-        for (name, text) in [
-            ("About", &context.about),
-            ("Advice", &context.advice),
-            ("If yes", &context.if_yes),
-            ("If no", &context.if_no),
-        ] {
+        for (name, text) in [("About", &context.about), ("Advice", &context.advice)] {
             if let Some(text) = text {
                 parts.push(format!("{name}: {text}"));
             }
+        }
+        for answer in context.answers() {
+            let name = if answer.is_advised {
+                "Advised answer"
+            } else {
+                "Possible answer"
+            };
+            let result = answer.result.map(|result| format!("\nThen: {result}"));
+            parts.push(format!(
+                "{name}: {}{}",
+                answer.text,
+                result.unwrap_or_default()
+            ));
         }
         for link in &context.links {
             parts.push(format!("{}: {}", link.label, link.url));
@@ -132,6 +190,7 @@ pub struct AskChange {
     pub title: Option<String>,
     pub about: Option<String>,
     pub advice: Option<String>,
+    pub suggested_answers: Option<Vec<SuggestedAnswer>>,
     pub if_yes: Option<String>,
     pub if_no: Option<String>,
     pub links: Option<Vec<AskLink>>,
@@ -153,6 +212,9 @@ impl AskChange {
             if change.is_some() {
                 *field = change;
             }
+        }
+        if let Some(answers) = self.suggested_answers {
+            context.suggested_answers = answers;
         }
         if let Some(links) = self.links {
             context.links = links;
@@ -479,6 +541,41 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_answer_takes_what_was_typed_along() {
+        let mut asks = Vec::new();
+        add(&mut asks, titled("Merge it?"), false, 100);
+        let ask = &mut asks[0];
+        assert_eq!(ask.picked_answer("Yes", " \n"), "Yes");
+        assert_eq!(
+            ask.picked_answer("Yes", "but wait for Dino\n"),
+            "Yes\n\nbut wait for Dino"
+        );
+        assert_eq!(ask.picked_answer("Yes", "Yes"), "Yes");
+        // The agent stopped before it heard this, so it is in the box again.
+        ask.answer = Some("Yes, today".to_owned());
+        assert_eq!(ask.picked_answer("No", "Yes, today"), "No");
+    }
+
+    #[test]
+    fn a_yes_or_no_from_before_has_two_answers() {
+        let mut context = AskContext::default();
+        assert!(context.answers().is_empty());
+        context.if_yes = Some("It merges".to_owned());
+        let answers = context.answers();
+        let texts = answers.iter().map(|answer| answer.text.as_str());
+        assert_eq!(texts.collect::<Vec<_>>(), ["Yes", "No"]);
+        assert_eq!(answers[0].result.as_deref(), Some("It merges"));
+        assert_eq!(answers[1].result, None);
+        // What the agent suggests itself goes first.
+        context.suggested_answers = vec![SuggestedAnswer {
+            text: "Merge it".to_owned(),
+            result: None,
+            is_advised: true,
+        }];
+        assert_eq!(context.answers(), context.suggested_answers);
+    }
+
+    #[test]
     fn a_closed_ask_opens_again_with_what_it_said() {
         let mut asks = Vec::new();
         let id = add(&mut asks, titled("Merge it?"), false, 100);
@@ -585,6 +682,18 @@ mod tests {
                     url: "https://example.org/7".to_owned(),
                 }]),
                 tickets: Some(vec!["12".to_owned(), "13".to_owned()]),
+                suggested_answers: Some(vec![
+                    SuggestedAnswer {
+                        text: "Yes".to_owned(),
+                        result: Some("It merges today.".to_owned()),
+                        is_advised: true,
+                    },
+                    SuggestedAnswer {
+                        text: "Not yet".to_owned(),
+                        result: None,
+                        is_advised: false,
+                    },
+                ]),
                 ..titled("Merge it?")
             },
             false,
@@ -592,7 +701,8 @@ mod tests {
         );
         assert_eq!(
             asks[0].as_text(),
-            "Merge it?\n\nAbout: Why it matters\n\nPR 7: https://example.org/7\n\nTickets: 12, 13"
+            "Merge it?\n\nAbout: Why it matters\n\nAdvised answer: Yes\nThen: It merges today.\n\n\
+             Possible answer: Not yet\n\nPR 7: https://example.org/7\n\nTickets: 12, 13"
         );
     }
 }

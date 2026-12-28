@@ -3,9 +3,11 @@
 //! docs/decisions/0014-asks.md.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::Instant;
 
 use super::pr_news_ui::{has_rested, takes_answer};
 use super::queue_ui::QueueFacts;
+use super::suggestions_ui::is_control_held;
 use super::turn_end_ui::{PromptSender, lacks_context};
 use super::*;
 use crate::ask::{self, Ask, AskChange, open_asks, unanswered};
@@ -17,6 +19,12 @@ use crate::providers::AgentProvider;
 const MAX_CONTEXT_HEIGHT: i32 = 320;
 const MAX_ANSWER_HEIGHT: i32 = 160;
 const MAX_WAITING_NAMES: usize = 4;
+const ANSWER_HINT: &str = "Answer here: Enter sends, Shift+Enter adds a line";
+/// With buttons above it.
+const REMARK_HINT: &str = "Or type your own answer, or a remark to send along with a click";
+/// After an answer the next ask can have its buttons in the same place, where
+/// the second half of a double click would answer it unread.
+const UNREAD_TIME: Duration = Duration::from_millis(500);
 
 /// The open asks whose turn is over. While the turn that asked goes on, the
 /// agent is still writing about it. One with an answer on its way is back only
@@ -144,10 +152,14 @@ struct AskPanel {
     context: gtk::Box,
     /// The user hid the context.
     is_folded: Rc<Cell<bool>>,
-    /// Where the user answers, with its button.
+    /// Where the user answers: the suggested answers, and the box with its button.
     answer_row: gtk::Box,
+    suggested: adw::WrapBox,
     answer: gtk::TextView,
+    hint: gtk::Label,
     send: gtk::Button,
+    /// Since when the panel says what it does now.
+    changed_at: Cell<Option<Instant>>,
     /// What the user typed and did not send, by ask. That keeps its ID when its
     /// session starts again.
     drafts: Rc<RefCell<HashMap<String, String>>>,
@@ -247,7 +259,16 @@ impl AskPanel {
                 "pan-down-symbolic"
             });
         });
-        let (answer_row, answer, send) = answer_box();
+        let (answer_box, answer, hint, send) = answer_box();
+        let suggested = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .visible(false)
+            .build();
+        let answer_row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        answer_row.add_css_class("ask-answer");
+        answer_row.append(&suggested);
+        answer_row.append(&answer_box);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
         root.add_css_class("ask-panel");
         root.set_visible(false);
@@ -269,8 +290,11 @@ impl AskPanel {
             context,
             is_folded,
             answer_row,
+            suggested,
             answer,
+            hint,
             send,
+            changed_at: Cell::default(),
             drafts: Rc::default(),
             drawn: Rc::default(),
         }
@@ -305,7 +329,7 @@ impl AskPanel {
 }
 
 /// A box to type an answer in, and the button that sends it.
-fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Button) {
+fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
     let answer = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .accepts_tab(false)
@@ -317,7 +341,7 @@ fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Button) {
     answer.add_css_class("reader-composer");
     answer.update_property(&[gtk::accessible::Property::Label("Answer")]);
     emacs_keys::install(&answer);
-    let hint = gtk::Label::new(Some("Answer here: Enter sends, Shift+Enter adds a line"));
+    let hint = gtk::Label::new(Some(ANSWER_HINT));
     hint.add_css_class("dim-label");
     hint.set_halign(gtk::Align::Start);
     hint.set_valign(gtk::Align::Start);
@@ -342,22 +366,22 @@ fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Button) {
         .valign(gtk::Align::End)
         .sensitive(false)
         .build();
-    let can_send = send.clone();
+    let (can_send, placeholder) = (send.clone(), hint.clone());
     answer.buffer().connect_changed(move |buffer| {
-        hint.set_visible(buffer.char_count() == 0);
+        placeholder.set_visible(buffer.char_count() == 0);
         can_send.set_sensitive(buffer.char_count() > 0);
     });
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.add_css_class("ask-answer");
     row.append(&overlay);
     row.append(&send);
-    (row, answer, send)
+    (row, answer, hint, send)
 }
 
 /// A named part of the context.
 fn section(name: &str, content: &impl IsA<gtk::Widget>) -> gtk::Box {
     let label = gtk::Label::new(Some(name));
     label.set_xalign(0.0);
+    label.set_wrap(true);
     label.add_css_class("caption-heading");
     label.add_css_class("ask-part");
     let section = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -512,6 +536,7 @@ impl Workspace {
             title: params.title,
             about: params.about,
             advice: params.advice,
+            suggested_answers: params.suggested_answers,
             if_yes: params.if_yes,
             if_no: params.if_no,
             links: params.links,
@@ -623,6 +648,29 @@ impl Workspace {
         if let Some((session, ask)) = self.asks.drawn_key() {
             self.answer_ask(&session, &ask, text);
         }
+    }
+
+    /// Sends the suggested answer the user clicked, with what is in the box as a
+    /// remark. With Ctrl it goes into the box, to change it first.
+    fn pick_answer(&self, session: &str, ask_id: &str, picked: &str, edit: bool) {
+        let panel = &self.asks.panel;
+        if edit {
+            panel.answer.buffer().insert_at_cursor(picked);
+            panel.answer.grab_focus();
+            return;
+        }
+        let is_unread = panel
+            .changed_at
+            .get()
+            .is_some_and(|at| at.elapsed() < UNREAD_TIME);
+        if is_unread || !panel.answer_row.is_sensitive() {
+            return;
+        }
+        let Some((_, ask)) = self.find_ask(session, ask_id) else {
+            return;
+        };
+        let answer = ask.picked_answer(picked, &panel.answer_text());
+        self.answer_ask(session, ask_id, &answer);
     }
 
     /// Sends the user's answer to the agent that asked. An agent that cannot
@@ -1012,15 +1060,28 @@ impl Workspace {
     /// Shows the asks of the session in view above it, or hides the panel.
     pub(super) fn refresh_ask_panel(&self) {
         let face = self.ask_in_view();
+        self.cover_suggested_replies(face.as_ref());
         let panel = &self.asks.panel;
         if *panel.drawn.borrow() == face {
             return;
         }
+        let is_same_ask = {
+            let drawn = panel.drawn.borrow();
+            drawn.as_ref().map(|face| &face.ask) == face.as_ref().map(|face| &face.ask)
+        };
+        if !is_same_ask {
+            panel.changed_at.set(Some(Instant::now()));
+        }
+        // The keyboard would be nowhere when its box or button goes away.
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let has_keyboard = focus.is_some_and(|focus| focus.is_ancestor(&panel.answer_row));
         if let Some(face) = &face {
             self.draw_ask(face);
+            if has_keyboard {
+                panel.answer.grab_focus();
+            }
         }
-        // The keyboard would be nowhere when its box goes away.
-        let loses_keyboard = face.is_none() && panel.answer.is_focus();
+        let loses_keyboard = face.is_none() && has_keyboard;
         panel.root.set_visible(face.is_some());
         let key = |face: &Option<Face>| {
             let face = face.as_ref()?;
@@ -1110,6 +1171,7 @@ impl Workspace {
                 .context
                 .append(&section("These sessions wait for this one", &names));
         }
+        self.draw_suggested_answers(face);
         let has_context = panel.context.first_child().is_some();
         // It keeps its room, so that the title stays above the answer.
         panel.fold.set_sensitive(has_context);
@@ -1118,6 +1180,65 @@ impl Workspace {
         let shows_context = has_context && !panel.is_folded.get();
         panel.scrolled.set_visible(shows_context);
         panel.scrolled.vadjustment().set_value(0.0);
+    }
+
+    /// The buttons with the answers the agent suggests.
+    fn draw_suggested_answers(&self, face: &Face) {
+        let panel = &self.asks.panel;
+        while let Some(child) = panel.suggested.first_child() {
+            panel.suggested.remove(&child);
+        }
+        let answers = face.ask.context.answers();
+        panel.suggested.set_visible(!answers.is_empty());
+        panel.hint.set_text(if answers.is_empty() {
+            ANSWER_HINT
+        } else {
+            REMARK_HINT
+        });
+        for answer in answers {
+            let label = gtk::Label::builder()
+                .label(&answer.text)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .build();
+            let button = gtk::Button::builder()
+                .child(&label)
+                // The keyboard stays where the user types.
+                .focus_on_click(false)
+                .build();
+            button.add_css_class("ask-suggested");
+            let mut tooltip = String::new();
+            if answer.is_advised {
+                button.add_css_class("suggested-action");
+                tooltip.push_str("The agent advises this. ");
+            }
+            tooltip.push_str("Click to send, Ctrl+click to edit first");
+            button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Answer: {}",
+                answer.text
+            ))]);
+            let workspace = self.clone();
+            let (session, ask_id) = (face.session.clone(), face.ask.id.clone());
+            button.connect_clicked(move |button| {
+                workspace.pick_answer(&session, &ask_id, &answer.text, is_control_held(button));
+            });
+            panel.suggested.append(&button);
+        }
+    }
+
+    /// The replies a model suggests under the session make way for the answers
+    /// of the agent itself.
+    fn cover_suggested_replies(&self, face: Option<&Face>) {
+        let Some(id) = self.selected_session_id() else {
+            return;
+        };
+        if let Some(session) = self.sessions.borrow().get(&id)
+            && let Some(suggestions) = &session.suggestions
+        {
+            suggestions
+                .set_covered(face.is_some_and(|face| !face.ask.context.answers().is_empty()));
+        }
     }
 
     /// The parts of an ask's context, for the panel and for a card on the board.
@@ -1141,13 +1262,13 @@ impl Workspace {
         if let Some(about) = &context.about {
             parts.push(text(about));
         }
-        for (name, part) in [
-            ("Advice", &context.advice),
-            ("If yes", &context.if_yes),
-            ("If no", &context.if_no),
-        ] {
-            if let Some(part) = part {
-                parts.push(section(name, &text(part)).upcast());
+        if let Some(advice) = &context.advice {
+            parts.push(section("Advice", &text(advice)).upcast());
+        }
+        for answer in context.answers() {
+            if let Some(result) = &answer.result {
+                let name = format!("If you answer “{}”", answer.text);
+                parts.push(section(&name, &text(result)).upcast());
             }
         }
         if !context.links.is_empty() {
@@ -1228,6 +1349,19 @@ impl Workspace {
             bounds: widget_bounds(button, &self.window),
             children: Vec::new(),
         };
+        let suggested = std::iter::successors(panel.suggested.first_child(), |button| {
+            button.next_sibling()
+        })
+        .filter_map(|button| button.downcast::<gtk::Button>().ok())
+        .enumerate()
+        .map(|(index, widget)| UiNode {
+            label: widget
+                .child()
+                .and_downcast::<gtk::Label>()
+                .map(|label| label.text().into()),
+            ..button(&format!("ask-suggested-{}", index + 1), &widget)
+        });
+        let suggested = suggested.collect::<Vec<_>>();
         nodes.push(UiNode {
             id: "ask-panel".to_owned(),
             role: "region".to_owned(),
@@ -1260,7 +1394,10 @@ impl Workspace {
                 button("ask-later", &panel.later),
                 button("ask-put-off", &panel.put_off),
                 button("ask-answered", &panel.answered),
-            ],
+            ]
+            .into_iter()
+            .chain(suggested)
+            .collect(),
         });
         nodes
     }

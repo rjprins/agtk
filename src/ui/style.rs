@@ -289,7 +289,8 @@ button.board-link { padding: 4px 6px; font-weight: normal; }
 }
 .ask-context { padding: 2px 12px 8px 40px; }
 .ask-part { color: var(--success-color); }
-.ask-answer { padding: 2px 12px 6px 40px; }
+.ask-answer { padding: 6px 12px 6px 40px; }
+button.ask-suggested { padding: 4px 14px; }
 button.ask-link { padding: 2px 10px; font-weight: normal; background: color-mix(in srgb, currentColor 8%, transparent); }
 .session-list row.ask-row .session-title { font-weight: normal; }
 .workspace-tab-agent:not(:checked) {
