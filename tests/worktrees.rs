@@ -450,10 +450,24 @@ fn base_branch_choices_start_with_origins_default_branch() {
             clone.to_str().unwrap(),
         ],
     );
+    git(&clone, &["branch", "--no-track", "zebra", "origin/master"]);
+    git(&clone, &["branch", "--no-track", "apple", "origin/master"]);
+    let branches = manager.branch_names(&clone).unwrap();
     assert_eq!(
-        manager.branch_names(&clone).unwrap(),
-        ["origin/master", "master", "feature/base"]
+        branches,
+        [
+            "origin/master",
+            "master",
+            "apple",
+            "origin/feature/base",
+            "zebra"
+        ]
     );
+    for (index, base) in branches.iter().enumerate() {
+        manager
+            .create(&clone, &format!("from-{index}"), Some(base), "try a base")
+            .unwrap_or_else(|error| panic!("{base} is offered but does not work: {error}"));
+    }
 }
 
 #[test]

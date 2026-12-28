@@ -1,6 +1,6 @@
 //! Git worktrees: listing, creating, reviewing and reaping them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -349,18 +349,22 @@ impl WorktreeManager {
     }
 
     /// Branches a new worktree can start from. The first is the default:
-    /// origin's main branch, whatever it is called, when there is one.
+    /// origin's main branch, whatever it is called, when there is one. Of the
+    /// others, a branch that is only on origin keeps its `origin/`, because git
+    /// does not find it by its bare name.
     pub fn branch_names(&self, repo_root: &Path) -> WorktreeResult<Vec<String>> {
         let repo_root = canonical_repo(repo_root)?;
-        let mut branches = git::branches(&repo_root)?
-            .into_iter()
-            .map(|branch| match branch.strip_prefix("origin/") {
-                Some(name) => name.to_owned(),
-                None => branch,
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
+        let mut branches = git::branches(&repo_root)?;
+        let known = branches.iter().cloned().collect::<HashSet<_>>();
+        branches.retain(|branch| {
+            branch
+                .strip_prefix("origin/")
+                .is_none_or(|name| !known.contains(name))
+        });
+        branches.sort_by(|a, b| {
+            let name = |branch: &str| branch.strip_prefix("origin/").unwrap_or(branch).to_owned();
+            name(a).cmp(&name(b))
+        });
         let first = [
             git::default_base(&repo_root),
             default_branch(&repo_root).ok(),
