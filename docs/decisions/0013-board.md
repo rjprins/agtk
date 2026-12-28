@@ -127,6 +127,23 @@ Added on 2026-12-28, at the user's request.
     sidebar on a card closes the card.
 31. In a narrow window the right sidebar lies over the board, as it does over a session.
 
+## Sessions without a task
+
+Added on 2026-12-28, at the user's request.
+
+32. A running session without a card stands in a row above the columns. A manager
+    works on no ticket of its own, so a board with a ticket system showed it only
+    while it asked something. Above, because the columns take all the height there is:
+    below them the row would be out of sight or take their room.
+33. The row has every such session and not only managers. agtk cannot tell a manager
+    that has not started an agent yet from another session, and a PR review has no
+    card either. So each running session of the project is on its board once: on a
+    card or in the row. Managers come first and say how their agents stand.
+34. Parked sessions stay out of it, as the row is about what runs now. What they ask
+    still stands above the board.
+35. New Session is a button with a label above the board, next to the plus of
+    decision 26. The plus is small, and scrolls away with its column on a wide board.
+
 ## Not decided
 
 A session exists once it is started, so this board does not show work that is still to

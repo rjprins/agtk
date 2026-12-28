@@ -51,6 +51,8 @@ const CARD_TITLE_LINES: i32 = 3;
 const CARD_CLOSE_WIDTH: i32 = 18;
 /// The tasks after the opened one that it lists by name.
 const LISTED_AFTER: usize = 5;
+/// The name and the line of a session without a card; the tooltip has all of it.
+const LOOSE_SESSION_CHARS: i32 = 44;
 
 /// The cards the filter buttons keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +145,16 @@ struct TaskSession {
     is_parked: bool,
 }
 
+/// A running session that has no card, such as a manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LooseSession {
+    session: TaskSession,
+    /// The user keeps it going, or it started other agents.
+    is_manager: bool,
+    /// How the agents it started stand.
+    started: Option<String>,
+}
+
 /// What an agent asks about a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TaskAsk {
@@ -157,6 +169,8 @@ struct BoardStandings {
     /// By task, the oldest first. One ask can be about several.
     asks: HashMap<String, Vec<TaskAsk>>,
     questions: Vec<LooseQuestion>,
+    /// The managers first.
+    loose_sessions: Vec<LooseSession>,
     /// Those of the sessions and the pull requests, by task.
     standings: HashMap<String, Vec<Standing>>,
 }
@@ -212,6 +226,7 @@ struct View {
     counts: Vec<usize>,
     filter: Option<usize>,
     questions: Vec<LooseQuestion>,
+    loose_sessions: Vec<LooseSession>,
     detail: Option<DetailView>,
 }
 
@@ -391,6 +406,7 @@ pub(super) struct BoardPage {
     projects: gtk::MenuButton,
     title: gtk::Label,
     system: gtk::Label,
+    new_session: gtk::Button,
     refresh: gtk::Button,
     spinner: adw::Spinner,
     epics: gtk::DropDown,
@@ -401,6 +417,7 @@ pub(super) struct BoardPage {
     epic_choices: gtk::Box,
     filters: Rc<Vec<(Filter, gtk::ToggleButton, gtk::Label)>>,
     questions: gtk::Box,
+    loose_sessions: adw::WrapBox,
     views: gtk::Stack,
     message: adw::StatusPage,
     columns: gtk::Box,
@@ -435,6 +452,16 @@ impl BoardPage {
         let system = gtk::Label::new(None);
         system.add_css_class("board-system");
         system.set_valign(gtk::Align::Center);
+        let new_session = gtk::Button::builder()
+            .child(
+                &adw::ButtonContent::builder()
+                    .icon_name("list-add-symbolic")
+                    .label("New Session")
+                    .build(),
+            )
+            .tooltip_text("Start a session in this project")
+            .valign(gtk::Align::Center)
+            .build();
         let refresh = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
             .tooltip_text("Read the tasks again")
@@ -495,10 +522,16 @@ impl BoardPage {
             .line_spacing(8)
             .build();
         controls.append(&heading);
+        controls.append(&new_session);
         controls.append(&epics);
         controls.append(&choose_epics);
         controls.append(&filter_row);
         let questions = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let loose_sessions = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .visible(false)
+            .build();
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let columns_scroll = gtk::ScrolledWindow::builder()
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -518,6 +551,7 @@ impl BoardPage {
         body.set_margin_end(12);
         body.append(&controls);
         body.append(&questions);
+        body.append(&loose_sessions);
         body.append(&views);
 
         let detail_content = gtk::Box::new(gtk::Orientation::Vertical, 14);
@@ -542,6 +576,7 @@ impl BoardPage {
             projects,
             title,
             system,
+            new_session,
             refresh,
             spinner,
             epics,
@@ -551,6 +586,7 @@ impl BoardPage {
             epic_choices,
             filters: Rc::new(filters.into_iter().collect()),
             questions,
+            loose_sessions,
             views,
             message,
             columns,
@@ -597,6 +633,11 @@ impl Workspace {
                 workspace.refresh_board_controls();
                 glib::ControlFlow::Break
             });
+        });
+        let workspace = self.clone();
+        board.new_session.connect_clicked(move |_| {
+            let root = workspace.board.state.borrow().root.clone();
+            workspace.open_launch_for_project(&root);
         });
         let workspace = self.clone();
         board.refresh.connect_clicked(move |_| {
@@ -1186,6 +1227,14 @@ impl Workspace {
                 )
             })
             .collect::<Vec<_>>();
+        nodes.extend(view.loose_sessions.iter().map(|loose| {
+            node(
+                format!("board-loose-{}", loose.session.id),
+                "button",
+                format!("{} | {}", loose.session.name, loose_session_line(loose)),
+                Vec::new(),
+            )
+        }));
         for column in &view.columns {
             let cards = column
                 .cards
@@ -1688,6 +1737,7 @@ impl Workspace {
                     .set_description(Some(&glib::markup_escape_text(&description)));
                 self.board.views.set_visible_child_name("message");
                 clear(&self.board.questions);
+                self.board.loose_sessions.set_visible(false);
                 return;
             };
             // An old board is better than none, but it has to say that it is old.
@@ -1711,6 +1761,7 @@ impl Workspace {
             sessions,
             mut asks,
             questions,
+            loose_sessions,
             standings,
         } = self.board_standings(board, &state.root);
         let opened = state.opened.as_deref().and_then(|id| board.task(id));
@@ -1856,6 +1907,7 @@ impl Workspace {
             counts,
             filter: state.filter.map(|filter| filter as usize),
             questions,
+            loose_sessions,
             detail,
         }
     }
@@ -1866,10 +1918,12 @@ impl Workspace {
         let sessions = self.sessions.borrow();
         let mut by_task = HashMap::<String, Vec<TaskSession>>::new();
         let mut questions = Vec::new();
+        let mut loose_sessions = Vec::new();
         let mut asks = HashMap::<String, Vec<TaskAsk>>::new();
         let mut standings = HashMap::<String, Vec<Standing>>::new();
+        let facts_of = |record: &SessionRecord| facts.get(&record.id).copied().unwrap_or_default();
         for record in project_agents(&sessions, root) {
-            let facts = facts.get(&record.id).copied().unwrap_or_default();
+            let facts = facts_of(record);
             let own_task = task_of_session(board, record);
             for ask in board_asks(record, facts) {
                 let mut tasks = tasks_of_ask(board, ask).collect::<BTreeSet<_>>();
@@ -1892,22 +1946,33 @@ impl Workspace {
                     });
                 }
             }
+            let session = TaskSession {
+                id: record.id.clone(),
+                name: record.name.clone(),
+                standing: standing(record, facts),
+                is_parked: record.is_parked(),
+            };
             if let Some(task) = own_task {
                 standings
                     .entry(task.to_owned())
                     .or_default()
                     .push(standing_besides_asks(record, facts));
-                by_task
-                    .entry(task.to_owned())
-                    .or_default()
-                    .push(TaskSession {
-                        id: record.id.clone(),
-                        name: record.name.clone(),
-                        standing: standing(record, facts),
-                        is_parked: record.is_parked(),
-                    });
+                by_task.entry(task.to_owned()).or_default().push(session);
+            } else if !record.is_parked() {
+                let started = sessions
+                    .values()
+                    .map(|session| &session.record)
+                    .filter(|other| other.started_by.as_ref() == Some(&record.id))
+                    .map(|started| QueueGroup::of(started, facts_of(started)))
+                    .collect::<Vec<_>>();
+                loose_sessions.push(LooseSession {
+                    session,
+                    is_manager: record.always_on || !started.is_empty(),
+                    started: started_ui::started_summary(started),
+                });
             }
         }
+        loose_sessions.sort_by_key(|loose| !loose.is_manager);
         for asks in asks.values_mut() {
             asks.sort_by_key(|ask| ask.ask.at);
         }
@@ -1930,6 +1995,7 @@ impl Workspace {
         BoardStandings {
             sessions: by_task,
             questions,
+            loose_sessions,
             asks,
             standings,
         }
@@ -1969,6 +2035,7 @@ impl Workspace {
         for question in &view.questions {
             board.questions.append(&self.board_question(question));
         }
+        self.fill_loose_sessions(&view.loose_sessions);
         let opened = view.detail.as_ref().map(|detail| detail.id.as_str());
         // Only when the card opens: after that the user scrolls.
         let is_new = {
@@ -2018,6 +2085,57 @@ impl Workspace {
         row.append(&text);
         row.append(&self.answer_button(&question.session_id, &question.ask_id));
         row
+    }
+
+    /// Shows the running sessions that have no card, above the columns.
+    fn fill_loose_sessions(&self, sessions: &[LooseSession]) {
+        let row = &self.board.loose_sessions;
+        while let Some(child) = row.first_child() {
+            row.remove(&child);
+        }
+        row.set_visible(!sessions.is_empty());
+        if sessions.is_empty() {
+            return;
+        }
+        let heading = gtk::Label::new(Some("Without a task"));
+        heading.add_css_class("heading");
+        heading.add_css_class("dim-label");
+        row.append(&heading);
+        for loose in sessions {
+            row.append(&self.loose_session_button(loose));
+        }
+    }
+
+    /// A session without a card. It goes to the session, as there is no card to open.
+    fn loose_session_button(&self, loose: &LooseSession) -> gtk::Button {
+        let line = loose_session_line(loose);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for (text, classes) in [
+            (&loose.session.name, &["body"][..]),
+            (&line, &["caption", "board-move"]),
+        ] {
+            let label = gtk::Label::new(Some(text));
+            label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_max_width_chars(LOOSE_SESSION_CHARS);
+            label.set_css_classes(classes);
+            content.append(&label);
+        }
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(format!(
+                "{}\n{line}\nGo to this session",
+                loose.session.name
+            ))
+            .build();
+        button.add_css_class("board-card");
+        button.add_css_class(standing_color(&loose.session.standing).css_class());
+        let workspace = self.clone();
+        let id = loose.session.id.clone();
+        button.connect_clicked(move |_| {
+            workspace.show_session(&id);
+        });
+        button
     }
 
     /// Goes to an ask in its session.
@@ -2627,6 +2745,28 @@ fn standing_line(session: &TaskSession) -> String {
     }
 }
 
+/// How a session without a card stands, and the agents it started. A manager at
+/// rest says nothing of itself, as its agents tell more.
+fn loose_session_line(loose: &LooseSession) -> String {
+    let own = standing_line(&loose.session);
+    match (&loose.started, &loose.session.standing) {
+        (None, _) => own,
+        (Some(started), Standing::Rests | Standing::AlwaysOn) => format!("agents: {started}"),
+        (Some(started), _) => format!("{own} · agents: {started}"),
+    }
+}
+
+/// The color of a session without a card, by whose move it is.
+const fn standing_color(standing: &Standing) -> Filter {
+    match standing {
+        Standing::Asks(_) | Standing::NeedsUser(_) => Filter::Yours,
+        Standing::Works => Filter::Working,
+        Standing::Waits(_) | Standing::Finished | Standing::Rests | Standing::AlwaysOn => {
+            Filter::Waiting
+        }
+    }
+}
+
 /// The line on a card that says whose move it is; a closed task has none.
 fn move_line(whose_move: &Move) -> Option<String> {
     match whose_move {
@@ -2844,6 +2984,31 @@ mod tests {
         );
         pr.is_draft = true;
         assert_eq!(pull_request_standing(&pr, false), None);
+    }
+
+    #[test]
+    fn a_manager_without_a_card_shows_how_its_agents_stand() {
+        let line = |standing, started: Option<&str>| {
+            loose_session_line(&LooseSession {
+                session: TaskSession {
+                    id: "lead".to_owned(),
+                    name: "Lead".to_owned(),
+                    standing,
+                    is_parked: false,
+                },
+                is_manager: true,
+                started: started.map(str::to_owned),
+            })
+        };
+        assert_eq!(line(Standing::Rests, None), "stopped");
+        assert_eq!(
+            line(Standing::Rests, Some("2 working · 1 on others")),
+            "agents: 2 working · 1 on others"
+        );
+        assert_eq!(
+            line(Standing::Asks("Merge?".to_owned()), Some("2 working")),
+            "asks you something · agents: 2 working"
+        );
     }
 
     #[test]

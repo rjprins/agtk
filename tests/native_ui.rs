@@ -662,6 +662,50 @@ fn the_board_button_opens_the_ticket_of_the_session_and_goes_back() {
         node("board").is_some() && node("board-detail").is_none()
     });
 
+    // That session runs, so it stands above the columns; the one with a ticket
+    // has its card.
+    let loose = |id: &str| {
+        let label = node(&format!("board-loose-{id}"))?["label"].clone();
+        Some(label.as_str().unwrap().to_owned())
+    };
+    assert_eq!(loose(&styling), None);
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":manager,"outcome":"question","question":"Which style?"}),
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait("the manager above the columns", &|| {
+        loose(&manager).as_deref() == Some("manager | asks you something")
+    });
+    // The agent it starts works on a ticket, so that one has a card.
+    let started = app.request_body_from(
+        Some(&manager),
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"sh-2 shop"}),
+    );
+    let ResponseBody::Success(started) = started else {
+        panic!("{started:?}");
+    };
+    let started = started["id"].as_str().unwrap();
+    app.request(
+        "session.set_state",
+        json!({"sessionId":started,"state":"busy"}),
+    );
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait("how the manager's agents stand", &|| {
+        loose(&manager).as_deref() == Some("manager | asks you something · agents: 1 working")
+    });
+    assert_eq!(loose(started), None);
+    app.request(
+        "session.set_state",
+        json!({"sessionId":manager,"state":"idle","conversationId":"manager-1"}),
+    );
+    app.request("session.park", json!({"sessionId":manager}));
+    app.request("ui.open_board", json!({"projectRoot":project}));
+    wait("the board without the parked manager", &|| {
+        node("board").is_some() && loose(&manager).is_none()
+    });
+
     // The board's title leads to the other boards, and the button still back.
     app.activate_target_action("project-board", second.to_str().unwrap());
     wait("the other board", &|| {
