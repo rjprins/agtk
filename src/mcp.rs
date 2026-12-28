@@ -920,9 +920,13 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "rename_session",
             "Rename session",
-            "Change one session's display name.",
+            "Change one session's display name. Name your own session once, when agtk tells you that it made up the name. After that the name stays, so that the user can find the session by it, and agtk refuses another one from you. Set userAsked only when the user asked for this name.",
             schema(
-                &[("sessionId", string()), ("name", string())],
+                &[
+                    ("sessionId", string()),
+                    ("name", string()),
+                    ("userAsked", json!({"type":"boolean","default":false})),
+                ],
                 &["sessionId", "name"],
             ),
         ),

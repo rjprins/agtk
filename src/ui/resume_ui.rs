@@ -232,6 +232,7 @@ impl Workspace {
             started_by: record.started_by.clone(),
             replaces: Some(id.to_owned()),
             always_on: record.always_on,
+            name_origin: crate::session_names::NameOrigin::of(&record),
             turn: turn_end_ui::KeptTurn::of(&record),
         };
         self.stop_session_then(id, None, move |workspace, pending| {

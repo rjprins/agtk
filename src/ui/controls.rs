@@ -241,15 +241,13 @@ impl Workspace {
             return;
         }
         let rename = match &pending.request.command {
-            ControlCommand::SessionRename(params) => {
-                Some((params.session_id.clone(), params.name.clone()))
-            }
+            ControlCommand::SessionRename(params) => Some(params.clone()),
             _ => None,
         };
-        if let Some((session_id, name)) = rename
-            && self.sessions.borrow().contains_key(&session_id)
+        if let Some(params) = rename
+            && self.sessions.borrow().contains_key(&params.session_id)
         {
-            self.rename_session(&session_id, name, Some(pending));
+            self.rename_over_control(params, pending);
             return;
         }
         if let ControlCommand::SessionSetWorktree(params) = &pending.request.command

@@ -3942,6 +3942,134 @@ fn renaming_an_agent_session_renames_it_in_the_agent_once_idle() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn an_agent_names_its_session_once_and_the_name_stays() {
+    let app = App::new();
+    // As the installer leaves it.
+    std::fs::create_dir_all(app.directory.path().join("claude")).unwrap();
+    std::fs::write(
+        app.directory.path().join("claude/.claude.json"),
+        r#"{"mcpServers":{"agtk":{"command":"agtk-mcp"}}}"#,
+    )
+    .unwrap();
+    let project = app.directory.path().join("shop");
+    std::fs::create_dir(&project).unwrap();
+    let start = |name: Option<&str>| {
+        let session = app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":project,"name":name}),
+        );
+        session["id"].as_str().unwrap().to_owned()
+    };
+    // What the hook that reports a prompt gets back.
+    let prompt = |id: &str| {
+        app.request(
+            "session.set_state",
+            json!({
+                "sessionId":id,"state":"busy","prompt":"Go","takesNote":true,
+                "conversationId":format!("talk-{id}")
+            }),
+        )
+    };
+    let ends_turn = |id: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":"ready"}));
+    };
+    let rename = |origin: &str, id: &str, name: &str, user_asked: bool| {
+        let params = json!({"sessionId":id,"name":name,"userAsked":user_asked});
+        match app.request_body_from(Some(origin), "session.rename", params) {
+            ResponseBody::Success(session) => Ok(session["name"].as_str().unwrap().to_owned()),
+            ResponseBody::Failure(error) => Err(error.code),
+        }
+    };
+    let session = |id: &str| {
+        app.request("app.get_state", json!({}))["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let refused = Err(ErrorCode::OperationRefused);
+
+    let id = start(None);
+    assert_eq!(session(&id)["name"], "shop");
+    app.wait_text(&id, "__RESTORE_ARGS_");
+    // It is asked with each prompt until it has named the session.
+    for _ in 0..2 {
+        let note = prompt(&id)["note"].as_str().unwrap().to_owned();
+        assert!(
+            note.contains("rename_session") && note.contains(&id),
+            "{note}"
+        );
+    }
+    assert_eq!(
+        rename(&id, &id, "Send the orders", false).unwrap(),
+        "Send the orders"
+    );
+    assert_eq!(rename(&id, &id, "Fix the tests", false), refused);
+    // Its report on the turn stands: nothing was typed into the terminal.
+    app.request(
+        "session.report_turn_end",
+        json!({"sessionId":id,"outcome":"done"}),
+    );
+    ends_turn(&id);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(session(&id)["state"], "ready");
+    assert!(session(&id)["doneAt"].is_u64());
+    // Claude takes the name over with the next prompt, once.
+    let answer = prompt(&id);
+    assert_eq!(answer["title"], "Send the orders");
+    assert_eq!(answer["note"], Value::Null);
+    assert_eq!(prompt(&id)["title"], Value::Null);
+    let text = app.request("session.get_text", json!({"sessionId":id,"lines":100}));
+    assert!(!text["text"].as_str().unwrap().contains("/rename"));
+
+    // The name also stays when the agent starts again, until the user wants another.
+    let restarted = app.request("session.restart", json!({"sessionId":id}));
+    let id = restarted["id"].as_str().unwrap().to_owned();
+    assert_eq!(prompt(&id)["note"], Value::Null);
+    assert_eq!(rename(&id, &id, "Fix the tests", false), refused);
+    assert_eq!(rename(&id, &id, "Orders", true).unwrap(), "Orders");
+
+    // Nobody asks an agent to name a session that got its name at the start, or
+    // from the user; another agent may still rename it.
+    let given = start(Some("Review"));
+    assert_eq!(prompt(&given)["note"], Value::Null);
+    assert_eq!(rename(&given, &given, "Mine", false), refused);
+    assert_eq!(
+        rename(&id, &given, "Second review", false).unwrap(),
+        "Second review"
+    );
+    let renamed = start(None);
+    app.request(
+        "session.rename",
+        json!({"sessionId":renamed,"name":"By hand"}),
+    );
+    assert_eq!(prompt(&renamed)["note"], Value::Null);
+    assert_eq!(rename(&renamed, &renamed, "Mine", false), refused);
+
+    // A made-up name is still one after a restart, and so is that of a fork.
+    let unnamed = start(None);
+    let restarted = app.request("session.restart", json!({"sessionId":unnamed}));
+    let unnamed = restarted["id"].as_str().unwrap().to_owned();
+    assert!(prompt(&unnamed)["note"].is_string());
+    let talk = session(&id)["conversationId"].as_str().unwrap().to_owned();
+    let logs = app.directory.path().join("claude/projects/shop");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join(format!("{talk}.jsonl")),
+        json!({"type":"user","sessionId":talk}).to_string() + "\n",
+    )
+    .unwrap();
+    let fork = app.request("session.fork", json!({"sessionId":id}));
+    assert_eq!(fork["name"], "Orders fork");
+    let fork = fork["id"].as_str().unwrap();
+    assert_eq!(rename(fork, fork, "Returns", false).unwrap(), "Returns");
+    assert_eq!(rename(fork, fork, "Refunds", false), refused);
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn shortcut_overrides_are_validated_and_survive_ui_restart() {
     let mut app = App::new();
     assert_eq!(

@@ -357,7 +357,7 @@ impl Workspace {
 
     /// Whether Claude Code knows agtk's MCP server, so that its agents can report
     /// anything at all. Read once: it changes when agtk is installed.
-    fn claude_has_agtk_tools(&self) -> bool {
+    pub(super) fn claude_has_agtk_tools(&self) -> bool {
         *self
             .claude_has_agtk_tools
             .get_or_init(crate::agent_hooks::claude_has_agtk_tools)
@@ -485,7 +485,12 @@ impl Workspace {
         });
         let open = unanswered(asks).collect::<Vec<_>>();
         let open = (!open.is_empty()).then(|| format!("agtk: {}", queue_ui::open_asks_note(&open)));
-        let notes = answered.into_iter().chain(open).collect::<Vec<_>>();
+        let naming = self.naming_note(&session.record);
+        let notes = answered
+            .into_iter()
+            .chain(open)
+            .chain(naming)
+            .collect::<Vec<_>>();
         (!notes.is_empty()).then(|| notes.join("\n\n"))
     }
 

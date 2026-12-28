@@ -455,6 +455,22 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
         ControlCommand::SessionRename(RenameSessionParams {
             session_id: "shell-42".to_owned(),
             name: "Build".to_owned(),
+            user_asked: false,
+        }),
+    );
+    assert_fixture_command(
+        &[
+            "session",
+            "rename",
+            "claude-7",
+            "--name",
+            "Build",
+            "--user-asked",
+        ],
+        ControlCommand::SessionRename(RenameSessionParams {
+            session_id: "claude-7".to_owned(),
+            name: "Build".to_owned(),
+            user_asked: true,
         }),
     );
     assert_fixture_command(

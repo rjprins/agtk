@@ -73,6 +73,7 @@ impl Workspace {
 
     pub(super) fn set_session_state(&self, params: SessionSetStateParams, pending: PendingRequest) {
         let note = self.hook_note(&params);
+        let title = self.title_for_prompt(&params);
         if let Some(note) = &note
             && params.state == AgentSignalState::Ready
         {
@@ -147,6 +148,9 @@ impl Workspace {
                     Ok(mut response) => {
                         if let Some(note) = note {
                             response["note"] = note.into();
+                        }
+                        if let Some(title) = title {
+                            response["title"] = title.into();
                         }
                         let id = pending.request.id.clone();
                         let _ = pending.respond(ControlResponse::success(id, response));

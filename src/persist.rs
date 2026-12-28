@@ -48,6 +48,10 @@ pub struct SessionRecord {
     /// True once the user named the session, as opposed to a generated name.
     #[serde(default)]
     pub renamed: bool,
+    /// agtk made the name up, such as "shop 5", and nobody has chosen one since.
+    /// False for records saved before this field existed: those keep their name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_made_up_name: bool,
     /// When the user parked the session: its agent stopped, its row kept for later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_at: Option<u64>,
@@ -183,6 +187,7 @@ impl SessionRecord {
             state_changed_at: 0,
             position: 0,
             renamed: false,
+            has_made_up_name: false,
             parked_at: None,
             parked_until: None,
             parked_by_agent: false,
@@ -200,6 +205,12 @@ impl SessionRecord {
 
     pub const fn is_parked(&self) -> bool {
         self.parked_at.is_some()
+    }
+
+    /// Whether its agent may name the session, which it does once. One that is
+    /// always on has no single task to be named after.
+    pub const fn awaits_name(&self) -> bool {
+        self.has_made_up_name && !self.always_on
     }
 
     /// Whether the session keeps its worktree in use: a running one, or one

@@ -225,6 +225,10 @@ pub struct GetTextParams {
 pub struct RenameSessionParams {
     pub session_id: String,
     pub name: String,
+    /// The user asked for this name. An agent may otherwise name its own session
+    /// only while that has a name agtk made up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub user_asked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

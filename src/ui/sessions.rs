@@ -14,16 +14,26 @@ use crate::agent_hooks::{ensure_claude_hook_settings, has_own_status_line};
 use crate::agent_status::ScreenTracker;
 use crate::emacs::EmacsIntegration;
 use crate::instance::ensure_private_dir;
-use crate::session_names::next_worktree_session_name;
+use crate::session_names::{NameOrigin, next_worktree_session_name};
 
 // Temper agent TUIs' own wheel acceleration when translating touchpad movement.
 const TOUCHPAD_LINE_HEIGHTS_PER_EVENT: f64 = 2.0;
+
+/// Who gives a session another name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Renamer {
+    /// The user, or another agent.
+    Other,
+    /// The agent in the session, in the middle of a turn.
+    OwnAgent,
+}
 
 impl Workspace {
     pub(super) fn rename_session(
         &self,
         id: &str,
         name: String,
+        renamer: Renamer,
         pending: Option<PendingRequest>,
     ) -> bool {
         let record = self.sessions.borrow().get(id).map(|s| s.record.clone());
@@ -46,6 +56,7 @@ impl Workspace {
         }
         record.name = name;
         record.renamed = true;
+        record.has_made_up_name = false;
         let updated = record.clone();
         let Some(store) = self.store.borrow().clone() else {
             self.report_launch_failure(
@@ -62,15 +73,21 @@ impl Workspace {
                     if let Some(session) = workspace.sessions.borrow_mut().get_mut(&updated.id) {
                         session.record.name = updated.name.clone();
                         session.record.renamed = true;
+                        session.record.has_made_up_name = false;
                         for row in session.all_rows() {
                             row.label.set_text(&queue_ui::row_title(&session.record));
                         }
-                        if matches!(
-                            session.record.kind,
-                            SessionKind::Claude | SessionKind::Codex
-                        ) {
-                            session.pending_agent_name = Some(updated.name.clone());
-                        }
+                        // A typed command counts as new work: right after the turn it
+                        // would undo what the agent reported about how that ended.
+                        let name = Some(updated.name.clone());
+                        (session.pending_agent_name, session.title_for_prompt) =
+                            match (session.record.kind, renamer) {
+                                (SessionKind::Claude, Renamer::OwnAgent) => (None, name),
+                                (SessionKind::Claude | SessionKind::Codex, Renamer::Other) => {
+                                    (name, None)
+                                }
+                                _ => (None, None),
+                            };
                     }
                     workspace.send_pending_agent_name(&updated.id);
                     for window in workspace.all_windows() {
@@ -151,7 +168,7 @@ impl Workspace {
             .get(id)
             .map(|session| session.record.name.clone());
         if current.is_some_and(|current| current != name) {
-            self.rename_session(id, name, None);
+            self.rename_session(id, name, Renamer::Other, None);
         }
         self.render_workspace_tabs();
         let terminal = self.selected_session_id().and_then(|selected| {
@@ -736,6 +753,9 @@ impl Workspace {
         let replaces = placement.as_ref().and_then(|p| p.replaces.clone());
         let is_new = replaces.is_none();
         let always_on = placement.as_ref().is_some_and(|p| p.always_on);
+        let name_origin = placement
+            .as_ref()
+            .map_or(NameOrigin::GIVEN, |p| p.name_origin);
         let turn = placement.map_or(turn_end_ui::KeptTurn::NONE, |p| p.turn);
         let socket = self.paths.sessions_dir().join(format!("{id}.sock"));
         let paths = self.paths.clone();
@@ -755,13 +775,17 @@ impl Workspace {
                 }
                 ensure_private_dir(socket.parent().ok_or("invalid socket path")?)?;
                 let mut record = SessionRecord::discovered(&id, socket.clone());
+                name_origin.apply(&mut record);
                 record.name = match plan.name {
                     Some(name) => name,
-                    None => next_worktree_session_name(
-                        &display_name(&id),
-                        plan.worktree_path.as_deref().or(plan.cwd.as_deref()),
-                        &store.sessions()?,
-                    ),
+                    None => {
+                        NameOrigin::MADE_UP.apply(&mut record);
+                        next_worktree_session_name(
+                            &display_name(&id),
+                            plan.worktree_path.as_deref().or(plan.cwd.as_deref()),
+                            &store.sessions()?,
+                        )
+                    }
                 };
                 record.kind = plan.kind;
                 record.program = plan.program;
@@ -1820,6 +1844,7 @@ impl Workspace {
                 prompt_watch: turn_end_ui::PromptWatch::default(),
                 is_done: Cell::default(),
                 pending_agent_name: None,
+                title_for_prompt: None,
                 _pty: pty,
                 control,
                 reader,
@@ -2111,6 +2136,8 @@ pub(super) struct Placement {
     pub(super) replaces: Option<String>,
     /// The one it replaces was marked always on.
     pub(super) always_on: bool,
+    /// Who named the one it replaces, or that agtk made up the name it gets.
+    pub(super) name_origin: NameOrigin,
     /// Whose move the one this replaces was: a relaunch in itself changes nothing there.
     pub(super) turn: turn_end_ui::KeptTurn,
 }
@@ -2127,6 +2154,7 @@ impl Placement {
             started_by: None,
             replaces: None,
             always_on: false,
+            name_origin: NameOrigin::GIVEN,
             turn: turn_end_ui::KeptTurn::NONE,
         }
     }
@@ -2142,6 +2170,7 @@ impl Placement {
             started_by: None,
             replaces: None,
             always_on: false,
+            name_origin: NameOrigin::GIVEN,
             turn: turn_end_ui::KeptTurn::NONE,
         }
     }

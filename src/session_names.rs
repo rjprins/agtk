@@ -2,6 +2,37 @@ use std::path::Path;
 
 use crate::persist::SessionRecord;
 
+/// Where a session's name came from, for the session that takes its row over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NameOrigin {
+    renamed: bool,
+    is_made_up: bool,
+}
+
+impl NameOrigin {
+    /// By whoever started the session, or from the conversation it goes on with.
+    pub(crate) const GIVEN: Self = Self {
+        renamed: false,
+        is_made_up: false,
+    };
+    pub(crate) const MADE_UP: Self = Self {
+        renamed: false,
+        is_made_up: true,
+    };
+
+    pub(crate) const fn of(record: &SessionRecord) -> Self {
+        Self {
+            renamed: record.renamed,
+            is_made_up: record.has_made_up_name,
+        }
+    }
+
+    pub(crate) const fn apply(self, record: &mut SessionRecord) {
+        record.renamed = self.renamed;
+        record.has_made_up_name = self.is_made_up;
+    }
+}
+
 pub(crate) fn next_worktree_session_name(
     fallback: &str,
     worktree_path: Option<&Path>,

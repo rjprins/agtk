@@ -89,6 +89,7 @@ mod rewind_ui;
 mod updates_ui;
 pub use rebuild_ui::take_restart_executable;
 mod search_ui;
+mod session_name_ui;
 mod session_worktree_ui;
 mod sessions;
 mod shelf_ui;
@@ -545,6 +546,9 @@ struct SessionView {
     is_done: Cell<bool>,
     /// A sidebar rename still to be typed into the agent as `/rename`.
     pending_agent_name: Option<String>,
+    /// The name its agent gave the session, for Claude to take over with the
+    /// next prompt.
+    title_for_prompt: Option<String>,
     _pty: Option<vte::Pty>,
     control: Option<UnixStream>,
     /// A Claude session's reader view; None for other kinds.

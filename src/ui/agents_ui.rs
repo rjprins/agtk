@@ -1365,6 +1365,8 @@ impl Workspace {
             started_by: None,
             replaces: None,
             always_on: false,
+            // A fork goes its own way, so its agent may say what it is about.
+            name_origin: crate::session_names::NameOrigin::MADE_UP,
             turn: turn_end_ui::KeptTurn::NONE,
         };
         self.launch_session(params, plan.conversation_id, Some(placement), pending);
@@ -1579,6 +1581,7 @@ impl Workspace {
             started_by: record.started_by.clone(),
             replaces: Some(id.to_owned()),
             always_on: record.always_on,
+            name_origin: crate::session_names::NameOrigin::of(&record),
             // Another conversation in the row starts afresh.
             turn: if conversation_id == record.conversation_id {
                 turn_end_ui::KeptTurn::of(&record)
