@@ -19,6 +19,8 @@ pub(super) struct UpdatesPage {
     pub root: gtk::Box,
     /// Active: only updates on the user's own PRs. Grouped with an All button.
     pub mine: gtk::ToggleButton,
+    /// Closes every update listed, as clicking each row does.
+    pub mark_all_read: gtk::Button,
     pub rows: gtk::Box,
     /// Closed updates, kept at the bottom like Hidden in the brief.
     pub closed: gtk::Box,
@@ -37,12 +39,26 @@ impl UpdatesPage {
         all.set_active(true);
         let filter = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         filter.add_css_class("linked");
-        filter.set_halign(gtk::Align::Center);
-        filter.set_margin_top(6);
-        filter.set_margin_bottom(6);
         filter.append(&all);
         filter.append(&mine);
-        root.append(&filter);
+        let mark_all_read = gtk::Button::builder()
+            .label("Mark all read")
+            .tooltip_text("Move every update listed here to Closed")
+            .action_name("win.updates-read-all")
+            .build();
+        mark_all_read.add_css_class("flat");
+        // The button wraps under the switch in a narrow sidebar.
+        let toolbar = adw::WrapBox::new();
+        toolbar.set_align(0.5);
+        toolbar.set_child_spacing(6);
+        toolbar.set_line_spacing(4);
+        toolbar.set_margin_start(6);
+        toolbar.set_margin_end(6);
+        toolbar.set_margin_top(6);
+        toolbar.set_margin_bottom(6);
+        toolbar.append(&filter);
+        toolbar.append(&mark_all_read);
+        root.append(&toolbar);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -66,6 +82,7 @@ impl UpdatesPage {
         Self {
             root,
             mine,
+            mark_all_read,
             rows,
             closed,
         }
@@ -95,6 +112,13 @@ impl Workspace {
                 workspace.render_pr_updates();
             }
         });
+        let action = gio::SimpleAction::new("updates-read-all", None);
+        let workspace = self.clone();
+        action.connect_activate(move |_, _| {
+            let (open, _) = workspace.split_pr_updates(workspace.pr_update_list());
+            workspace.set_pr_updates_closed(open.into_iter().map(|update| update.id), true);
+        });
+        self.window.add_action(&action);
         self.render_pr_updates();
     }
 
@@ -142,6 +166,15 @@ impl Workspace {
         updates
     }
 
+    /// The updates the page lists under the All / My PRs switch: open, then closed.
+    fn split_pr_updates(&self, updates: Vec<PrUpdate>) -> (Vec<PrUpdate>, Vec<PrUpdate>) {
+        let preferences = self.pr_preferences.borrow();
+        updates
+            .into_iter()
+            .filter(|update| !preferences.updates_only_mine || update.on_own_pr)
+            .partition(|update| !preferences.updates_closed.contains_key(&update.id))
+    }
+
     /// Shows the tab only while the project has updates, open or closed. A
     /// hidden tab gives way to Changes without remembering that as the
     /// user's choice.
@@ -173,13 +206,11 @@ impl Workspace {
     pub(super) fn window_render_pr_updates(&self) {
         let all_updates = self.pr_update_list();
         self.set_pr_updates_tab_visible(!all_updates.is_empty());
-        let (updates, closed): (Vec<_>, Vec<_>) = {
-            let preferences = self.pr_preferences.borrow();
-            all_updates
-                .into_iter()
-                .filter(|update| !preferences.updates_only_mine || update.on_own_pr)
-                .partition(|update| !preferences.updates_closed.contains_key(&update.id))
-        };
+        let (updates, closed) = self.split_pr_updates(all_updates);
+        self.changes
+            .updates
+            .mark_all_read
+            .set_sensitive(!updates.is_empty());
         let newest = updates.first().map_or(0, |update| update.at);
         let seen = self.pr_preferences.borrow().updates_seen_at;
         let closed_expanded = self.pr_preferences.borrow().updates_closed_expanded;
@@ -261,14 +292,16 @@ impl Workspace {
         self.change_pr_preferences(|preferences| preferences.updates_seen_at = at);
     }
 
-    /// Closes an update, or opens a closed one again, and shows the change.
-    fn set_pr_update_closed(&self, id: &str, closed: bool) {
+    /// Closes updates, or opens closed ones again, and shows the change.
+    fn set_pr_updates_closed(&self, ids: impl IntoIterator<Item = String>, closed: bool) {
         let now = crate::persist::now_millis();
         self.change_pr_preferences(|preferences| {
-            if closed {
-                preferences.updates_closed.insert(id.to_owned(), now);
-            } else {
-                preferences.updates_closed.remove(id);
+            for id in ids {
+                if closed {
+                    preferences.updates_closed.insert(id, now);
+                } else {
+                    preferences.updates_closed.remove(&id);
+                }
             }
             preferences
                 .updates_closed
@@ -422,7 +455,7 @@ impl Workspace {
         }));
         let workspace = self.clone();
         let id = update.id.clone();
-        item.connect_clicked(move |_| workspace.set_pr_update_closed(&id, !closed));
+        item.connect_clicked(move |_| workspace.set_pr_updates_closed([id.clone()], !closed));
         row.append(&item);
 
         if let Some(session) = self.session_for_pr(update.pr_id) {

@@ -1946,6 +1946,105 @@ fn claude_model_presets_are_exact_provider_only_and_durable() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn mark_all_read_closes_the_pr_updates_that_are_listed() {
+    let mut app = App::new();
+    let project = app.directory.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://dev.azure.com/org/project/_git/repo",
+        ][..],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let pr = |id: u64, author: &str| {
+        json!({
+            "pullRequestId":id,
+            "title":format!("PR {id}"),
+            "sourceRefName":format!("refs/heads/branch-{id}"),
+            "targetRefName":"refs/heads/main",
+            "creationDate":"2026-09-15T10:00:00Z",
+            "isDraft":false,
+            "createdBy":{"displayName":author,"uniqueName":format!("{author}@example.com")},
+            "lastMergeSourceCommit":{"commitId":"0123456789abcdef"},
+            "mergeStatus":"succeeded",
+            "reviewers":[{"displayName":"reviewer","uniqueName":"reviewer@example.com","vote":0}]
+        })
+    };
+    // The signed-in user is reviewer@example.com, so 42 is their own PR.
+    std::fs::write(
+        app.directory.path().join("azure-prs.json"),
+        json!([pr(42, "reviewer"), pr(43, "colleague")]).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        app.directory.path().join("azure-threads.json"),
+        json!({"value":[{"id":4,"status":"active","comments":[{
+            "id":1,"commentType":"text","content":"Why this?",
+            "publishedDate":"2026-10-01T10:00:00Z","lastUpdatedDate":"2026-10-01T10:00:00Z",
+            "author":{"displayName":"Third","uniqueName":"third@example.com"}
+        }]}]})
+        .to_string(),
+    )
+    .unwrap();
+    let id = app.request(
+        "session.create",
+        json!({"kind":"shell","cwd":project,"projectRoot":project}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // My PRs leaves the updates on other PRs open; All closes those too.
+    for (only_mine, expected) in [
+        (true, &["42:comment:4:1"][..]),
+        (
+            false,
+            &["42:comment:4:1", "43:comment:4:1", "43:published"][..],
+        ),
+    ] {
+        app.stop();
+        let store = Store::open(&app.paths.database()).unwrap();
+        let mut preferences = store
+            .preference("pullRequests")
+            .unwrap()
+            .unwrap_or_else(|| json!({}));
+        preferences["updatesOnlyMine"] = json!(only_mine);
+        store.set_preference("pullRequests", &preferences).unwrap();
+        app.start();
+        app.request("session.select", json!({"sessionId":id}));
+        app.request("pr.list", json!({"projectRoot":project}));
+        app.activate_action("updates-read-all");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let preferences = store.preference("pullRequests").unwrap().unwrap();
+            let closed = preferences["updatesClosed"]
+                .as_object()
+                .map(|closed| closed.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default();
+            if closed == expected {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{closed:?}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+    app.request("session.close", json!({"sessionId":id}));
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn azure_pr_attention_and_review_launch_use_the_project_context() {
     fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
         if node["id"] == id {
