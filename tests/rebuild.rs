@@ -1,11 +1,19 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::process::Command;
 
 use agtk::rebuild::RebuildPlan;
 
+/// A child process writes the script, so that this process never has it open for writing.
+/// Otherwise a child that the other test forks at that moment inherits the open file, and
+/// until that child calls exec, running the script fails with "Text file busy".
 fn script(path: &std::path::Path, contents: &str) {
-    fs::write(path, contents).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    let status = Command::new("/bin/sh")
+        .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .arg(contents)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
 
 #[test]
@@ -53,10 +61,13 @@ fn failed_viewer_or_rust_build_does_not_request_a_restart() {
     let viewer = root.join("scripts/build-viewer.sh");
     script(&viewer, "#!/bin/sh\necho viewer-failed >&2\nexit 1\n");
     let plan = RebuildPlan::new(root, &root.join("target/debug/agtk")).unwrap();
-    assert!(plan.run(&cargo).unwrap_err().contains("viewer-failed"));
+    let error = plan.run(&cargo).unwrap_err();
+    assert!(error.contains("viewer-failed"), "{error}");
     assert!(!root.join("cargo-ran").exists());
     script(&viewer, "#!/bin/sh\nexit 0\n");
-    assert!(plan.run(&cargo).unwrap_err().contains("compile-failed"));
+    let error = plan.run(&cargo).unwrap_err();
+    assert!(error.contains("compile-failed"), "{error}");
     script(&cargo, "#!/bin/sh\nexit 0\n");
-    assert!(plan.run(&cargo).unwrap_err().contains("agtk"));
+    let error = plan.run(&cargo).unwrap_err();
+    assert!(error.contains("agtk"), "{error}");
 }
