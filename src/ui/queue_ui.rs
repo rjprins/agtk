@@ -746,6 +746,9 @@ impl Workspace {
         for window in self.all_windows() {
             if window.queue.is_queue.get() {
                 window.window_rebuild_sidebar();
+            } else {
+                // The project list stays as it is, but an ask can have come or gone.
+                window.refresh_ask_panel();
             }
         }
     }

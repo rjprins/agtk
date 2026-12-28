@@ -761,9 +761,6 @@ impl Workspace {
     fn refresh_asks_of(&self, id: &str) {
         self.show_park_state(id);
         self.refresh_queue();
-        for window in self.all_windows() {
-            window.refresh_ask_panel();
-        }
     }
 
     /// Looks up the messages behind the asks that say nothing but their
