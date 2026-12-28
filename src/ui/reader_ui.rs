@@ -20,7 +20,7 @@ use super::{SessionState, Workspace, emacs_keys};
 use crate::control::{CreateSessionParams, SessionKind};
 use crate::file_links::{self, FileLink};
 use crate::providers::DiscoveryRoots;
-use crate::reader::markdown::{self, FileHref, MdBlock};
+use crate::reader::markdown::{self, Alignment, FileHref, MdBlock, MdItem};
 use crate::reader::rewind::Target;
 use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript, block_of_ask};
 use crate::reader::{find_claude_transcript, prompt_history};
@@ -1493,22 +1493,17 @@ impl Reader {
     }
 
     fn prose_widget(&self, markdown: &str) -> gtk::Widget {
-        let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        column.add_css_class("reader-prose");
         let file_href = self.file_href();
-        let links = self.label_links();
-        for block in markdown::parse(markdown, &file_href) {
-            let command = match &block {
-                MdBlock::Code { text, .. } => shell_command(text),
-                _ => None,
-            };
-            let widget = markdown_widget(&block, &file_href, &links);
-            if let (Some(command), Some(overlay)) = (command, widget.downcast_ref::<gtk::Overlay>())
-            {
-                self.add_run_button(overlay, command);
-            }
-            column.append(&widget);
-        }
+        let add_run_button =
+            |code_block: &gtk::Overlay, command| self.add_run_button(code_block, command);
+        let view = MarkdownView {
+            spacing: 10,
+            file_href: &file_href,
+            links: &self.label_links(),
+            add_run_button: Some(&add_run_button),
+        };
+        let column = view.column(&markdown::parse(markdown, &file_href));
+        column.add_css_class("reader-prose");
         column.upcast()
     }
 
@@ -1895,8 +1890,6 @@ fn command_dir(cwd: Option<&Path>, worktree: Option<&Path>) -> Option<PathBuf> {
     .map(Path::to_owned)
 }
 
-/// The widget for a block of Claude's markdown. `links` takes each label
-/// that can show links.
 /// An agent's message outside its conversation. `open` gets the web links; the
 /// paths in it stay text, as there is no session to look them up for.
 pub(super) fn message_widget(message: &str, open: impl Fn(&str) + 'static) -> gtk::Widget {
@@ -1911,78 +1904,122 @@ pub(super) fn message_widget(message: &str, open: impl Fn(&str) + 'static) -> gt
         });
     });
     let file_href = |_: &FileLink| None;
-    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    for block in markdown::parse(message, &file_href) {
-        column.append(&markdown_widget(&block, &file_href, &links));
-    }
-    column.upcast()
+    let view = MarkdownView {
+        spacing: 8,
+        file_href: &file_href,
+        links: &links,
+        add_run_button: None,
+    };
+    view.column(&markdown::parse(message, &file_href)).upcast()
 }
 
-fn markdown_widget(block: &MdBlock, file_href: FileHref<'_>, links: &LabelLinks) -> gtk::Widget {
-    let linked_label = |markup: &str| {
+type AddRunButton<'a> = &'a dyn Fn(&gtk::Overlay, String);
+
+/// Shows parsed markdown as widgets.
+struct MarkdownView<'a> {
+    /// Between blocks.
+    spacing: i32,
+    file_href: FileHref<'a>,
+    /// Takes each label that can show links.
+    links: &'a LabelLinks,
+    /// Takes each code block with a command to run, and the command.
+    add_run_button: Option<AddRunButton<'a>>,
+}
+
+impl MarkdownView<'_> {
+    fn column(&self, blocks: &[MdBlock]) -> gtk::Box {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, self.spacing);
+        for block in blocks {
+            column.append(&self.block(block));
+        }
+        column
+    }
+
+    fn label(&self, markup: &str) -> gtk::Label {
         let label = markup_label(markup);
-        links(&label);
+        (self.links)(&label);
         label
-    };
-    match block {
-        MdBlock::Text { markup, heading } => {
-            let label = linked_label(markup);
-            match heading {
-                Some(1) => label.add_css_class("title-2"),
-                Some(2) => label.add_css_class("title-3"),
-                Some(_) => label.add_css_class("title-4"),
-                None => {}
-            }
-            label.upcast()
-        }
-        MdBlock::Item {
-            depth,
-            marker,
-            markup,
-        } => {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            row.set_margin_start(i32::try_from(*depth).unwrap_or(0).saturating_mul(22));
-            let bullet = gtk::Label::new(Some(marker));
-            bullet.add_css_class("dim-label");
-            bullet.set_valign(gtk::Align::Start);
-            bullet.set_xalign(1.0);
-            bullet.set_width_chars(2);
-            row.append(&bullet);
-            let label = linked_label(markup);
-            label.set_hexpand(true);
-            row.append(&label);
-            row.upcast()
-        }
-        MdBlock::Quote { markup } => {
-            let label = linked_label(markup);
-            label.add_css_class("reader-quote");
-            label.upcast()
-        }
-        MdBlock::Code { text, .. } => {
-            let label = text_label(text, &markdown::link_text(text, file_href));
-            label.set_wrap_mode(pango::WrapMode::Char);
-            label.add_css_class("reader-code");
-            links(&label);
-            code_block(text, &label).upcast()
-        }
-        MdBlock::Table { header, rows } => {
-            let grid = gtk::Grid::builder()
-                .column_spacing(18)
-                .row_spacing(6)
-                .build();
-            grid.add_css_class("reader-table");
-            for (column, cell) in header.iter().enumerate() {
-                let label = linked_label(&format!("<b>{cell}</b>"));
-                grid.attach(&label, column as i32, 0, 1, 1);
-            }
-            for (row, cells) in rows.iter().enumerate() {
-                for (column, cell) in cells.iter().enumerate() {
-                    grid.attach(&linked_label(cell), column as i32, row as i32 + 1, 1, 1);
+    }
+
+    fn block(&self, block: &MdBlock) -> gtk::Widget {
+        match block {
+            MdBlock::Text { markup, heading } => {
+                let label = self.label(markup);
+                match heading {
+                    Some(1) => label.add_css_class("title-2"),
+                    Some(2) => label.add_css_class("title-3"),
+                    Some(_) => label.add_css_class("title-4"),
+                    None => {}
                 }
+                label.upcast()
             }
-            grid.upcast()
+            MdBlock::List(items) => self.list(items).upcast(),
+            MdBlock::Quote(blocks) => {
+                let quote = self.column(blocks);
+                quote.add_css_class("reader-quote");
+                quote.upcast()
+            }
+            MdBlock::Code { text, .. } => {
+                let label = text_label(text, &markdown::link_text(text, self.file_href));
+                label.set_wrap_mode(pango::WrapMode::Char);
+                label.add_css_class("reader-code");
+                (self.links)(&label);
+                let code_block = code_block(text, &label);
+                if let (Some(add), Some(command)) = (self.add_run_button, shell_command(text)) {
+                    add(&code_block, command);
+                }
+                code_block.upcast()
+            }
+            MdBlock::Table { alignments, rows } => self.table(alignments, rows).upcast(),
+            MdBlock::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
         }
-        MdBlock::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+    }
+
+    fn list(&self, items: &[MdItem]) -> gtk::Box {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, self.spacing);
+        // As wide as the longest number, so that the texts line up.
+        let widths = items.iter().map(|item| item.marker.chars().count());
+        let width = i32::try_from(widths.max().unwrap_or(0)).unwrap_or(0).max(2);
+        for item in items {
+            let marker = gtk::Label::new(Some(&item.marker));
+            marker.add_css_class("dim-label");
+            marker.set_valign(gtk::Align::Start);
+            marker.set_xalign(1.0);
+            marker.set_width_chars(width);
+            let content = self.column(&item.blocks);
+            content.set_hexpand(true);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.append(&marker);
+            row.append(&content);
+            list.append(&row);
+        }
+        list
+    }
+
+    fn table(&self, alignments: &[Alignment], rows: &[Vec<String>]) -> gtk::Grid {
+        let grid = gtk::Grid::builder()
+            .column_spacing(18)
+            .row_spacing(6)
+            .build();
+        grid.add_css_class("reader-table");
+        for (row, cells) in rows.iter().enumerate() {
+            for (column, cell) in cells.iter().enumerate() {
+                let label = match row {
+                    0 => self.label(&format!("<b>{cell}</b>")),
+                    _ => self.label(cell),
+                };
+                let (xalign, justify) = match alignments.get(column) {
+                    Some(Alignment::Right) => (1.0, gtk::Justification::Right),
+                    Some(Alignment::Center) => (0.5, gtk::Justification::Center),
+                    _ => (0.0, gtk::Justification::Left),
+                };
+                label.set_xalign(xalign);
+                label.set_justify(justify);
+                label.set_yalign(0.0);
+                grid.attach(&label, column as i32, row as i32, 1, 1);
+            }
+        }
+        grid
     }
 }
 

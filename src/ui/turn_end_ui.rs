@@ -163,7 +163,7 @@ fn takes_found_question(record: &SessionRecord, turn_ended_at: u64) -> bool {
 
 /// An ask without context that an agent reported in one line. The end of its
 /// message says more, once the turn is over.
-pub(super) fn lacks_context(ask: &Ask) -> bool {
+fn lacks_context(ask: &Ask) -> bool {
     ask.is_open() && ask.is_found && ask.context.about.is_none()
 }
 

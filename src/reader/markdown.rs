@@ -1,48 +1,54 @@
-//! Turns Claude's markdown into blocks of Pango markup that GTK labels show.
+//! Turns markdown into blocks of Pango markup that GTK labels show. The parser is
+//! pulldown-cmark; this only maps what it finds.
 
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+pub use pulldown_cmark::Alignment;
+use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::file_links::{self, FileLink};
 use crate::text::unescape_xml;
+
+/// What GitHub renders.
+const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_GFM);
 
 /// The href of a link to the file a path in prose names, or None when there
 /// is no such file.
 pub type FileHref<'a> = &'a dyn Fn(&FileLink) -> Option<String>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
-    /// A paragraph, or a heading when `level` is set.
+    /// A paragraph, or a heading when `heading` has its level.
     Text {
         markup: String,
         heading: Option<u8>,
     },
-    /// One list item; `depth` counts from 0 and `marker` is "•" or "3.".
-    Item {
-        depth: usize,
-        marker: String,
-        markup: String,
-    },
-    Quote {
-        markup: String,
-    },
+    List(Vec<MdItem>),
+    Quote(Vec<MdBlock>),
     Code {
         language: String,
         text: String,
     },
+    /// The first row is the header.
     Table {
-        header: Vec<String>,
+        alignments: Vec<Alignment>,
         rows: Vec<Vec<String>>,
     },
     Rule,
 }
 
-/// A table being read: header, finished rows, the row being read, and
-/// whether the header is still being read.
-type TableParts = (Vec<String>, Vec<Vec<String>>, Vec<String>, bool);
+/// A list item. The marker is "•", "3.", a checkbox or the label of a footnote.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MdItem {
+    pub marker: String,
+    pub blocks: Vec<MdBlock>,
+}
 
-/// Inline markup that is open in the block being built.
+/// Inline markup that is open in the text being built.
 struct OpenTag {
     close: &'static str,
     /// Set when the tag was written as HTML, not as markdown.
@@ -52,38 +58,79 @@ struct OpenTag {
 struct HtmlTag {
     name: String,
     source: String,
-    /// Where its opening markup sits in `Builder::markup`.
+    /// Where its opening markup sits in `Inline::markup`.
     range: Range<usize>,
 }
 
-#[derive(Default)]
-struct Builder<'a> {
-    blocks: Vec<MdBlock>,
-    /// Inline markup collected for the block being built.
+/// The markup of one label.
+struct Inline<'a> {
     markup: String,
     /// Text that has not gone into `markup` yet, because the parser can hand
     /// over one run of text, and so one path, in pieces.
     text: String,
-    file_href: Option<FileHref<'a>>,
+    file_href: FileHref<'a>,
     open_tags: Vec<OpenTag>,
-    heading: Option<u8>,
-    /// One entry per open list: the next number, or None when unordered.
-    lists: Vec<Option<u64>>,
-    /// The marker of the item whose text is being collected.
-    item_marker: Option<String>,
-    quote_depth: usize,
-    code: Option<(String, String)>,
-    table: Option<TableParts>,
 }
 
-impl Builder<'_> {
+impl<'a> Inline<'a> {
+    fn new(file_href: FileHref<'a>) -> Self {
+        Self {
+            markup: String::new(),
+            text: String::new(),
+            file_href,
+            open_tags: Vec::new(),
+        }
+    }
+
+    /// Adds what the event says to the text, or gives the event back when it is
+    /// about a block.
+    fn add<'e>(&mut self, event: Event<'e>) -> Option<Event<'e>> {
+        if let Event::Text(text) = event {
+            self.text.push_str(&text);
+            return None;
+        }
+        self.flush_text();
+        match event {
+            Event::Start(Tag::Emphasis) => self.open("<i>", "</i>"),
+            Event::Start(Tag::Strong) => self.open("<b>", "</b>"),
+            Event::Start(Tag::Strikethrough) => self.open("<s>", "</s>"),
+            Event::Start(Tag::Link { dest_url, .. }) => self.open(&link_start(&dest_url), "</a>"),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if self.in_link() || dest_url.is_empty() {
+                    self.open("<i>[image: ", "]</i>");
+                } else {
+                    let link = link_start(&dest_url);
+                    self.open(&format!("{link}<i>[image: "), "]</i></a>");
+                }
+            }
+            Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => self.close(),
+            Event::Code(code) => self.inline_code(&code),
+            Event::SoftBreak => self.markup.push(' '),
+            Event::HardBreak => self.markup.push('\n'),
+            Event::InlineHtml(html) => self.inline_html(&html),
+            Event::Html(html) => self.markup.push_str(&glib::markup_escape_text(&html)),
+            Event::FootnoteReference(label) => {
+                let label = glib::markup_escape_text(&label);
+                self.markup.push_str(&format!("<sup>{label}</sup>"));
+            }
+            event => return Some(event),
+        }
+        None
+    }
+
     fn open(&mut self, open: &str, close: &'static str) {
         self.markup.push_str(open);
         self.open_tags.push(OpenTag { close, html: None });
     }
 
     fn in_link(&self) -> bool {
-        self.open_tags.iter().any(|tag| tag.close == "</a>")
+        self.open_tags.iter().any(|tag| tag.close.ends_with("</a>"))
     }
 
     /// Writes the text collected so far, with links on URLs and the paths of
@@ -93,22 +140,20 @@ impl Builder<'_> {
             return;
         }
         let text = std::mem::take(&mut self.text);
-        match self.file_href {
-            Some(file_href) if !self.in_link() => {
-                self.markup.push_str(&link_text(&text, file_href));
-            }
-            _ => self.markup.push_str(&glib::markup_escape_text(&text)),
+        if self.in_link() {
+            self.markup.push_str(&glib::markup_escape_text(&text));
+        } else {
+            self.markup.push_str(&link_text(&text, self.file_href));
         }
     }
 
     fn inline_code(&mut self, code: &str) {
-        match self.file_href {
-            Some(file_href) if !self.in_link() => {
-                self.markup.push_str(CODE_START);
-                self.markup.push_str(&link_text(code, file_href));
-                self.markup.push_str("</span>");
-            }
-            _ => self.markup.push_str(&inline_code(code)),
+        if self.in_link() {
+            self.markup.push_str(&inline_code(code));
+        } else {
+            self.markup.push_str(CODE_START);
+            self.markup.push_str(&link_text(code, self.file_href));
+            self.markup.push_str("</span>");
         }
     }
 
@@ -171,182 +216,245 @@ impl Builder<'_> {
     }
 
     /// The finished inline markup, always well nested.
-    fn take_markup(&mut self) -> String {
+    fn take(&mut self) -> String {
+        self.flush_text();
         self.abandon_html();
         std::mem::take(&mut self.markup).trim().to_owned()
     }
+}
 
-    fn flush(&mut self) {
-        let markup = self.take_markup();
-        if markup.is_empty() {
-            return;
+/// Reads the parser's events into blocks, each container with the blocks in it.
+struct Reader<'a, 'e> {
+    events: Parser<'e>,
+    file_href: FileHref<'a>,
+}
+
+impl Reader<'_, '_> {
+    /// The blocks up to the end of the container that is open. Its marker is set
+    /// only when it is an item of a task list.
+    fn read(&mut self) -> MdItem {
+        let mut item = MdItem::default();
+        let mut inline = Inline::new(self.file_href);
+        let mut heading = None;
+        while let Some(event) = self.events.next() {
+            let Some(event) = inline.add(event) else {
+                continue;
+            };
+            // Text in a list item can come without a paragraph around it, so any
+            // block ends it.
+            let markup = inline.take();
+            if !markup.is_empty() {
+                item.blocks.push(MdBlock::Text { markup, heading });
+            }
+            heading = None;
+            let block = match event {
+                Event::Start(Tag::Heading { level, .. }) => {
+                    heading = Some(level as u8);
+                    continue;
+                }
+                Event::Start(Tag::Paragraph | Tag::HtmlBlock)
+                | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::HtmlBlock) => {
+                    continue;
+                }
+                Event::TaskListMarker(is_done) => {
+                    item.marker = if is_done { "☑" } else { "☐" }.to_owned();
+                    continue;
+                }
+                Event::Start(Tag::BlockQuote(kind)) => {
+                    let title = kind.map(|kind| MdBlock::Text {
+                        markup: format!("<b>{}</b>", alert_title(kind)),
+                        heading: None,
+                    });
+                    MdBlock::Quote(title.into_iter().chain(self.read().blocks).collect())
+                }
+                Event::Start(Tag::CodeBlock(kind)) => self.code(&kind),
+                Event::Start(Tag::List(first)) => self.list(first),
+                Event::Start(Tag::Table(alignments)) => self.table(alignments),
+                Event::Start(Tag::FootnoteDefinition(label)) => MdBlock::List(vec![MdItem {
+                    marker: label.to_string(),
+                    blocks: self.read().blocks,
+                }]),
+                Event::Rule => MdBlock::Rule,
+                _ => break,
+            };
+            item.blocks.push(block);
         }
-        if let Some(marker) = self.item_marker.take() {
-            self.blocks.push(MdBlock::Item {
-                depth: self.lists.len().saturating_sub(1),
-                marker,
-                markup,
-            });
-        } else if !self.lists.is_empty() {
-            // A further paragraph inside a list item.
-            self.blocks.push(MdBlock::Item {
-                depth: self.lists.len().saturating_sub(1),
-                marker: String::new(),
-                markup,
-            });
-        } else if self.quote_depth > 0 {
-            self.blocks.push(MdBlock::Quote { markup });
-        } else {
-            self.blocks.push(MdBlock::Text {
-                markup,
-                heading: self.heading.take(),
-            });
+        item
+    }
+
+    fn code(&mut self, kind: &CodeBlockKind<'_>) -> MdBlock {
+        let language = match kind {
+            CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or_default(),
+            CodeBlockKind::Indented => "",
+        };
+        let mut text = String::new();
+        while let Some(Event::Text(chunk)) = self.events.next() {
+            text.push_str(&chunk);
         }
+        if text.ends_with('\n') {
+            text.pop();
+        }
+        MdBlock::Code {
+            language: language.to_owned(),
+            text,
+        }
+    }
+
+    fn list(&mut self, first: Option<u64>) -> MdBlock {
+        let mut items = Vec::new();
+        let mut number = first;
+        while let Some(Event::Start(Tag::Item)) = self.events.next() {
+            let mut item = self.read();
+            if item.marker.is_empty() {
+                item.marker = number.map_or("•".to_owned(), |number| format!("{number}."));
+            }
+            number = number.map(|number| number + 1);
+            items.push(item);
+        }
+        MdBlock::List(items)
+    }
+
+    fn table(&mut self, alignments: Vec<Alignment>) -> MdBlock {
+        let mut rows = Vec::new();
+        let mut row = Vec::new();
+        let mut cell = Inline::new(self.file_href);
+        for event in self.events.by_ref() {
+            match cell.add(event) {
+                Some(Event::End(TagEnd::TableCell)) => row.push(cell.take()),
+                Some(Event::End(TagEnd::TableHead | TagEnd::TableRow)) => {
+                    rows.push(std::mem::take(&mut row));
+                }
+                Some(Event::End(TagEnd::Table)) => break,
+                _ => {}
+            }
+        }
+        MdBlock::Table { alignments, rows }
     }
 }
 
-/// Parses Claude's markdown. URLs and the paths of files that `file_href` knows
-/// become links.
+/// What GitHub writes above a quote that starts with, for example, `[!NOTE]`.
+fn alert_title(kind: BlockQuoteKind) -> &'static str {
+    match kind {
+        BlockQuoteKind::Note => "Note",
+        BlockQuoteKind::Tip => "Tip",
+        BlockQuoteKind::Important => "Important",
+        BlockQuoteKind::Warning => "Warning",
+        BlockQuoteKind::Caution => "Caution",
+    }
+}
+
+/// Parses an agent's markdown. URLs and the paths of files that `file_href`
+/// knows become links.
 pub fn parse(markdown: &str, file_href: FileHref<'_>) -> Vec<MdBlock> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let mut builder = Builder {
-        file_href: Some(file_href),
-        ..Builder::default()
+    let events = Parser::new_ext(markdown, OPTIONS);
+    Reader { events, file_href }.read().blocks
+}
+
+/// The end of a text that shows at most `room` characters, or None when there is
+/// no text. The address of a link does not count, for example. It starts where
+/// what is left is still the same markdown: at a block, a list item, a line or a
+/// table row, which takes the header of its table along. It starts with "…" when
+/// that is halfway a block.
+pub fn end_of(markdown: &str, room: usize) -> Option<String> {
+    // The indent of the first line counts, as in a list.
+    let text = markdown.trim_end().trim_start_matches(['\r', '\n']);
+    let shown = |event: &Event<'_>| match event {
+        Event::Text(text) | Event::Code(text) | Event::Html(text) | Event::InlineHtml(text) => {
+            text.chars().count()
+        }
+        _ => 0,
     };
-    for event in Parser::new_ext(markdown, options) {
-        if let Some((_, text)) = builder.code.as_mut() {
-            match event {
-                Event::Text(chunk) => text.push_str(&chunk),
-                Event::End(TagEnd::CodeBlock) => {
-                    let (language, mut text) = builder.code.take().unwrap_or_default();
-                    if text.ends_with('\n') {
-                        text.pop();
+    // What shows from the place that the parser is at.
+    let mut left = Parser::new_ext(text, OPTIONS)
+        .map(|event| shown(&event))
+        .sum::<usize>();
+    if left <= room {
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    // The outermost block, how many tags are open, and how many of those are
+    // inline: a line that starts halfway bold text would show its asterisks.
+    let (mut block, mut depth, mut inline_depth) = (0..0, 0, 0);
+    // Where the table starts, with its header and how much that shows.
+    let (mut table, mut header, mut header_shown) = (0, "", 0);
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        left -= shown(&event);
+        if depth == 0 {
+            block = line_start(range.start)..range.end;
+        }
+        let is_inline = |tag: TagEnd| {
+            use TagEnd::{Emphasis, Image, Link, Strikethrough, Strong};
+            matches!(tag, Emphasis | Strong | Strikethrough | Link | Image)
+        };
+        let start = match &event {
+            Event::Start(tag) => {
+                depth += 1;
+                match tag {
+                    tag if is_inline(tag.to_end()) => {
+                        inline_depth += 1;
+                        continue;
                     }
-                    builder.blocks.push(MdBlock::Code { language, text });
+                    Tag::TableHead | Tag::TableCell => continue,
+                    Tag::Table(_) => {
+                        (table, header, header_shown) = (line_start(range.start), "", left);
+                    }
+                    Tag::TableRow if header.is_empty() => {
+                        header = &text[table..line_start(range.start)];
+                        header_shown -= left;
+                    }
+                    _ => {}
                 }
-                _ => {}
+                line_start(range.start)
             }
+            Event::End(tag) => {
+                depth -= 1;
+                inline_depth -= i32::from(is_inline(*tag));
+                continue;
+            }
+            Event::Rule => line_start(range.start),
+            Event::SoftBreak | Event::HardBreak if inline_depth == 0 => line_start(range.end),
+            _ => continue,
+        };
+        let (header, header_shown) = match event {
+            Event::Start(Tag::TableRow) => (header, header_shown),
+            _ => ("", 0),
+        };
+        if left + header_shown > room {
             continue;
         }
-        if !matches!(event, Event::Text(_)) {
-            builder.flush_text();
-        }
-        match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => {}
-                Tag::Heading { level, .. } => {
-                    builder.flush();
-                    builder.heading = Some(heading_level(level));
-                }
-                Tag::BlockQuote(_) => {
-                    builder.flush();
-                    builder.quote_depth += 1;
-                }
-                Tag::CodeBlock(kind) => {
-                    builder.flush();
-                    let language = match kind {
-                        CodeBlockKind::Fenced(info) => info
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or_default()
-                            .to_owned(),
-                        CodeBlockKind::Indented => String::new(),
-                    };
-                    builder.code = Some((language, String::new()));
-                }
-                Tag::List(start) => {
-                    builder.flush();
-                    builder.lists.push(start);
-                }
-                Tag::Item => {
-                    builder.flush();
-                    let marker = match builder.lists.last_mut() {
-                        Some(Some(number)) => {
-                            let marker = format!("{number}.");
-                            *number += 1;
-                            marker
-                        }
-                        _ => "•".to_owned(),
-                    };
-                    builder.item_marker = Some(marker);
-                }
-                Tag::Table(_) => {
-                    builder.flush();
-                    builder.table = Some((Vec::new(), Vec::new(), Vec::new(), true));
-                }
-                Tag::TableHead | Tag::TableRow | Tag::TableCell => {}
-                Tag::Emphasis => builder.open("<i>", "</i>"),
-                Tag::Strong => builder.open("<b>", "</b>"),
-                Tag::Strikethrough => builder.open("<s>", "</s>"),
-                Tag::Link { dest_url, .. } => builder.open(&link_start(&dest_url), "</a>"),
-                Tag::Image { .. } => builder.open("<i>[image: ", "]</i>"),
-                _ => {}
-            },
-            Event::End(tag) => match tag {
-                TagEnd::Paragraph | TagEnd::Heading(_) => builder.flush(),
-                TagEnd::BlockQuote(_) => {
-                    builder.flush();
-                    builder.quote_depth = builder.quote_depth.saturating_sub(1);
-                }
-                TagEnd::List(_) => {
-                    builder.flush();
-                    builder.lists.pop();
-                }
-                TagEnd::Item => builder.flush(),
-                TagEnd::TableCell => {
-                    let cell = builder.take_markup();
-                    if let Some((_, _, row, _)) = builder.table.as_mut() {
-                        row.push(cell);
-                    }
-                }
-                TagEnd::TableHead => {
-                    if let Some((header, _, row, in_head)) = builder.table.as_mut() {
-                        *header = std::mem::take(row);
-                        *in_head = false;
-                    }
-                }
-                TagEnd::TableRow => {
-                    if let Some((_, rows, row, _)) = builder.table.as_mut() {
-                        rows.push(std::mem::take(row));
-                    }
-                }
-                TagEnd::Table => {
-                    if let Some((header, rows, _, _)) = builder.table.take() {
-                        builder.blocks.push(MdBlock::Table { header, rows });
-                    }
-                }
-                TagEnd::Emphasis
-                | TagEnd::Strong
-                | TagEnd::Strikethrough
-                | TagEnd::Link
-                | TagEnd::Image => builder.close(),
-                _ => {}
-            },
-            Event::Text(text) => builder.text.push_str(&text),
-            Event::Code(code) => builder.inline_code(&code),
-            Event::SoftBreak => builder.markup.push(' '),
-            Event::HardBreak => builder.markup.push('\n'),
-            Event::Rule => {
-                builder.flush();
-                builder.blocks.push(MdBlock::Rule);
-            }
-            Event::TaskListMarker(done) => {
-                builder.markup.push_str(if done { "☑ " } else { "☐ " });
-            }
-            Event::InlineHtml(html) => builder.inline_html(&html),
-            Event::Html(html) => {
-                builder.markup.push_str(&glib::markup_escape_text(&html));
-            }
-            _ => {}
-        }
+        let mark = if start > block.start { "…\n\n" } else { "" };
+        // Moved to the left as a whole: far to the right it would show as code.
+        let margin = text[start..].len() - text[start..].trim_start_matches(' ').len();
+        let end = block.end.max(start);
+        return Some(format!(
+            "{mark}{}{}{}",
+            outdent(header, margin),
+            outdent(&text[start..end], margin),
+            &text[end..]
+        ));
     }
-    builder.flush_text();
-    builder.flush();
-    if let Some((language, text)) = builder.code.take() {
-        builder.blocks.push(MdBlock::Code { language, text });
+    // One long paragraph, or code, without a place to start.
+    let skipped = text.chars().count().saturating_sub(room);
+    let end = text.chars().skip(skipped).collect::<String>();
+    Some(format!("…{}", end.trim_start()))
+}
+
+/// The lines, moved this many spaces to the left. A line with fewer is outside the
+/// list they were in, and what follows moves along with that one. A blank line goes
+/// before it: right after a paragraph, a "3." is text and not an item.
+fn outdent(lines: &str, mut margin: usize) -> String {
+    let mut outdented = String::with_capacity(lines.len());
+    for line in lines.split_inclusive('\n') {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent < margin && !line.trim().is_empty() {
+            margin = indent;
+            if !outdented.ends_with("\n\n") {
+                outdented.push('\n');
+            }
+        }
+        outdented.push_str(&line[indent.min(margin)..]);
     }
-    builder.blocks
+    outdented
 }
 
 const CODE_START: &str =
@@ -404,17 +512,6 @@ fn href(tag: &str) -> Option<String> {
     let value = tag.split_once("href=")?.1;
     let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
     Some(unescape_xml(value[1..].split_once(quote)?.0))
-}
-
-fn heading_level(level: HeadingLevel) -> u8 {
-    match level {
-        HeadingLevel::H1 => 1,
-        HeadingLevel::H2 => 2,
-        HeadingLevel::H3 => 3,
-        HeadingLevel::H4 => 4,
-        HeadingLevel::H5 => 5,
-        HeadingLevel::H6 => 6,
-    }
 }
 
 #[cfg(test)]
@@ -481,42 +578,235 @@ mod tests {
         }
     }
 
+    fn text(markup: &str) -> MdBlock {
+        MdBlock::Text {
+            markup: markup.to_owned(),
+            heading: None,
+        }
+    }
+
+    fn heading(level: u8, markup: &str) -> MdBlock {
+        MdBlock::Text {
+            markup: markup.to_owned(),
+            heading: Some(level),
+        }
+    }
+
+    fn code(text: &str) -> MdBlock {
+        MdBlock::Code {
+            language: String::new(),
+            text: text.to_owned(),
+        }
+    }
+
+    fn item(marker: &str, blocks: Vec<MdBlock>) -> MdItem {
+        MdItem {
+            marker: marker.to_owned(),
+            blocks,
+        }
+    }
+
+    fn table(alignments: &[Alignment], rows: &[&[&str]]) -> MdBlock {
+        let row = |cells: &&[&str]| cells.iter().map(|&cell| cell.to_owned()).collect();
+        MdBlock::Table {
+            alignments: alignments.to_vec(),
+            rows: rows.iter().map(row).collect(),
+        }
+    }
+
     #[test]
     fn lists_headings_code_and_tables() {
         let blocks = parse_text(
-            "# Title\n\n1. one\n2. two\n   - nested\n\n```rust\nfn x() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+            "# Title\n\n1. one\n2. two\n   - nested\n\n```rust\nfn x() {}\n```\n\n---\n\n\
+             | a | b | c |\n|---|--:|:-:|\n| 1 | **2** | x\\|y |\n",
         );
         assert_eq!(
             blocks,
-            vec![
-                MdBlock::Text {
-                    markup: "Title".to_owned(),
-                    heading: Some(1)
-                },
-                MdBlock::Item {
-                    depth: 0,
-                    marker: "1.".to_owned(),
-                    markup: "one".to_owned()
-                },
-                MdBlock::Item {
-                    depth: 0,
-                    marker: "2.".to_owned(),
-                    markup: "two".to_owned()
-                },
-                MdBlock::Item {
-                    depth: 1,
-                    marker: "•".to_owned(),
-                    markup: "nested".to_owned()
-                },
+            [
+                heading(1, "Title"),
+                MdBlock::List(vec![
+                    item("1.", vec![text("one")]),
+                    item(
+                        "2.",
+                        vec![
+                            text("two"),
+                            MdBlock::List(vec![item("•", vec![text("nested")])])
+                        ]
+                    ),
+                ]),
                 MdBlock::Code {
                     language: "rust".to_owned(),
                     text: "fn x() {}".to_owned()
                 },
-                MdBlock::Table {
-                    header: vec!["a".to_owned(), "b".to_owned()],
-                    rows: vec![vec!["1".to_owned(), "2".to_owned()]]
-                },
+                MdBlock::Rule,
+                table(
+                    &[Alignment::None, Alignment::Right, Alignment::Center],
+                    &[&["a", "b", "c"], &["1", "<b>2</b>", "x|y"]]
+                ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_list_item_keeps_every_block_in_it() {
+        assert_eq!(
+            parse_text(
+                "7. Run:\n   ```\n   ls\n   ```\n   and look.\n\n   > Careful\n\n\
+                 8. ```\n   pwd\n   ```\n9. # Big\n\n   small\n10.\n"
+            ),
+            [MdBlock::List(vec![
+                item(
+                    "7.",
+                    vec![
+                        text("Run:"),
+                        code("ls"),
+                        text("and look."),
+                        MdBlock::Quote(vec![text("Careful")])
+                    ]
+                ),
+                item("8.", vec![code("pwd")]),
+                item("9.", vec![heading(1, "Big"), text("small")]),
+                item("10.", vec![]),
+            ])]
+        );
+        assert_eq!(
+            parse_text("- one\n\n  | a |\n  |---|\n  | 1 |\n"),
+            [MdBlock::List(vec![item(
+                "•",
+                vec![text("one"), table(&[Alignment::None], &[&["a"], &["1"]])]
+            )])]
+        );
+    }
+
+    #[test]
+    fn a_task_has_a_checkbox_for_a_marker() {
+        // Without and with a paragraph around the text.
+        for markdown in ["- [x] done\n- [ ] to do", "- [x] done\n\n- [ ] to do"] {
+            assert_eq!(
+                parse_text(markdown),
+                [MdBlock::List(vec![
+                    item("☑", vec![text("done")]),
+                    item("☐", vec![text("to do")]),
+                ])]
+            );
+        }
+    }
+
+    #[test]
+    fn a_quote_keeps_every_block_in_it() {
+        assert_eq!(
+            parse_text("> Dear all,\n>\n> 1. one\n> 2. two\n>\n> > earlier\n\nSend it?"),
+            [
+                MdBlock::Quote(vec![
+                    text("Dear all,"),
+                    MdBlock::List(vec![
+                        item("1.", vec![text("one")]),
+                        item("2.", vec![text("two")]),
+                    ]),
+                    MdBlock::Quote(vec![text("earlier")]),
+                ]),
+                text("Send it?"),
+            ]
+        );
+        assert_eq!(
+            parse_text("> [!WARNING]\n> It deletes."),
+            [MdBlock::Quote(vec![
+                text("<b>Warning</b>"),
+                text("It deletes.")
+            ])]
+        );
+    }
+
+    #[test]
+    fn footnotes_images_and_html_blocks() {
+        assert_eq!(
+            parse_text("Sure[^1], not [^2].\n\n[^1]: The source."),
+            [
+                text("Sure<sup>1</sup>, not [^2]."),
+                MdBlock::List(vec![item("1", vec![text("The source.")])]),
+            ]
+        );
+        assert_eq!(
+            paragraph("![a plan](https://x.y/p.png) [![b](c.png)](https://z)"),
+            "<a href=\"https://x.y/p.png\"><i>[image: a plan]</i></a> \
+             <a href=\"https://z\"><i>[image: b]</i></a>"
+        );
+        // The text after it is a paragraph of its own.
+        assert_eq!(
+            parse_text("<details>\n\nInside\n\n</details>\n\nAfter"),
+            [
+                text("&lt;details&gt;"),
+                text("Inside"),
+                text("&lt;/details&gt;"),
+                text("After"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_text_starts_at_a_block() {
+        assert_eq!(end_of(" \n", 10), None);
+        assert_eq!(end_of("  - a\n  - b\n", 20).unwrap(), "  - a\n  - b");
+        assert_eq!(
+            end_of("One.\n\n## Two\n\nThree?", 9).unwrap(),
+            "## Two\n\nThree?"
+        );
+        // A line does not start halfway bold text.
+        assert_eq!(end_of("one\ntwo\nthree", 8).unwrap(), "…\n\ntwo\nthree");
+        assert_eq!(
+            end_of("one **two\nthree** four\nfive", 15).unwrap(),
+            "…\n\nfive"
+        );
+        // Half a code block would show as text, whatever its fence.
+        let code = "~~~~\n```\nx\n\nmore\n~~~~\n\nRun it?";
+        assert_eq!(end_of(code, 15).unwrap(), "Run it?");
+    }
+
+    #[test]
+    fn the_end_of_a_list_starts_at_an_item() {
+        let list = "Choices:\n\n1. one\n\n   - a\n     more\n   - b\n\n2. two";
+        let end = end_of(list, 10).unwrap();
+        assert_eq!(end, "…\n\n- a\n  more\n- b\n\n2. two");
+        let nested = |blocks: &[MdBlock]| blocks.iter().any(|b| matches!(b, MdBlock::Code { .. }));
+        assert!(!nested(&parse_text(&end)));
+        assert_eq!(end_of(list, 3).unwrap(), "…\n\n2. two");
+        assert_eq!(
+            end_of("2. two two\n   - a\n\n   then\n3. three\n   - b", 11).unwrap(),
+            "…\n\n- a\n\nthen\n\n3. three\n   - b"
+        );
+        // Code after the list keeps its indent.
+        assert_eq!(
+            end_of("- one one one\n  - two\n\nthen\n\n      x", 10).unwrap(),
+            "…\n\n- two\n\nthen\n\n      x"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_table_keeps_its_header() {
+        let rows = (1..=9)
+            .map(|n| format!("| [Moderna {n}](https://x.y/{n}) | € {n} |"))
+            .collect::<Vec<_>>();
+        let message = format!(
+            "Prices:\n\n| Fabric | Price |\n|---|--:|\n{}\n\nWhich one?",
+            rows.join("\n")
+        );
+        let end = end_of(&message, 50).unwrap();
+        let blocks = parse_text(&end);
+        let [mark, MdBlock::Table { alignments, rows }, question] = blocks.as_slice() else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!((mark, question), (&text("…"), &text("Which one?")));
+        assert_eq!(alignments, &[Alignment::None, Alignment::Right]);
+        assert_eq!(rows.first().unwrap(), &["Fabric", "Price"]);
+        assert_eq!(rows.last().unwrap()[1], "€ 9");
+        assert_eq!(rows.len(), 3);
+        // The header alone, or without one row, says nothing.
+        assert_eq!(end_of(&message, 30).unwrap(), "Which one?");
+        // In a list the header moves to the left with its rows.
+        let item = "- Prices:\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |\n  | 3 | 4 |";
+        assert_eq!(
+            end_of(item, 5).unwrap(),
+            "…\n\n| a | b |\n|---|---|\n| 3 | 4 |"
         );
     }
 

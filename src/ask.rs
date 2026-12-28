@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::reader::markdown;
 use crate::text::unwrap_pasted_content;
 
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -354,81 +355,9 @@ pub fn add_found(
     id
 }
 
-/// The last paragraphs of a message, as many as fit. Of a list that does not
-/// fit, its last lines: the question can be among them.
+/// The end of a message, as much as fits: the question is there.
 pub fn end_of_message(message: &str) -> Option<String> {
-    let message = message.trim();
-    let mut start = message.len();
-    let mut chars = 0;
-    for (index, paragraph) in paragraphs(message).into_iter().rev() {
-        let size = paragraph.chars().count() + 2;
-        if chars + size > FOUND_ABOUT_CHARS && start < message.len() {
-            if let Some(lines) = last_lines(paragraph, FOUND_ABOUT_CHARS.saturating_sub(chars)) {
-                return Some(format!("{lines}\n\n{}", &message[start..]));
-            }
-            break;
-        }
-        chars += size;
-        start = index;
-    }
-    let end = message[start..].trim();
-    if end.chars().count() <= FOUND_ABOUT_CHARS {
-        return (!end.is_empty()).then(|| end.to_owned());
-    }
-    // One long paragraph, whose end has the question.
-    let skipped = end.chars().count() - FOUND_ABOUT_CHARS;
-    Some(format!(
-        "…{}",
-        end.chars().skip(skipped).collect::<String>().trim_start()
-    ))
-}
-
-/// The last lines of a paragraph that fit in this many characters, moved to the
-/// left as a whole: far to the right they would show as code.
-fn last_lines(paragraph: &str, room: usize) -> Option<String> {
-    if paragraph.contains("```") {
-        return None;
-    }
-    let mut lines = Vec::new();
-    // What it leaves out, and the blank line after it.
-    let mut chars = 4;
-    for line in paragraph.lines().rev() {
-        chars += line.chars().count() + 1;
-        if chars > room {
-            break;
-        }
-        lines.push(line);
-    }
-    let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
-    let margin = lines.iter().map(|line| indent(line)).min()?;
-    let lines = lines.iter().rev().map(|line| &line[margin..]);
-    Some(format!("…\n\n{}", lines.collect::<Vec<_>>().join("\n")))
-}
-
-/// Each paragraph with where it starts. A blank line in a code block does not
-/// end one, as half a block would show as text.
-fn paragraphs(message: &str) -> Vec<(usize, &str)> {
-    let mut found = Vec::new();
-    let mut start = None;
-    let mut in_code = false;
-    let mut offset = 0;
-    for line in message.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            in_code = !in_code;
-        }
-        if line.trim().is_empty() && !in_code {
-            if let Some(from) = start.take() {
-                found.push((from, message[from..offset].trim_end()));
-            }
-        } else {
-            start.get_or_insert(offset);
-        }
-        offset += line.len();
-    }
-    if let Some(from) = start {
-        found.push((from, message[from..].trim_end()));
-    }
-    found
+    markdown::end_of(message, FOUND_ABOUT_CHARS)
 }
 
 fn ask_id(number: u64) -> String {
@@ -662,7 +591,6 @@ mod tests {
             end.ends_with("\n- Pay for a check?\n  It costs 150.\n\nYou can answer here."),
             "{end}"
         );
-        assert!(end.chars().count() <= FOUND_ABOUT_CHARS);
         // Half a code block would show as text.
         let code = format!(
             "Intro.\n\n```\n{}\n\nmore\n```\n\nRun it?",

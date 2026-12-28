@@ -27,6 +27,9 @@ Decisions:
    pulldown-cmark, not WebKit: it matches the rest of the chrome and costs
    no web process per session. Only blocks that changed are rebuilt, and a
    growing run of tool calls updates in place so unfolded calls stay open.
+   agtk only puts what the parser finds in widgets, with the same nesting. On
+   2026-12-28 a crate that has such widgets, `gtk4cmark` 0.1.0, was not good
+   enough: it drops quotes and ignores the alignment of tables.
 6. The choice is one global preference (`readerView`): every Claude session,
    in every window, shows the reader or the terminal together. A choice per
    session made switching sessions jump between the two.

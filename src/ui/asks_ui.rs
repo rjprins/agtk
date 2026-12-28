@@ -8,7 +8,7 @@ use std::time::Instant;
 use super::pr_news_ui::{has_rested, takes_answer};
 use super::queue_ui::QueueFacts;
 use super::suggestions_ui::is_control_held;
-use super::turn_end_ui::{PromptSender, lacks_context};
+use super::turn_end_ui::PromptSender;
 use super::*;
 use crate::ask::{self, Ask, AskChange, open_asks, unanswered};
 use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
@@ -248,6 +248,8 @@ impl AskPanel {
             .max_content_height(MAX_CONTEXT_HEIGHT)
             .child(&context)
             .build();
+        // A list can stop between two items there, as if that were all.
+        scrolled.add_css_class("undershoot-bottom");
         let is_folded = Rc::new(Cell::new(false));
         let (folded, is_hidden) = (scrolled.clone(), is_folded.clone());
         fold.connect_clicked(move |fold| {
@@ -765,8 +767,13 @@ impl Workspace {
     }
 
     /// Looks up the messages behind the asks that say nothing but their
-    /// question, such as those from before agtk kept the context.
+    /// question, such as those from before agtk kept the context. Also behind the
+    /// asks with a part of a message: an older agtk could cut a table in half.
     pub(super) fn backfill_ask_context(&self) {
+        let needs_message = |ask: &Ask| {
+            let about = ask.context.about.as_deref();
+            ask.is_open() && ask.is_found && about.is_none_or(|about| about.starts_with('…'))
+        };
         let bare = {
             let sessions = self.sessions.borrow();
             let mut bare = Vec::new();
@@ -776,7 +783,7 @@ impl Workspace {
                 else {
                     continue;
                 };
-                for ask in record.asks.iter().filter(|ask| lacks_context(ask)) {
+                for ask in record.asks.iter().filter(|ask| needs_message(ask)) {
                     bare.push((
                         record.id.clone(),
                         provider,
@@ -803,13 +810,13 @@ impl Workspace {
                     })
                     .collect::<Vec<_>>())
             },
-            |workspace, result| {
+            move |workspace, result| {
                 for (id, ask_id, about) in result.unwrap_or_default() {
                     let Some(mut record) = workspace.record_of(&id) else {
                         continue;
                     };
                     let mut asks = record.asks.iter_mut();
-                    if let Some(ask) = asks.find(|ask| ask.id == ask_id && lacks_context(ask)) {
+                    if let Some(ask) = asks.find(|ask| ask.id == ask_id && needs_message(ask)) {
                         ask.context.about = Some(about);
                         workspace.save_turn(record);
                         workspace.refresh_asks_of(&id);
