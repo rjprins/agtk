@@ -855,6 +855,166 @@ fn inventory_distinguishes_live_upstream_and_gone_upstream() {
     assert_eq!(find(&stale.path).evidence, "idle for at least 14 days");
 }
 
+/// A worktree whose branch was pushed, and whose branch on origin is gone.
+fn finished_branch(fixture: &Repository, name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let created = manager
+        .create(fixture.root(), name, Some("main"), "finished work")
+        .unwrap();
+    for (file, content) in files {
+        fs::write(created.path.join(file), content).unwrap();
+        git(&created.path, &["add", file]);
+        git_at(&created.path, &["commit", "-m", &format!("add {file}")]);
+    }
+    let merge = format!("refs/heads/{name}");
+    for (key, value) in [("remote", "origin"), ("merge", merge.as_str())] {
+        git(
+            fixture.root(),
+            &["config", &format!("branch.{name}.{key}"), value],
+        );
+    }
+    created.path
+}
+
+fn commit_on_main(fixture: &Repository, file: &str, content: &str) {
+    fs::write(fixture.root().join(file), content).unwrap();
+    git(fixture.root(), &["add", file]);
+    git(fixture.root(), &["commit", "-m", &format!("change {file}")]);
+}
+
+fn squash_merge(fixture: &Repository, branch: &str) {
+    git(fixture.root(), &["merge", "--squash", branch]);
+    git(
+        fixture.root(),
+        &["commit", "-m", &format!("Merged {branch}")],
+    );
+}
+
+#[test]
+fn a_squash_merge_counts_as_merged_also_after_later_work_on_the_same_lines() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let path = finished_branch(
+        &fixture,
+        "squashed",
+        &[("a.txt", "one\ntwo\n"), ("b.txt", "b\n")],
+    );
+    let find = || {
+        let inventory = manager.list(fixture.root(), &[]).unwrap();
+        inventory
+            .worktrees
+            .into_iter()
+            .find(|worktree| worktree.path == path)
+            .unwrap()
+    };
+
+    // The same file with other content is no merge.
+    commit_on_main(&fixture, "a.txt", "one\n");
+    assert_eq!(find().evidence, "upstream gone, merge unproven");
+    assert_eq!(find().reap_class, Some(ReapClass::Check));
+    git(fixture.root(), &["reset", "--hard", "HEAD~1"]);
+
+    commit_on_main(&fixture, "before.txt", "before\n");
+    squash_merge(&fixture, "squashed");
+    // From here on, merging the branch would conflict.
+    commit_on_main(&fixture, "a.txt", "something else\n");
+    let objects = git(fixture.root(), &["count-objects", "-v"]);
+    let row = find();
+    assert_eq!(
+        row.evidence,
+        "upstream gone, squash-merged into default branch"
+    );
+    assert_eq!(row.state, WorktreeState::Merged);
+    assert_eq!(row.reap_class, Some(ReapClass::Safe));
+    assert_eq!(
+        git(fixture.root(), &["count-objects", "-v"]),
+        objects,
+        "looking for the merge left objects in the repository"
+    );
+
+    let result = manager
+        .reap(
+            ReapRequest {
+                path: path.clone(),
+                expected_head: row.head.unwrap(),
+                expected_status_hash: row.status_hash,
+                delete_branch: DeleteBranch::Auto,
+                confirmed: false,
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(result.branch_deleted, "{:?}", result.reason);
+    assert!(result.attic_tag.is_some());
+}
+
+#[test]
+fn work_after_a_squash_merge_keeps_the_branch_unproven() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let path = finished_branch(&fixture, "went-on", &[("a.txt", "a\n")]);
+    squash_merge(&fixture, "went-on");
+    fs::write(path.join("later.txt"), "not merged\n").unwrap();
+    git(&path, &["add", "later.txt"]);
+    git_at(&path, &["commit", "-m", "later work"]);
+
+    let row = manager
+        .inspect(fixture.root(), &path, &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.evidence, "upstream gone, merge unproven");
+    let result = manager
+        .reap(
+            ReapRequest {
+                path,
+                expected_head: row.head.unwrap(),
+                expected_status_hash: row.status_hash,
+                delete_branch: DeleteBranch::Auto,
+                confirmed: false,
+            },
+            &[],
+        )
+        .unwrap();
+    assert!(!result.branch_deleted);
+}
+
+#[test]
+fn a_merge_that_only_origin_has_counts_before_the_local_branch_is_pulled() {
+    let fixture = Repository::new();
+    let manager = WorktreeManager::new(fixture.attic()).with_home(fixture.home());
+    let squashed = finished_branch(&fixture, "squashed", &[("a.txt", "a\n")]);
+    let merged = finished_branch(&fixture, "merged", &[("b.txt", "b\n")]);
+    squash_merge(&fixture, "squashed");
+    git(fixture.root(), &["merge", "--no-ff", "merged"]);
+    git(
+        fixture.root(),
+        &["update-ref", "refs/remotes/origin/main", "main"],
+    );
+    git(
+        fixture.root(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(fixture.root(), &["reset", "--hard", "HEAD~2"]);
+
+    let inventory = manager.list(fixture.root(), &[]).unwrap();
+    let evidence = |path: &Path| {
+        let row = inventory.worktrees.iter().find(|row| row.path == path);
+        row.unwrap().evidence.clone()
+    };
+    assert_eq!(
+        evidence(&squashed),
+        "upstream gone, squash-merged into default branch"
+    );
+    assert_eq!(
+        evidence(&merged),
+        "upstream gone, merged into default branch"
+    );
+}
+
 #[test]
 fn inventory_covers_active_review_ephemeral_unknown_and_path_overlays() {
     let fixture = Repository::new();

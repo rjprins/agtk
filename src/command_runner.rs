@@ -72,12 +72,23 @@ pub fn run_bounded(
 }
 
 pub fn run_bounded_bytes(
+    command: Command,
+    timeout: Duration,
+    output_limit: usize,
+) -> Result<BoundedByteOutput, CommandError> {
+    run_bounded_bytes_from(Stdio::null(), command, timeout, output_limit)
+}
+
+/// Like `run_bounded_bytes`, for a command that reads `stdin`. A file fits best:
+/// nothing feeds a pipe while the command runs.
+pub fn run_bounded_bytes_from(
+    stdin: Stdio,
     mut command: Command,
     timeout: Duration,
     output_limit: usize,
 ) -> Result<BoundedByteOutput, CommandError> {
     command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);

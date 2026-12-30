@@ -19,6 +19,7 @@ use snapshot::status;
 
 mod layout;
 mod lifecycle;
+mod merged;
 mod reap;
 mod snapshot;
 
@@ -316,9 +317,11 @@ impl WorktreeManager {
         let default_branch = default_branch(&repo_root)?;
         let layout = self.layout(&repo_root)?;
         let now = now_millis();
+        let merge_targets = merged::targets(&repo_root, &default_branch);
         let classification = ClassificationContext {
             repo_root: &repo_root,
             default_branch: &default_branch,
+            merge_targets: &merge_targets,
             layout: &layout,
             now,
         };

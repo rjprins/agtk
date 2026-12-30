@@ -4,12 +4,14 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use super::layout::{WorktreeLayout, normalize_path, sanitize};
+use super::merged::{Merge, merged_into};
 use super::snapshot::Status;
 use super::{PorcelainWorktree, ReapClass, WorktreeInfo, WorktreeState, git_success, git_text};
 
 pub(super) struct ClassificationContext<'a> {
     pub(super) repo_root: &'a Path,
     pub(super) default_branch: &'a str,
+    pub(super) merge_targets: &'a [String],
     pub(super) layout: &'a WorktreeLayout,
     pub(super) now: u64,
 }
@@ -24,6 +26,7 @@ pub(super) fn classify(
     let ClassificationContext {
         repo_root,
         default_branch,
+        merge_targets,
         layout,
         now,
     } = *context;
@@ -45,10 +48,13 @@ pub(super) fn classify(
         .branch
         .as_deref()
         .map(|branch| branch_ahead_of_default(repo_root, branch, default_branch));
-    let ancestry_merged = worktree
-        .head
-        .as_deref()
-        .is_some_and(|head| merged_into_default(repo_root, head, default_branch));
+    // Only looked up where it decides something, as it can take a few hundred merges.
+    let merge = || {
+        worktree
+            .head
+            .as_deref()
+            .and_then(|head| merged_into(repo_root, head, merge_targets))
+    };
     let (state, reap_class, evidence) = if path_text.contains("/.claude/worktrees/") {
         (WorktreeState::Ephemeral, None, "Claude-managed worktree")
     } else if is_primary {
@@ -84,17 +90,18 @@ pub(super) fn classify(
             },
         )
     } else if upstream == BranchUpstream::Gone {
+        let merge = merge();
         (
             WorktreeState::Merged,
-            Some(if clean && !worktree.locked && ancestry_merged {
+            Some(if clean && !worktree.locked && merge.is_some() {
                 ReapClass::Safe
             } else {
                 ReapClass::Check
             }),
-            if ancestry_merged {
-                "upstream gone, merged into default branch"
-            } else {
-                "upstream gone, merge unproven"
+            match merge {
+                Some(Merge::Ancestor) => "upstream gone, merged into default branch",
+                Some(Merge::Squashed) => "upstream gone, squash-merged into default branch",
+                None => "upstream gone, merge unproven",
             },
         )
     } else if recently_active {
@@ -107,7 +114,7 @@ pub(super) fn classify(
                 "commit activity within 7 days"
             },
         )
-    } else if ancestry_merged {
+    } else if let Some(merge) = merge() {
         (
             WorktreeState::Merged,
             Some(if clean && !worktree.locked {
@@ -115,7 +122,10 @@ pub(super) fn classify(
             } else {
                 ReapClass::Check
             }),
-            "merged into default branch",
+            match merge {
+                Merge::Ancestor => "merged into default branch",
+                Merge::Squashed => "squash-merged into default branch",
+            },
         )
     } else if unpushed_count.is_some_and(|count| count > 0) && upstream == BranchUpstream::None {
         (
@@ -176,13 +186,6 @@ fn last_commit_at(repo_root: &Path, head: &str) -> Option<u64> {
         .parse::<u64>()
         .ok()?
         .checked_mul(1_000)
-}
-
-pub(super) fn merged_into_default(repo_root: &Path, head: &str, default_branch: &str) -> bool {
-    git_success(
-        repo_root,
-        ["merge-base", "--is-ancestor", head, default_branch],
-    )
 }
 
 fn branch_ahead_of_default(repo_root: &Path, branch: &str, default_branch: &str) -> u64 {

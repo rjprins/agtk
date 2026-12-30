@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::layout::sanitize;
-use super::lifecycle::merged_into_default;
+use super::merged;
 use super::snapshot::{has_populated_submodules, status};
 use super::{
     DeleteBranch, ReapRequest, ReapResult, WorktreeManager, WorktreeResult, checked_output,
@@ -92,8 +92,11 @@ impl WorktreeManager {
         if let Some(branch) = branch
             && request.delete_branch != DeleteBranch::Never
         {
-            let merge_proven = merged_into_default(&repo_root, &head, &inventory.default_branch);
-            if merge_proven || request.delete_branch == DeleteBranch::Force {
+            let merge_proven = || {
+                let targets = merged::targets(&repo_root, &inventory.default_branch);
+                merged::merged_into(&repo_root, &head, &targets).is_some()
+            };
+            if request.delete_branch == DeleteBranch::Force || merge_proven() {
                 match self.write_attic_tag(&repo_root, &branch, &head, salvage_path.as_deref()) {
                     Ok(tag) => {
                         let reference = format!("refs/heads/{branch}");

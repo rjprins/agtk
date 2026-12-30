@@ -6,10 +6,10 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::command_runner::{BoundedByteOutput, CommandError, run_bounded_bytes};
+use crate::command_runner::{BoundedByteOutput, CommandError, run_bounded_bytes_from};
 
 /// Enough for a local query or worktree change on a large repository.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,7 +49,17 @@ pub fn output(
     timeout: Duration,
     output_limit: usize,
 ) -> Result<BoundedByteOutput, String> {
-    run_bounded_bytes(command, timeout, output_limit).map_err(|error| match error {
+    output_from(Stdio::null(), command, timeout, output_limit)
+}
+
+/// Runs a prepared git command that reads `stdin`, whatever its exit status.
+pub fn output_from(
+    stdin: Stdio,
+    command: Command,
+    timeout: Duration,
+    output_limit: usize,
+) -> Result<BoundedByteOutput, String> {
+    run_bounded_bytes_from(stdin, command, timeout, output_limit).map_err(|error| match error {
         CommandError::TimedOut(timeout) => {
             format!("Git command timed out after {} ms", timeout.as_millis())
         }

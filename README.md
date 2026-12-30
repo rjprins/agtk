@@ -422,6 +422,7 @@ A second window shows the same sessions, for example on another monitor.
 
 - Create a worktree with a generated branch name from the launch dialog. It starts from origin's default branch, such as origin/main or origin/master, unless you pick another base.
 - Remove a finished worktree safely. agtk saves uncommitted work and tags the branch tip before it deletes anything.
+- A branch counts as merged when its commits or its changes are in the default branch, so also after a squash merge and later work on the same lines. agtk looks in origin's copy of the default branch as it was last fetched, and in your local one. A commit you made on the branch after the merge makes it unproven again.
 
 ### Integrations
 
