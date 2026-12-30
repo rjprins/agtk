@@ -4,7 +4,8 @@
 //!
 //! The same box shares the clipboard with the session: on send, agtk writes the
 //! clipboard to a file in the project's `rut-notes` folder and gives the
-//! session its path with the comment.
+//! session its path with the comment. agtk names the file by the time, so the
+//! message also asks the agent for a name that says what the file holds.
 
 use super::turn_end_ui::PromptSender;
 use super::*;
@@ -21,6 +22,11 @@ const TERMINAL: &str = "your terminal";
 const CONVERSATION: &str = "our conversation";
 /// The folder, in the project's main checkout, that shared clipboards go to.
 const NOTES_DIR: &str = "rut-notes";
+/// Follows the path of a shared clipboard. The date stays, to show how old the
+/// file is.
+const RENAME_REQUEST: &str = "First rename this file, in the same folder: replace \"paste\" and \
+    the time with a few words that say what it holds. Keep the date and the extension, and do \
+    not overwrite another file.";
 /// How long after the mouse lets go an agent may still copy its own selection.
 const AGENT_COPY_WAIT: Duration = Duration::from_millis(1500);
 
@@ -716,14 +722,15 @@ fn paste_size(clip: &Clip) -> String {
     }
 }
 
-/// What the agent gets: the comment, then where the clipboard is.
+/// What the agent gets: the comment, then where the clipboard is and the
+/// request to name it.
 fn paste_message(path: &Path, comment: &str) -> String {
     let comment = comment.trim();
-    let line = format!("Clipboard contents: {}", path.display());
+    let file = format!("Clipboard contents: {}\n{RENAME_REQUEST}", path.display());
     if comment.is_empty() {
-        line
+        file
     } else {
-        format!("{comment}\n\n{line}")
+        format!("{comment}\n\n{file}")
     }
 }
 
@@ -813,11 +820,13 @@ mod tests {
         let path = Path::new("/p/rut-notes/paste-x.txt");
         assert_eq!(
             paste_message(path, "  "),
-            "Clipboard contents: /p/rut-notes/paste-x.txt"
+            format!("Clipboard contents: /p/rut-notes/paste-x.txt\n{RENAME_REQUEST}")
         );
         assert_eq!(
             paste_message(path, "Why does this fail?\n"),
-            "Why does this fail?\n\nClipboard contents: /p/rut-notes/paste-x.txt"
+            format!(
+                "Why does this fail?\n\nClipboard contents: /p/rut-notes/paste-x.txt\n{RENAME_REQUEST}"
+            )
         );
     }
 }
