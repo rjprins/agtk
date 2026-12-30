@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use super::queue_ui::{QueueFacts, QueueGroup, queue_since};
+use super::queue_ui::{QueueFacts, QueueGroup, is_read, queue_since};
 use super::*;
 
 /// How long a session must belong in another group before it moves there. Agents
@@ -16,6 +16,8 @@ pub(super) struct QueuePlace {
     pub(super) group: QueueGroup,
     /// Since when the session waits there; the queue sorts on it.
     pub(super) since: u64,
+    /// In Finished: the user has read its last turn, so it is below the rest.
+    is_read: bool,
     /// Only its asks put the session there, and their rows stand for it.
     by_asks: bool,
     /// How many asks it has in Your Turn.
@@ -31,6 +33,7 @@ impl QueuePlace {
         Self {
             group,
             since: queue_since(record, facts),
+            is_read: group == QueueGroup::Finished && is_read(record, facts),
             by_asks,
             asks: asks_ui::user_asks(record, facts).count(),
             leaving: None,
@@ -47,7 +50,7 @@ impl QueuePlace {
         // Without its asks the session would be nowhere, and once they are there
         // it needs no row of its own.
         let changes_rows = self.by_asks && target.asks == 0 || target.by_asks;
-        if self.group == target.group
+        if (self.group, self.is_read) == (target.group, target.is_read)
             || changes_rows
             || !self.group.follows_agent()
             || !target.group.follows_agent()
@@ -65,21 +68,23 @@ impl QueuePlace {
         }
     }
 
-    /// The place of a session the user looks at. One in To Read stays there
-    /// until they go on to another, so its row does not move while they read it.
+    /// The place of a session the user looks at. An unread one stays above the
+    /// read ones until they go on to another, so its row does not move while they
+    /// read it.
     fn while_shown(self, target: Self) -> Option<Self> {
-        (self.group == QueueGroup::ToRead && target.group == QueueGroup::Idle).then_some(self)
+        (self.group == QueueGroup::Finished && !self.is_read && target.is_read).then_some(self)
     }
 
-    /// The Queue view's order: by group, then the longest waiting first. Parked
-    /// and idle sessions wait on nothing, so there the last one comes first.
-    pub(super) fn rank(self, position: i64) -> (QueueGroup, u64, i64) {
-        let order = if matches!(self.group, QueueGroup::Parked | QueueGroup::Idle) {
+    /// The Queue view's order: by group, what is read below what is not, then the
+    /// longest waiting first. Parked and read sessions wait on nothing, so there
+    /// the last one comes first.
+    pub(super) fn rank(self, position: i64) -> (QueueGroup, bool, u64, i64) {
+        let order = if self.group == QueueGroup::Parked || self.is_read {
             u64::MAX - self.since
         } else {
             self.since
         };
-        (self.group, order, position)
+        (self.group, self.is_read, order, position)
     }
 }
 
@@ -94,7 +99,7 @@ impl SessionView {
 
 impl Workspace {
     /// Brings every session's place in the queue up to date, and returns
-    /// whether one changed group.
+    /// whether one changed place.
     pub(super) fn update_queue_places(&self, facts: &HashMap<String, QueueFacts>) -> bool {
         let now = Instant::now();
         let shown = self
@@ -115,8 +120,9 @@ impl Workspace {
                     .unwrap_or_else(|| place.toward(target, now))
             });
             has_moved |= previous.is_some_and(|previous| {
-                (previous.group, previous.asks, previous.by_asks)
-                    != (place.group, place.asks, place.by_asks)
+                let shown =
+                    |place: QueuePlace| (place.group, place.is_read, place.asks, place.by_asks);
+                shown(previous) != shown(place)
             });
             // The state a session has once agtk is connected again is no move.
             session
@@ -144,6 +150,7 @@ mod tests {
         QueuePlace {
             group,
             since,
+            is_read: false,
             by_asks: false,
             asks: 0,
             leaving: None,
@@ -168,12 +175,21 @@ mod tests {
     }
 
     #[test]
-    fn a_session_stays_in_to_read_while_the_user_looks_at_it() {
-        let read = place(QueueGroup::ToRead, 100);
-        assert_eq!(read.while_shown(place(QueueGroup::Idle, 100)), Some(read));
+    fn an_unread_session_keeps_its_place_while_the_user_looks_at_it() {
+        let unread = place(QueueGroup::Finished, 100);
+        let read = QueuePlace {
+            is_read: true,
+            ..unread
+        };
+        assert_eq!(unread.while_shown(read), Some(unread));
         for next in [QueueGroup::Working, QueueGroup::YourTurn] {
-            assert_eq!(read.while_shown(place(next, 200)), None);
+            assert_eq!(unread.while_shown(place(next, 200)), None);
         }
+        // Once they go on to another it moves down, after the usual delay.
+        let now = Instant::now();
+        let held = unread.toward(read, now);
+        assert!(!held.is_read);
+        assert_eq!(held.toward(read, now + MOVE_DELAY), read);
     }
 
     #[test]

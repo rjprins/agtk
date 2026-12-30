@@ -64,8 +64,7 @@ pub(super) fn started_summary(groups: impl IntoIterator<Item = QueueGroup>) -> O
             QueueGroup::Working => working += 1,
             QueueGroup::WaitingOnOthers => on_others += 1,
             QueueGroup::AlwaysOn
-            | QueueGroup::ToRead
-            | QueueGroup::Idle
+            | QueueGroup::Finished
             | QueueGroup::Terminals
             | QueueGroup::Parked => {}
         }

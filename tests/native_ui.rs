@@ -8773,7 +8773,7 @@ fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
     app.wait_text(&main, "__READY__");
     let agent = |name: &str| {
         let id = create(name, "codex", json!(["-c", "exec sleep 60"]));
-        // To Read has both, right above Waiting on Others.
+        // Finished has both, right above Waiting on Others.
         for state in ["busy", "ready"] {
             app.request("session.set_state", json!({"sessionId":id,"state":state}));
         }
@@ -8887,7 +8887,7 @@ fn dragging_a_session_to_waiting_on_others_asks_for_a_reason() {
     pause(300);
     tap(SHIFT);
 
-    // On the group's header, which comes right after the last of To Read.
+    // On the group's header, which comes right after the last of Finished.
     let below = [&first, &second]
         .map(|id| bounds_of(id))
         .map(|(_, y, _, height)| y + height)
