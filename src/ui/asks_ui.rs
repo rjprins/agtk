@@ -30,16 +30,21 @@ const REMARK_HINT: &str = "Or type your own answer, or a remark to send along wi
 /// the second half of a double click would answer it unread.
 const UNREAD_TIME: Duration = Duration::from_millis(500);
 
-/// The open asks whose turn is over. While the turn that asked goes on, the
-/// agent is still writing about it. One with an answer on its way is back only
-/// when the agent has stopped, as nothing brings the answer there then.
+/// The open asks that can be answered, also while the turn that asked goes on:
+/// that can take minutes, and an ask has its context from the start. Only one
+/// that agtk found gets it at the end of the turn. One with an answer on its way
+/// is back only when the agent has stopped, as nothing brings the answer there
+/// then.
 fn asked(record: &SessionRecord) -> impl Iterator<Item = &Ask> {
     let works = matches!(record.state, SessionState::Busy | SessionState::Running);
     let has_stopped = record.state == SessionState::Exited;
     let since = status_ui::state_since(record);
     open_asks(&record.asks)
         .filter(move |ask| ask.answer.is_none() || has_stopped)
-        .filter(move |ask| !(works && (ask.at >= since || ask.replied_at.is_some())))
+        .filter(move |ask| {
+            let needs_turn_end = ask.is_found && ask.at >= since || ask.replied_at.is_some();
+            !(works && needs_turn_end)
+        })
 }
 
 const fn is_for_manager(ask: &Ask, facts: QueueFacts) -> bool {
@@ -1758,6 +1763,9 @@ mod tests {
         // The turn that asks it goes on.
         let mut record = asking(SessionState::Busy, &["A?", "B?"]);
         record.state_changed_at = 51;
+        assert_eq!(titles(&record, facts), ["A?", "B?"]);
+        // agtk found it, and its context is there at the end of the turn.
+        record.asks[1].is_found = true;
         assert_eq!(titles(&record, facts), ["A?"]);
         // The user has just replied to it.
         record.state_changed_at = 100;

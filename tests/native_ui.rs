@@ -9217,16 +9217,23 @@ fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
         .as_str()
         .unwrap()
         .to_owned();
-    set_state(&app, &asker, "ready");
     let row = |ask: &str| format!("ask-row-{asker}/{ask}");
-    wait_for(&app, "no rows for the asks", &|app| {
-        row_shows(app, &row(&first)) && row_shows(app, &row(&second))
+    let own = format!("session-{asker}");
+    // The turn that asked can go on for minutes.
+    wait_for(
+        &app,
+        "no rows for the asks while the turn goes on",
+        &|app| {
+            row_shows(app, &row(&first)) && row_shows(app, &row(&second)) && row_shows(app, &own)
+        },
+    );
+    // They stand for the session while its agent rests.
+    set_state(&app, &asker, "ready");
+    wait_for(&app, "the session has a row next to its asks", &|app| {
+        row_shows(app, &row(&first)) && row_shows(app, &row(&second)) && !row_shows(app, &own)
     });
     let label = node(&app, &row(&first)).unwrap()["label"].clone();
     assert_eq!(label, "May the PRs open? | asking-project · asker");
-    // They stand for the session while its agent rests.
-    let own = format!("session-{asker}");
-    assert!(!row_shows(&app, &own));
     assert_eq!(node(&app, "ask-panel").unwrap()["isVisible"], false);
 
     // Its panel goes through both, the oldest first.

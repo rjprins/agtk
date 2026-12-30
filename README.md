@@ -235,7 +235,7 @@ The sidebar lists the sessions by project, or as a queue. Switch with Projects a
 
 #### Asks
 
-An ask is one thing an agent needs from you: a decision, an approval, or something only you can do. It has its own row in Your Turn, apart from the session, so one session can have several and can be at work at the same time.
+An ask is one thing an agent needs from you: a decision, an approval, or something only you can do. It has its own row in Your Turn, apart from the session, so one session can have several and can be at work at the same time. The row is there as soon as the agent asks, also when the agent then goes on with its turn. An Always On session stays in its own group, and what it asks is in Your Turn.
 
 - The row has the question, with the project and the agent under it. Click it to go to the session, at the message where it was asked.
 - A panel at the bottom of the session shows the context: what it is about, what the agent advises and why, what each suggested answer leads to, what to look at first, and which sessions wait for this one. With more than one ask, the arrows go through them.
