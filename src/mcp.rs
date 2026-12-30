@@ -257,6 +257,9 @@ impl<B: ControlBackend> McpServer<B> {
             "fork_session" => ControlCommand::SessionFork(parse_args(arguments)?),
             "park_session" => ControlCommand::SessionPark(parse_args(arguments)?),
             "unpark_session" => ControlCommand::SessionUnpark(parse_args(arguments)?),
+            "set_always_on" => {
+                ControlCommand::SessionSetAlwaysOn(parse_args(for_own_session(arguments))?)
+            }
             "select_session" => ControlCommand::SessionSelect(parse_args(arguments)?),
             "pin_session" => ControlCommand::SessionPin(parse_args(arguments)?),
             "unpin_session" => {
@@ -812,6 +815,18 @@ fn tool_definitions() -> Vec<Value> {
             "Resume a parked session",
             "Resume a parked session's conversation in a new agent in its row. The session then has a new ID, which the result gives. Refused when another session already runs that conversation; the error names it.",
             schema(&[("sessionId", string())], &["sessionId"]),
+        ),
+        tool(
+            "set_always_on",
+            "Keep a session in Always On",
+            "Keep a session in the Always On group of the user's queue, for one that is never finished, such as an assistant or a manager of other agents. Only the user decides what goes there: call it when they asked for it, or said yes when you offered it, and never on your own. Leave sessionId out for your own session. The group has a fixed place, and its row shows how the agents the session started stand. The session no longer moves to Working, Waiting on Others or Finished; what it asks the user still shows in Your Turn. report_turn_end refuses done in it. The mark stays when the session restarts. Give alwaysOn false to take it off. list_sessions gives isAlwaysOn.",
+            schema(
+                &[
+                    ("sessionId", string()),
+                    ("alwaysOn", json!({"type":"boolean","default":true})),
+                ],
+                &[],
+            ),
         ),
         tool(
             "unpin_session",

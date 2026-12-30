@@ -13,10 +13,10 @@ use agtk::control::{
     ProjectShelveParams, ProjectUnshelveParams, RenameSessionParams, SendInputParams,
     SessionAskUserParams, SessionCloseAsksParams, SessionIdParams, SessionKind,
     SessionMessageManagerParams, SessionNotifyWhenDoneParams, SessionParkParams,
-    SessionReportTurnEndParams, SessionSetStateParams, SessionSetWaitingOnOthersParams,
-    SessionVisitsParams, SetSessionWorktreeParams, ShortcutSetParams, StateHookSetParams,
-    TurnOutcome, UiShowParams, UiSurface, WorktreeCreateParams, WorktreeListParams,
-    WorktreeReapParams,
+    SessionReportTurnEndParams, SessionSetAlwaysOnParams, SessionSetStateParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams,
+    ShortcutSetParams, StateHookSetParams, TurnOutcome, UiShowParams, UiSurface,
+    WorktreeCreateParams, WorktreeListParams, WorktreeReapParams,
 };
 use agtk::providers::AgentProvider;
 use agtk::shortcuts::ShortcutAction;
@@ -336,6 +336,18 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
             session_id: "claude-7".to_owned(),
         }),
     );
+    for (arguments, always_on) in [
+        (&["claude-7"][..], true),
+        (&["claude-7", "--off"][..], false),
+    ] {
+        assert_fixture_command(
+            &[&["session", "always-on"], arguments].concat(),
+            ControlCommand::SessionSetAlwaysOn(SessionSetAlwaysOnParams {
+                session_id: "claude-7".to_owned(),
+                always_on,
+            }),
+        );
+    }
     for (arguments, waiting, reason) in [
         (&["claude-7"][..], true, None),
         (

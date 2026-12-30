@@ -5362,6 +5362,48 @@ fn a_conversation_runs_in_one_session_only() {
 
 #[test]
 #[ignore = "requires a private display"]
+fn a_session_kept_always_on_over_control_stays_so_after_a_restart() {
+    let mut app = App::new();
+    let session = app.request(
+        "session.create",
+        json!({
+            "kind":"codex","command":"/bin/sh","args":["-c","exec sleep 60"],
+            "cwd":app.directory.path(),"name":"manager"
+        }),
+    );
+    let id = session["id"].as_str().unwrap().to_owned();
+    assert_eq!(session["isAlwaysOn"], false);
+    app.request("session.set_state", json!({"sessionId":id,"state":"ready"}));
+
+    // Asking twice keeps it on: this sets the mark, where the menu turns it over.
+    for _ in 0..2 {
+        let kept = app.request("session.set_always_on", json!({"sessionId":id}));
+        assert_eq!(kept["isAlwaysOn"], true);
+    }
+    let done = json!({"sessionId":id,"outcome":"done"});
+    match app.request_body("session.report_turn_end", done) {
+        ResponseBody::Failure(error) => assert_eq!(error.code, ErrorCode::OperationRefused),
+        body => panic!("an always-on session was done: {body:?}"),
+    }
+
+    app.stop();
+    app.start();
+    let state = app.request("app.get_state", json!({}));
+    assert_eq!(state["sessions"][0]["isAlwaysOn"], true);
+
+    let off = json!({"sessionId":id,"alwaysOn":false});
+    let freed = app.request("session.set_always_on", off);
+    assert_eq!(freed["isAlwaysOn"], false);
+
+    let unknown = json!({"sessionId":"codex-gone"});
+    match app.request_body("session.set_always_on", unknown) {
+        ResponseBody::Failure(error) => assert_eq!(error.code, ErrorCode::SessionNotFound),
+        body => panic!("an unknown session was kept: {body:?}"),
+    }
+}
+
+#[test]
+#[ignore = "requires a private display"]
 fn a_shell_runs_its_initial_command_once_it_starts() {
     let app = App::new();
     let session = app.request(

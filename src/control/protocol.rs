@@ -119,6 +119,8 @@ pub enum ControlCommand {
     SessionPark(SessionParkParams),
     /// Resumes a parked agent's conversation in its row.
     SessionUnpark(SessionIdParams),
+    /// Keeps a session in Always On, or no longer.
+    SessionSetAlwaysOn(SessionSetAlwaysOnParams),
     SessionSetState(SessionSetStateParams),
     /// An agent's report that it waits on others, or no longer does.
     SessionSetWaitingOnOthers(SessionSetWaitingOnOthersParams),
@@ -462,6 +464,15 @@ pub struct SessionParkParams {
     /// When the session comes back to the user, such as `2027-01-04`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionSetAlwaysOnParams {
+    pub session_id: String,
+    /// False takes the session out of Always On.
+    #[serde(default = "default_true")]
+    pub always_on: bool,
 }
 
 /// How an agent's turn ended. That others have the next step is
@@ -1061,6 +1072,11 @@ pub fn decode_request(bytes: &[u8]) -> Result<ControlRequest, ControlError> {
             ControlCommand::SessionPark(params)
         }
         "session.unpark" => ControlCommand::SessionUnpark(decode_session_params(wire.params)?),
+        "session.set_always_on" => {
+            let params: SessionSetAlwaysOnParams = decode_params(wire.params)?;
+            validate_session_id(&params.session_id)?;
+            ControlCommand::SessionSetAlwaysOn(params)
+        }
         "session.open_magit" => {
             ControlCommand::SessionOpenMagit(decode_session_params(wire.params)?)
         }
@@ -1205,6 +1221,7 @@ impl ControlCommand {
             Self::SessionFork(_) => "session.fork",
             Self::SessionPark(_) => "session.park",
             Self::SessionUnpark(_) => "session.unpark",
+            Self::SessionSetAlwaysOn(_) => "session.set_always_on",
             Self::SessionSetState(_) => "session.set_state",
             Self::SessionSetWaitingOnOthers(_) => "session.set_waiting_on_others",
             Self::SessionReportTurnEnd(_) => "session.report_turn_end",
@@ -1279,6 +1296,9 @@ impl ControlCommand {
             Self::SessionFork(params) => Ok(("session.fork", serde_json::to_value(params)?)),
             Self::SessionPark(params) => Ok(("session.park", serde_json::to_value(params)?)),
             Self::SessionUnpark(params) => Ok(("session.unpark", serde_json::to_value(params)?)),
+            Self::SessionSetAlwaysOn(params) => {
+                Ok(("session.set_always_on", serde_json::to_value(params)?))
+            }
             Self::SessionSetState(params) => {
                 Ok(("session.set_state", serde_json::to_value(params)?))
             }

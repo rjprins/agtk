@@ -240,6 +240,13 @@ impl Workspace {
             self.handle_park_control(pending);
             return;
         }
+        if let ControlCommand::SessionSetAlwaysOn(params) = &pending.request.command
+            && self.set_always_on(&params.session_id, params.always_on)
+        {
+            let session_id = params.session_id.clone();
+            self.respond_session_summary(pending, session_id, "Could not report the session");
+            return;
+        }
         let rename = match &pending.request.command {
             ControlCommand::SessionRename(params) => Some(params.clone()),
             _ => None,
@@ -470,6 +477,7 @@ impl Workspace {
             }
             ControlCommand::SessionRename(params) => session_not_found(id, &params.session_id),
             ControlCommand::SessionSetWorktree(params) => session_not_found(id, &params.session_id),
+            ControlCommand::SessionSetAlwaysOn(params) => session_not_found(id, &params.session_id),
             ControlCommand::SessionRestart(params) => session_not_found(id, &params.session_id),
             ControlCommand::SessionFork(params) => session_not_found(id, &params.session_id),
             ControlCommand::SessionClose(params) => {

@@ -1503,19 +1503,30 @@ impl Workspace {
         }
     }
 
-    /// Marks the session always on, or takes the mark off again.
     pub(super) fn toggle_always_on(&self, id: &str) {
+        let is_on = self
+            .sessions
+            .borrow()
+            .get(id)
+            .is_some_and(|session| session.record.always_on);
+        self.set_always_on(id, !is_on);
+    }
+
+    /// Marks the session always on, or takes the mark off again. False when
+    /// there is no such session.
+    pub(super) fn set_always_on(&self, id: &str, always_on: bool) -> bool {
         let record = {
             let mut sessions = self.sessions.borrow_mut();
             let Some(session) = sessions.get_mut(id) else {
-                return;
+                return false;
             };
-            session.record.always_on = !session.record.always_on;
+            session.record.always_on = always_on;
             session.record.clone()
         };
         self.persist_record(record);
         self.show_park_state(id);
         self.refresh_queue();
+        true
     }
 
     /// Parks the session, or resumes it when it is parked.

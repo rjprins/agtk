@@ -270,6 +270,11 @@ fn every_core_method_decodes_to_a_typed_command() {
             "SessionUnpark",
         ),
         (
+            "session.set_always_on",
+            r#"{"sessionId":"claude-1","alwaysOn":false}"#,
+            "SessionSetAlwaysOn",
+        ),
+        (
             "nudge.post",
             r#"{"text":"Back to the review"}"#,
             "NudgePost",

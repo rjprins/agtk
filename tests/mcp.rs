@@ -8,8 +8,9 @@ use agtk::control::{
     ClaudePresetApplyParams, ControlCommand, CreateSessionParams, FocusEnterParams,
     NudgePostParams, PrListParams, SendInputParams, SessionAskUserParams, SessionCloseAsksParams,
     SessionIdParams, SessionKind, SessionMessageManagerParams, SessionNotifyWhenDoneParams,
-    SessionParkParams, SessionReportTurnEndParams, SessionSetWaitingOnOthersParams,
-    SessionVisitsParams, SetSessionWorktreeParams, TurnOutcome, WorktreeCreateParams,
+    SessionParkParams, SessionReportTurnEndParams, SessionSetAlwaysOnParams,
+    SessionSetWaitingOnOthersParams, SessionVisitsParams, SetSessionWorktreeParams, TurnOutcome,
+    WorktreeCreateParams,
 };
 use agtk::mcp::{ControlBackend, McpServer};
 use agtk::providers::{AgentProvider, DiscoveryRoots, ProviderDiscovery};
@@ -72,6 +73,7 @@ fn legacy_initialize_and_tool_listing_are_compatible_and_deterministic() {
             "pin_session",
             "park_session",
             "unpark_session",
+            "set_always_on",
             "unpin_session",
             "enter_focus_mode",
             "exit_focus_mode",
@@ -292,6 +294,34 @@ fn pinning_and_unpinning_map_to_the_typed_local_control_protocol() {
             }),
             ControlCommand::SessionUnpin,
         ]
+    );
+}
+
+#[test]
+fn keeping_a_session_always_on_maps_to_the_typed_local_control_protocol() {
+    let mut server = McpServer::new(MockBackend::default());
+    for (id, arguments) in [
+        (8, json!({"sessionId":"claude-1"})),
+        (9, json!({"sessionId":"claude-1","alwaysOn":false})),
+    ] {
+        let response = server
+            .handle(request(
+                id,
+                "tools/call",
+                json!({"name":"set_always_on","arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let set = |always_on| {
+        ControlCommand::SessionSetAlwaysOn(SessionSetAlwaysOnParams {
+            session_id: "claude-1".to_owned(),
+            always_on,
+        })
+    };
+    assert_eq!(
+        server.backend().calls.borrow().as_slice(),
+        [set(true), set(false)]
     );
 }
 

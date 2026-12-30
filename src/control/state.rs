@@ -118,6 +118,8 @@ pub struct SessionSummary {
     pub parked_at: Option<u64>,
     /// When a parked session comes back to the user.
     pub parked_until: Option<u64>,
+    /// The user keeps the session going, so it is never finished.
+    pub is_always_on: bool,
     /// Its project is on the shelf, so the user does not see the session.
     pub is_shelved: bool,
     /// When the agent's last turn ended; looking at the session leaves it alone.
