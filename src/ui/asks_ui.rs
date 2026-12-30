@@ -15,6 +15,8 @@ use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
 use crate::persist::now_millis;
 use crate::providers::AgentProvider;
 
+mod review;
+
 /// How high the context of an ask gets before it scrolls, until the user drags it.
 pub(super) const DEFAULT_CONTEXT_HEIGHT: i32 = 320;
 pub(super) const CONTEXT_HEIGHT_PREFERENCE: &str = "askContextHeight";
@@ -34,13 +36,13 @@ const UNREAD_TIME: Duration = Duration::from_millis(500);
 /// that can take minutes, and an ask has its context from the start. Only one
 /// that agtk found gets it at the end of the turn. One with an answer on its way
 /// is back only when the agent has stopped, as nothing brings the answer there
-/// then.
+/// then. The comments of a review can be decided all along.
 fn asked(record: &SessionRecord) -> impl Iterator<Item = &Ask> {
     let works = matches!(record.state, SessionState::Busy | SessionState::Running);
     let has_stopped = record.state == SessionState::Exited;
     let since = status_ui::state_since(record);
     open_asks(&record.asks)
-        .filter(move |ask| ask.answer.is_none() || has_stopped)
+        .filter(move |ask| ask.answer.is_none() || has_stopped || ask.review.is_some())
         .filter(move |ask| {
             let needs_turn_end = ask.is_found && ask.at >= since || ask.replied_at.is_some();
             !(works && needs_turn_end)
@@ -169,10 +171,11 @@ struct AskPanel {
     send: gtk::Button,
     /// Since when the panel says what it does now.
     changed_at: Cell<Option<Instant>>,
-    /// What the user typed and did not send, by ask. That keeps its ID when its
-    /// session starts again.
+    /// What the user typed and did not send, by ask or comment. Those keep their
+    /// ID when their session starts again.
     drafts: Rc<RefCell<HashMap<String, String>>>,
     drawn: Rc<RefCell<Option<Face>>>,
+    review: Rc<review::ReviewPages>,
 }
 
 /// Where the panel is, and what it takes the place of there.
@@ -198,6 +201,21 @@ struct Face {
     caption: String,
     /// The sessions that wait for the one that asks.
     waiting: Vec<String>,
+    /// Where the user is in the comments of a review.
+    review: Option<review::ReviewFace>,
+}
+
+impl Face {
+    /// What the text in the answer box belongs to: the ask, or the comment of a
+    /// review that shows.
+    fn draft_key(&self) -> String {
+        let index = self.review.as_ref().and_then(|review| review.index);
+        let comments = self.ask.review.as_ref().map(|review| &review.comments);
+        match index.zip(comments).and_then(|(index, own)| own.get(index)) {
+            Some(comment) => target_of(&self.ask.id, &comment.id),
+            None => self.ask.id.clone(),
+        }
+    }
 }
 
 impl AskPanel {
@@ -253,10 +271,7 @@ impl AskPanel {
             button
         };
         let put_off = text_button("Later…", "Take it out of Your Turn until a day");
-        let answered = text_button(
-            "Answered",
-            "Close this ask without a message, such as when you answered it elsewhere",
-        );
+        let answered = text_button("Answered", "");
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         header.append(&fold);
         header.append(&names);
@@ -322,6 +337,7 @@ impl AskPanel {
             changed_at: Cell::default(),
             drafts: Rc::default(),
             drawn: Rc::default(),
+            review: Rc::default(),
         }
     }
 
@@ -361,6 +377,13 @@ impl AskPanel {
         }
     }
 
+    /// The panel says something else since a moment ago, so a click was meant for
+    /// what was there before.
+    fn is_unread(&self) -> bool {
+        let at = self.changed_at.get();
+        at.is_some_and(|at| at.elapsed() < UNREAD_TIME)
+    }
+
     fn answer_text(&self) -> String {
         let buffer = self.answer.buffer();
         buffer
@@ -377,10 +400,9 @@ impl AskPanel {
             };
             let drafts = self.drafts.borrow();
             // The answer to an agent that stopped before it got there.
-            drafts
-                .get(&face.ask.id)
-                .or(face.ask.answer.as_ref())
-                .cloned()
+            let unsent = face.ask.answer.as_ref();
+            let unsent = unsent.filter(|_| face.ask.review.is_none());
+            drafts.get(&face.draft_key()).or(unsent).cloned()
         };
         self.answer
             .buffer()
@@ -423,7 +445,6 @@ fn answer_box() -> (gtk::Box, gtk::TextView, gtk::Label, gtk::Button) {
     overlay.add_css_class("reader-composer-frame");
     let send = gtk::Button::builder()
         .label("Send")
-        .tooltip_text("Send this answer to the agent, and close the ask")
         .valign(gtk::Align::End)
         .sensitive(false)
         .build();
@@ -528,9 +549,9 @@ impl Workspace {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
             let mut drafts = drafts.borrow_mut();
             if text.is_empty() {
-                drafts.remove(&face.ask.id);
+                drafts.remove(&face.draft_key());
             } else {
-                drafts.insert(face.ask.id.clone(), text.into());
+                drafts.insert(face.draft_key(), text.into());
             }
         });
         // An input method uses Enter and Escape itself while it composes.
@@ -724,8 +745,17 @@ impl Workspace {
         if text.is_empty() || !panel.answer_row.is_sensitive() {
             return;
         }
-        if let Some((session, ask)) = self.asks.drawn_key() {
-            self.answer_ask(&session, &ask, text);
+        let Some((session, ask)) = self.asks.drawn_key() else {
+            return;
+        };
+        match self.discuss_review(&session, &ask, text) {
+            // Its ask stays, so the box is not emptied by another one. The page
+            // has not turned yet.
+            Some(prompt) => {
+                panel.answer.buffer().set_text("");
+                self.answer_ask(&session, &ask, &prompt);
+            }
+            None => self.answer_ask(&session, &ask, text),
         }
     }
 
@@ -738,11 +768,7 @@ impl Workspace {
             panel.answer.grab_focus();
             return;
         }
-        let is_unread = panel
-            .changed_at
-            .get()
-            .is_some_and(|at| at.elapsed() < UNREAD_TIME);
-        if is_unread || !panel.answer_row.is_sensitive() {
+        if panel.is_unread() || !panel.answer_row.is_sensitive() {
             return;
         }
         let Some((_, ask)) = self.find_ask(session, ask_id) else {
@@ -754,7 +780,8 @@ impl Workspace {
 
     /// Sends the user's answer to the agent that asked, and goes on to the next
     /// ask. An agent that cannot take it now gets it later, and one that has
-    /// stopped starts again for it.
+    /// stopped starts again for it. What the user says about a review settles
+    /// nothing, so that one stays.
     fn answer_ask(&self, id: &str, ask_id: &str, text: &str) {
         let target = self.sessions.borrow().get(id).map(|session| {
             let record = session.record.clone();
@@ -763,13 +790,18 @@ impl Workspace {
         let Some((mut record, takes_it)) = target else {
             return;
         };
+        let Some(ask) = record.asks.iter_mut().find(|ask| ask.id == ask_id) else {
+            return;
+        };
+        let is_review = ask.review.is_some();
         // Before the answer, which takes this one out of the list.
-        let next = self.ask_after(id, ask_id);
+        let next = (!is_review).then(|| self.ask_after(id, ask_id)).flatten();
         if takes_it {
             self.asks.panel.drafts.borrow_mut().remove(ask_id);
             self.send_answer(id, ask_id, text);
             match next {
                 Some((session, ask_id)) => self.show_ask(&session, &ask_id),
+                None if is_review => self.refresh_ask_panel(),
                 None => self.advance_after_input(id),
             }
             return;
@@ -781,10 +813,10 @@ impl Workspace {
             self.show_error("This agent has stopped, and agtk cannot start it again");
             return;
         }
-        let Some(ask) = record.asks.iter_mut().find(|ask| ask.id == ask_id) else {
-            return;
-        };
-        ask.answer = Some(text.to_owned());
+        ask.answer = Some(match ask.answer.take().filter(|_| is_review) {
+            Some(earlier) => format!("{earlier}\n\n{text}"),
+            None => text.to_owned(),
+        });
         let name = record.name.clone();
         self.save_turn(record);
         self.asks.panel.drafts.borrow_mut().remove(ask_id);
@@ -821,7 +853,9 @@ impl Workspace {
             }
             let facts = facts.get(&record.id).copied().unwrap_or_default();
             // One with an answer only waits for its agent to start.
-            for ask in user_asks(record, facts).filter(|ask| ask.answer.is_none()) {
+            for ask in
+                user_asks(record, facts).filter(|ask| ask.answer.is_none() || ask.review.is_some())
+            {
                 let key = (record.id.clone(), ask.id.clone());
                 asks.push((ask.at, record.position, key));
             }
@@ -836,8 +870,14 @@ impl Workspace {
         let Some((mut record, ask)) = self.find_ask(id, ask_id) else {
             return;
         };
-        // Before the agent hears it, so that it is told which one this closed.
-        ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis());
+        if ask.review.is_some() {
+            let asks = record.asks.iter_mut();
+            asks.filter(|own| own.id == ask_id)
+                .for_each(|own| own.answer = None);
+        } else {
+            // Before the agent hears it, so that it is told which one this closed.
+            ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis());
+        }
         self.save_turn(record);
         self.send_session_input(id, &ask.answer_prompt(text), true, PromptSender::Answer);
         if let Some(session) = self.sessions.borrow().get(id)
@@ -1259,7 +1299,7 @@ impl Workspace {
             folds.entry(face.ask.id.clone()).or_insert(true);
         }
         let is_open = !panel.is_folded(&face.ask.id);
-        let has_answers = !face.ask.context.answers().is_empty();
+        let has_answers = !face.ask.context.answers().is_empty() || face.review.is_some();
         let (slot, view) = match &reader {
             Some(reader) => (reader.ask_slot(), reader.conversation().clone().upcast()),
             None => (&session.ask_slot, session.ask_slot.prev_sibling()?),
@@ -1325,7 +1365,11 @@ impl Workspace {
         let panel = &self.asks.panel;
         let is_same_ask = {
             let drawn = panel.drawn.borrow();
-            drawn.as_ref().map(|face| &face.ask) == face.as_ref().map(|face| &face.ask)
+            let shown = |face: &Face| {
+                let page = face.review.as_ref().map(|review| review.index);
+                (face.ask.clone(), page)
+            };
+            drawn.as_ref().map(shown) == face.as_ref().map(shown)
         };
         if !is_same_ask {
             panel.changed_at.set(Some(Instant::now()));
@@ -1336,7 +1380,7 @@ impl Workspace {
         panel.root.set_visible(face.is_some());
         let key = |face: &Option<Face>| {
             let face = face.as_ref()?;
-            Some((face.session.clone(), face.ask.id.clone()))
+            Some((face.session.clone(), face.draft_key()))
         };
         let now = key(&face);
         let before = key(&panel.drawn.replace(face));
@@ -1379,6 +1423,7 @@ impl Workspace {
         if let Some(until) = ask.put_off_until.filter(|until| *until > facts.now) {
             caption.push_str(&format!(" · put off until {}", park_ui::day_name(until)));
         }
+        let review = self.asks.panel.review.face(&ask);
         Some(Face {
             session: id,
             ask,
@@ -1386,6 +1431,7 @@ impl Workspace {
             count: asks.len(),
             caption,
             waiting: waiting.into_iter().collect(),
+            review,
         })
     }
 
@@ -1403,9 +1449,28 @@ impl Workspace {
         while let Some(child) = panel.context.first_child() {
             panel.context.remove(&child);
         }
-        for part in self.ask_context_widgets(&face.session, ask) {
+        let parts = match &face.review {
+            Some(review) => self.review_widgets(face, review),
+            None => self.ask_context_widgets(&face.session, ask),
+        };
+        for part in parts {
             panel.context.append(&part);
         }
+        let (label, tooltip) = if face.review.is_some() {
+            ("Close", "Close this review, without posting what is left")
+        } else {
+            (
+                "Answered",
+                "Close this ask without a message, such as when you answered it elsewhere",
+            )
+        };
+        panel.answered.set_label(label);
+        panel.answered.set_tooltip_text(Some(tooltip));
+        panel.send.set_tooltip_text(Some(if face.review.is_some() {
+            "Send this to the agent"
+        } else {
+            "Send this answer to the agent, and close the ask"
+        }));
         if !face.waiting.is_empty() {
             let names = gtk::Label::builder()
                 .label(name_list(&face.waiting))
@@ -1425,6 +1490,10 @@ impl Workspace {
         let panel = &self.asks.panel;
         while let Some(child) = panel.suggested.first_child() {
             panel.suggested.remove(&child);
+        }
+        if let Some(review) = &face.review {
+            self.draw_review_buttons(face, review);
+            return;
         }
         let answers = face.ask.context.answers();
         panel.suggested.set_visible(!answers.is_empty());
@@ -1634,6 +1703,7 @@ impl Workspace {
             ]
             .into_iter()
             .chain(suggested)
+            .chain(self.review_nodes())
             .collect(),
         });
         nodes

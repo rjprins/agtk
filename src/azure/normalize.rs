@@ -39,12 +39,7 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
         .map(str::to_owned)
         .or_else(|| author_unique_name.clone())
         .unwrap_or_else(|| "Unknown".to_owned());
-    let head_sha = raw
-        .get("lastMergeSourceCommit")
-        .and_then(Value::as_object)
-        .and_then(|commit| commit.get("commitId"))
-        .and_then(nonempty)
-        .map(str::to_owned);
+    let head_sha = head_commit(raw);
     let merge_status = raw
         .get("mergeStatus")
         .and_then(nonempty)
@@ -111,6 +106,14 @@ fn normalize_active_pr(reference: &AzureRepoRef, raw: &Map<String, Value>) -> Op
 }
 
 /// A PR's status, and when it was completed or abandoned.
+/// The last commit of the PR's branch.
+pub(super) fn head_commit(raw: &Map<String, Value>) -> Option<String> {
+    raw.get("lastMergeSourceCommit")?
+        .get("commitId")
+        .and_then(nonempty)
+        .map(str::to_owned)
+}
+
 pub(super) fn normalize_status(raw: &Value) -> Option<(String, Option<u64>)> {
     let raw = raw.as_object()?;
     Some((status(raw)?, closed_at(raw)))

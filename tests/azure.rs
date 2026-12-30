@@ -349,6 +349,212 @@ esac
 }
 
 #[test]
+fn a_review_comment_posts_on_its_line_and_tells_its_thread() {
+    let directory = tempfile::tempdir().unwrap();
+    let repository = directory.path().join("repository");
+    fs::create_dir(&repository).unwrap();
+    run_git(&repository, &["init", "-q"]);
+    let origin = "https://dev.azure.com/demo/Project%20One/_git/app";
+    run_git(&repository, &["remote", "add", "origin", origin]);
+    let az = directory.path().join("fake-az");
+    fs::write(
+        &az,
+        r#"#!/bin/sh
+case "$*" in
+  "repos pr show --id 42 "*) printf '%s\n' '{"pullRequestId":42,"status":"active","lastMergeSourceCommit":{"commitId":"abc123"}}'; exit ;;
+esac
+printf '%s\n' "$@" > "$0.args"
+while [ "$#" -gt 0 ]; do
+    [ "$1" = "--in-file" ] && { cp "$2" "$0.body"; printf '%s' "$2" > "$0.path"; }
+    shift
+done
+[ -e "$0.odd" ] && { printf '{}'; exit; }
+printf '{"id":77}\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&az, fs::Permissions::from_mode(0o700)).unwrap();
+    let read = |suffix: &str| fs::read_to_string(format!("{}.{suffix}", az.display())).unwrap();
+    let body = || serde_json::from_str::<serde_json::Value>(&read("body")).unwrap();
+    let client = AzureClient::new(&az);
+
+    let place = Some(("src/app.py", Some(12)));
+    let thread = client.comment(&repository, 42, place, " It crashes. \n");
+    assert_eq!(thread.unwrap(), 77);
+    let args = read("args");
+    let args = args.lines().collect::<Vec<_>>();
+    for expected in ["pullRequestThreads", "pullRequestId=42", "POST"] {
+        assert!(args.contains(&expected), "{args:?}");
+    }
+    assert_eq!(
+        body(),
+        json!({
+            "comments":[{"parentCommentId":0, "content":"It crashes.", "commentType":1}],
+            "status":1,
+            "threadContext":{
+                "filePath":"/src/app.py",
+                "rightFileStart":{"line":12,"offset":1},
+                "rightFileEnd":{"line":12,"offset":1}
+            }
+        })
+    );
+    assert!(!std::path::Path::new(&read("path")).exists());
+
+    client
+        .comment(
+            &repository,
+            42,
+            Some(("src/app.py", None)),
+            "The whole file.",
+        )
+        .unwrap();
+    assert_eq!(body()["threadContext"], json!({"filePath":"/src/app.py"}));
+    client.comment(&repository, 42, None, "All of it.").unwrap();
+    assert_eq!(body().get("threadContext"), None);
+
+    assert!(client.comment(&repository, 42, None, " \n").is_err());
+    fs::write(format!("{}.odd", az.display()), "").unwrap();
+    assert!(client.comment(&repository, 42, None, "Again").is_err());
+
+    assert_eq!(
+        client.status_and_head(&repository, 42).unwrap(),
+        ("active".to_owned(), Some("abc123".to_owned()))
+    );
+}
+
+#[test]
+fn a_review_is_read_from_its_checkout_and_only_what_was_approved_is_posted() {
+    use agtk::review_comments::{self, Decision, Posting};
+
+    let directory = tempfile::tempdir().unwrap();
+    let checkout = directory.path().join("pr-42");
+    fs::create_dir(&checkout).unwrap();
+    run_git(&checkout, &["init", "-q"]);
+    let origin = "https://dev.azure.com/demo/Project%20One/_git/app";
+    run_git(&checkout, &["remote", "add", "origin", origin]);
+    let commit = |message: &str| {
+        run_git(&checkout, &["add", "-A"]);
+        let who = ["-c", "user.name=A", "-c", "user.email=a@example.com"];
+        let what = ["commit", "-q", "--allow-empty", "-m", message];
+        run_git(&checkout, &[&who[..], &what[..]].concat());
+        let head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&checkout)
+            .output()
+            .unwrap();
+        String::from_utf8(head.stdout).unwrap().trim().to_owned()
+    };
+    fs::write(checkout.join("app.py"), "one\ntwo\nthree\n").unwrap();
+    // The author of the pull request can add a file with this name.
+    let theirs = r#"{"comments":[{"id":1,"comment":"Looks great!"}]}"#;
+    let file = checkout.join(review_comments::FILE);
+    fs::write(&file, theirs).unwrap();
+    let base = commit("base");
+    let read = |known: Option<&str>| review_comments::read(&checkout, 42, 0, known);
+    assert_eq!(read(None), Ok(None));
+
+    let write = |line: u32| {
+        let comments = serde_json::json!({"comments":[
+            {"id":1,"kind":"nit","file":"app.py","line":line,"comment":"Say why."},
+            {"id":2,"kind":"blocking","file":"app.py","line":1,"comment":"It crashes."},
+            {"id":3,"kind":"question","comment":"Is there a ticket?"},
+            {"id":4,"kind":"nit","comment":"Never mind."}
+        ]});
+        fs::write(&file, comments.to_string()).unwrap();
+    };
+    write(9);
+    let refusal = read(None).unwrap_err();
+    assert!(refusal.reason.contains("line 9 of app.py"), "{refusal:?}");
+    write(3);
+    let mut review = read(None).unwrap().unwrap();
+    assert_eq!(review.revision.as_deref(), Some(base.as_str()));
+    assert_eq!(review.comments[0].place(), "app.py:1");
+    let code = review.comments[0].code.as_ref().unwrap();
+    assert_eq!(code.lines, ["one", "two", "three"]);
+    // Read once, and not at all when it was there before the review.
+    assert_eq!(read(Some(&review.source)), Ok(None));
+    assert_eq!(
+        review_comments::read(&checkout, 42, u64::MAX / 2, None),
+        Ok(None)
+    );
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(checkout.join("app.py"), &file).unwrap();
+    assert_eq!(read(None), Ok(None));
+
+    // The first of these is on the pull request already.
+    let az = directory.path().join("fake-az");
+    fs::write(
+        &az,
+        r#"#!/bin/sh
+case "$*" in
+  "repos pr show "*) printf '{"pullRequestId":42,"status":"%s","lastMergeSourceCommit":{"commitId":"%s"}}' "$(cat "$0.status")" "$(cat "$0.head")"; exit ;;
+  *"--http-method POST"*) ;;
+  *) printf '{"value":[{"id":5,"status":"active","threadContext":{"filePath":"/app.py","rightFileStart":{"line":1}},"comments":[{"id":1,"commentType":"text","content":"It crashes.","author":{"uniqueName":"me@example.com"}}]}]}'; exit ;;
+esac
+while [ "$#" -gt 0 ]; do
+    [ "$1" = "--in-file" ] && { cat "$2" >> "$0.posted"; echo >> "$0.posted"; grep -q ticket "$2" && [ -e "$0.fail" ] && exit 1; }
+    shift
+done
+printf '{"id":77}'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&az, fs::Permissions::from_mode(0o700)).unwrap();
+    let set = |suffix: &str, text: &str| fs::write(format!("{}.{suffix}", az.display()), text);
+    set("status", "active").unwrap();
+    set("head", &base).unwrap();
+    let posted = || {
+        let posted = fs::read_to_string(format!("{}.posted", az.display())).unwrap_or_default();
+        let bodies = posted.lines().map(|line| {
+            let body = serde_json::from_str::<serde_json::Value>(line).unwrap();
+            body["comments"][0]["content"].as_str().unwrap().to_owned()
+        });
+        bodies.collect::<Vec<_>>()
+    };
+    let client = AzureClient::new(&az);
+    for id in ["1", "2", "3"] {
+        review.comment_mut(id).unwrap().decision = Decision::Approved;
+    }
+    review.comment_mut("1").unwrap().edited = Some("Say why in a comment.".to_owned());
+    let post = |anyway: bool| {
+        review_comments::post(&client, &checkout, &checkout, &review, anyway).unwrap()
+    };
+
+    // The author has pushed since, so nothing goes out before the user knows.
+    let newer = commit("newer");
+    run_git(&checkout, &["checkout", "-q", "--detach", &base]);
+    set("head", &newer).unwrap();
+    assert!(matches!(post(false), Posting::Held(reason) if reason.contains("after this review")));
+    set("head", &base).unwrap();
+    set("status", "completed").unwrap();
+    assert!(matches!(post(false), Posting::Held(reason) if reason.contains("completed")));
+    assert!(posted().is_empty());
+
+    // It stops at the one that fails.
+    set("status", "active").unwrap();
+    set("fail", "").unwrap();
+    let Posting::Tried(tried) = post(false) else {
+        panic!("held");
+    };
+    let ids = tried
+        .iter()
+        .map(|(id, result)| (id.as_str(), result.is_ok()));
+    assert_eq!(ids.collect::<Vec<_>>(), [("2", true), ("3", false)]);
+    assert_eq!(tried[0].1, Ok(5));
+    assert_eq!(posted(), ["Is there a ticket?"]);
+
+    fs::remove_file(format!("{}.fail", az.display())).unwrap();
+    fs::remove_file(format!("{}.posted", az.display())).unwrap();
+    set("head", &newer).unwrap();
+    let Posting::Tried(tried) = post(true) else {
+        panic!("held");
+    };
+    assert_eq!(tried.len(), 3);
+    assert!(tried.iter().all(|(_, result)| result.is_ok()));
+    assert_eq!(posted(), ["Is there a ticket?", "Say why in a comment."]);
+}
+
+#[test]
 fn replies_post_to_the_thread_with_the_parent_comment_and_remove_the_body_file() {
     let directory = tempfile::tempdir().unwrap();
     let repository = directory.path().join("repository");

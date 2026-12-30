@@ -109,7 +109,9 @@ impl Workspace {
             {
                 // What the agent reported belongs to the conversation it was in.
                 if session.record.conversation_id.is_some() {
-                    session.record.asks.clear();
+                    // The comments of a review are in its checkout.
+                    let asks = &mut session.record.asks;
+                    asks.retain(|ask| ask.review.is_some());
                     session.record.done_at = None;
                     session.record.read_at = None;
                 }
@@ -330,7 +332,7 @@ impl Workspace {
             self.note_agent_work(id);
         }
         if turn_end_ui::ends_turn(previous, next) {
-            self.look_for_question(id, 1);
+            self.look_for_review(id);
         }
         self.apply_session_state(id);
         self.refresh_queue();

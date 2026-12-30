@@ -551,6 +551,7 @@ impl WorktreeManager {
                 checkout.extend(os_args(&["checkout", "--quiet", "--detach", &tip]));
                 run_slow_git(&path, checkout)?;
             }
+            ignore_review_file(&path);
             return Ok(path);
         }
         let mut arguments = no_hooks();
@@ -558,8 +559,37 @@ impl WorktreeManager {
         arguments.push(path.as_os_str().to_owned());
         arguments.push(tip.into());
         run_slow_git(&repo_root, arguments)?;
+        ignore_review_file(&path);
         Ok(path)
     }
+}
+
+/// Keeps the file with the comments of a review out of Git, through the ignore
+/// list that stays on this machine. Otherwise each finished review would look
+/// like a checkout with edits. The review works without it too.
+fn ignore_review_file(checkout: &Path) {
+    let line = format!("/{}", crate::review_comments::FILE);
+    let is_ignored = ["check-ignore", "--quiet", crate::review_comments::FILE];
+    if git::succeeds(checkout, is_ignored) {
+        return;
+    }
+    let Ok(list) = git_text(checkout, ["rev-parse", "--git-path", "info/exclude"]) else {
+        return;
+    };
+    let list = checkout.join(list.trim());
+    let mut ignored = fs::read_to_string(&list).unwrap_or_default();
+    if ignored.lines().any(|ignored| ignored == line) {
+        return;
+    }
+    if !ignored.is_empty() && !ignored.ends_with('\n') {
+        ignored.push('\n');
+    }
+    ignored.push_str(&line);
+    ignored.push('\n');
+    if let Some(folder) = list.parent() {
+        let _ = fs::create_dir_all(folder);
+    }
+    let _ = fs::write(&list, ignored);
 }
 
 pub fn parse_worktree_porcelain(output: &str) -> Vec<PorcelainWorktree> {

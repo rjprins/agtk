@@ -5,6 +5,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::reader::markdown;
+use crate::review_comments::Review;
 use crate::text::unwrap_pasted_content;
 
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -114,6 +115,10 @@ pub struct Ask {
     /// What the user answered in the ask's own box, until the agent can take it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// The comments of a review, for the user to go through one by one. agtk made
+    /// this ask itself, from the file that the agent wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<u64>,
 }
@@ -132,6 +137,10 @@ impl Ask {
     /// can have asked it long ago or have more of them open. That also keeps an
     /// answer that starts with a slash from running as a command.
     pub fn answer_prompt(&self, answer: &str) -> String {
+        // What the user says about a review quotes the comment it is about.
+        if self.review.is_some() {
+            return answer.to_owned();
+        }
         format!("{}\n\n{answer}", self.quote())
     }
 
@@ -230,9 +239,72 @@ pub fn open_asks(asks: &[Ask]) -> impl Iterator<Item = &Ask> {
     asks.iter().filter(|ask| ask.is_open())
 }
 
-/// The open asks without an answer on its way to the agent.
+/// The open asks that a message to the agent can answer: those without an answer
+/// on its way. The comments of a review are settled one by one, and what the user
+/// says about them meanwhile settles nothing.
 pub fn unanswered(asks: &[Ask]) -> impl Iterator<Item = &Ask> {
-    open_asks(asks).filter(|ask| ask.answer.is_none())
+    open_asks(asks).filter(|ask| ask.answer.is_none() && ask.review.is_none())
+}
+
+/// Puts the comments of a review among the asks, or in the ask that has them
+/// already, with what the user decided there. Returns its ID when it is open.
+pub fn put_review(asks: &mut Vec<Ask>, review: Review, now: u64) -> Option<String> {
+    let known = asks
+        .iter()
+        .rposition(|ask| is_review_of(ask, review.pull_request));
+    let review = match known.and_then(|index| asks[index].review.as_ref()) {
+        Some(before) => review.with_decisions_of(before),
+        None => review,
+    };
+    let is_settled = review.is_settled();
+    let change = review_change(&review);
+    let id = match known {
+        Some(index) => {
+            let ask = &mut asks[index];
+            change.apply(ask);
+            // The agent wrote something new, so it is back when it was put off.
+            ask.put_off_until = None;
+            if is_settled {
+                ask.closed_at.get_or_insert(now);
+            } else if ask.closed_at.take().is_some() {
+                ask.at = now;
+            }
+            ask.id.clone()
+        }
+        None if is_settled => return None,
+        None => add(asks, change, true, now),
+    };
+    asks.iter_mut().find(|ask| ask.id == id)?.review = Some(review);
+    (!is_settled).then_some(id)
+}
+
+/// Whether the ask has the comments on this pull request.
+pub fn is_review_of(ask: &Ask, pull_request: u64) -> bool {
+    let review = ask.review.as_ref();
+    review.is_some_and(|review| review.pull_request == pull_request)
+}
+
+/// What an ask says about its review, which changes with each decision.
+fn review_change(review: &Review) -> AskChange {
+    AskChange {
+        title: Some(review.title()),
+        about: Some(review.about()),
+        ..AskChange::default()
+    }
+}
+
+/// Changes the review in the open ask with this ID, and what the ask says.
+/// Returns false when it is not there any more.
+pub fn change_review(asks: &mut [Ask], id: &str, change: impl FnOnce(&mut Review)) -> bool {
+    let Some(ask) = asks.iter_mut().find(|ask| ask.id == id && ask.is_open()) else {
+        return false;
+    };
+    let Some(review) = &mut ask.review else {
+        return false;
+    };
+    change(review);
+    review_change(review).apply(ask);
+    true
 }
 
 /// The closed ask that this prompt answers, when it came from the ask's own box.
@@ -260,6 +332,7 @@ pub fn add(asks: &mut Vec<Ask>, change: AskChange, to_user: bool, now: u64) -> S
         put_off_until: None,
         replied_at: None,
         answer: None,
+        review: None,
         closed_at: None,
     };
     change.apply(&mut ask);
@@ -364,10 +437,12 @@ fn ask_id(number: u64) -> String {
     format!("ask-{number}")
 }
 
-/// Forgets the oldest closed asks.
+/// Forgets the oldest closed asks. A review keeps what the user decided, as its
+/// file is still there to read again.
 fn drop_old(asks: &mut Vec<Ask>) {
     let mut closed = asks
         .iter()
+        .filter(|ask| ask.review.is_none())
         .filter_map(|ask| Some((ask.closed_at?, ask.id.clone())))
         .collect::<Vec<_>>();
     closed.sort();
@@ -398,6 +473,7 @@ pub fn read_saved<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Ask>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::review_comments::Decision;
 
     fn titled(title: &str) -> AskChange {
         AskChange {
@@ -632,5 +708,61 @@ mod tests {
             "Merge it?\n\nAbout: Why it matters\n\nAdvised answer: Yes\nThen: It merges today.\n\n\
              Possible answer: Not yet\n\nPR 7: https://example.org/7\n\nTickets: 12, 13"
         );
+    }
+
+    fn review(content: &str) -> Review {
+        crate::review_comments::parse(content, 7, None).unwrap()
+    }
+
+    #[test]
+    fn a_message_to_the_agent_settles_no_review() {
+        let mut asks = Vec::new();
+        let content = r#"{"comments":[{"id":1,"comment":"One."},{"id":2,"comment":"Two."}]}"#;
+        let id = put_review(&mut asks, review(content), 100).unwrap();
+        assert!(asks[0].to_user);
+        assert!(!note_reply(&mut asks, 200));
+        assert_eq!(unanswered(&asks).count(), 0);
+        assert_eq!(open_titles(&asks), ["PR #7: 2 review comments to decide"]);
+        // A question next to it is still answered by the message.
+        add(&mut asks, titled("Which one?"), true, 300);
+        assert!(note_reply(&mut asks, 400));
+        assert_eq!(open_titles(&asks), ["PR #7: 2 review comments to decide"]);
+
+        let decide = |review: &mut Review| review.comments[0].decision = Decision::Approved;
+        assert!(change_review(&mut asks, &id, decide));
+        assert_eq!(
+            open_titles(&asks),
+            ["PR #7: 1 of 2 review comments to decide"]
+        );
+        assert!(!change_review(&mut asks, "ask-9", |_| {}));
+    }
+
+    #[test]
+    fn a_review_keeps_its_ask_when_the_agent_writes_it_again() {
+        let mut asks = Vec::new();
+        assert_eq!(
+            put_review(&mut asks, review(r#"{"comments":[]}"#), 50),
+            None
+        );
+        assert!(asks.is_empty());
+        let one = r#"{"comments":[{"id":1,"comment":"One."}]}"#;
+        let id = put_review(&mut asks, review(one), 100).unwrap();
+        change_review(&mut asks, &id, |review| {
+            review.comments[0].decision = Decision::Posted(31);
+        });
+        close(&mut asks, std::slice::from_ref(&id), 200);
+
+        // Only the comment that was not there yet has to be decided.
+        let two = r#"{"comments":[{"id":1,"comment":"One."},{"id":2,"comment":"Two."}]}"#;
+        assert_eq!(put_review(&mut asks, review(two), 300), Some(id));
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].at, 300);
+        assert_eq!(
+            open_titles(&asks),
+            ["PR #7: 1 of 2 review comments to decide"]
+        );
+        // The agent took it back.
+        assert_eq!(put_review(&mut asks, review(one), 400), None);
+        assert!(open_titles(&asks).is_empty());
     }
 }

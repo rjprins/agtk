@@ -2138,6 +2138,15 @@ impl Workspace {
         params
             .name
             .get_or_insert_with(|| format!("review: PR #{}", pull_request.id));
+        if status_ui::is_agent(params.kind) {
+            let CreateSessionParams {
+                kind,
+                args,
+                initial_input,
+                ..
+            } = &mut params;
+            crate::review_comments::add_instructions(*kind, args, initial_input);
+        }
         // Each review gets its own detached checkout, so it never runs in a
         // worktree the user is editing and a repeat review reuses it.
         self.run_slow(

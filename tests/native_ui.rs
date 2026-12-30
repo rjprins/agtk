@@ -9620,6 +9620,305 @@ fn an_open_ask_takes_the_place_of_the_message_box_until_it_is_collapsed() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn a_review_is_decided_comment_by_comment_and_posted_from_its_ask() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::maximized();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    // Keeps what is posted. The pull request has a commit that nobody reviewed.
+    std::fs::write(
+        app.directory.path().join("fake-az"),
+        r#"#!/bin/sh
+case "$*" in
+  *"--http-method POST"*) while [ "$#" -gt 0 ]; do [ "$1" = "--in-file" ] && { cat "$2"; echo; } >> "$0.posted"; shift; done; echo '{"id":77}' ;;
+  "devops invoke"*) echo '{"value":[]}' ;;
+  "repos pr show"*) echo '{"pullRequestId":42,"status":"active","lastMergeSourceCommit":{"commitId":"0123456789abcdef"}}' ;;
+  "account show"*) echo 'me@example.com' ;;
+  *) echo '[]' ;;
+esac
+"#,
+    )
+    .unwrap();
+    app.stop();
+    let store = Store::open(&app.paths.database()).unwrap();
+    for preference in ["sidebarQueueView", "readerView"] {
+        store.set_preference(preference, &json!(true)).unwrap();
+    }
+    drop(store);
+    app.start();
+    let checkout = app.directory.path().join("pr-42");
+    std::fs::create_dir(&checkout).unwrap();
+    let git = |arguments: &[&str]| {
+        let status = Command::new("git")
+            .args(["-c", "user.name=A", "-c", "user.email=a@example.com"])
+            .args(arguments)
+            .current_dir(&checkout)
+            .status();
+        assert!(status.unwrap().success());
+    };
+    git(&["init", "-q"]);
+    let origin = "https://dev.azure.com/org/project/_git/repo";
+    git(&["remote", "add", "origin", origin]);
+    let code = (1..=20)
+        .map(|n| format!("total_{n} = price * {n}\n"))
+        .collect::<String>();
+    std::fs::write(checkout.join("app.py"), code).unwrap();
+    git(&["add", "app.py"]);
+    git(&["commit", "-q", "-m", "Add prices"]);
+    let reviewer = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":checkout,"projectRoot":checkout,"name":"review: PR #42"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let write = |second: &str| {
+        let review = json!({"comments":[
+            {"id":1,"kind":"suggestion","file":"app.py","line":12,
+             "comment":"Suggestion: use `Decimal` here.\n\nA float loses cents in a long sum.",
+             "reason":"I summed a year of prices: **3 cents** off."},
+            {"id":2,"kind":"nit","file":"app.py","line":3,"comment":second,"reason":"Taste."},
+            {"id":3,"kind":"question","comment":"Question: is there a ticket for this?"},
+            {"id":4,"kind":"blocking","file":"app.py","line":18,
+             "comment":"This one fails when `price` is empty.","reason":"I ran it."}
+        ]});
+        std::fs::write(checkout.join("REVIEW.json"), review.to_string()).unwrap();
+    };
+    let turn = || {
+        for state in ["busy", "ready"] {
+            app.request(
+                "session.set_state",
+                json!({"sessionId":reviewer,"state":state}),
+            );
+        }
+    };
+    let posted = || {
+        let posted = app.directory.path().join("fake-az.posted");
+        let posted = std::fs::read_to_string(posted).unwrap_or_default();
+        let comments = posted.lines().map(|line| {
+            let body = serde_json::from_str::<Value>(line).unwrap();
+            body["comments"][0]["content"].as_str().unwrap().to_owned()
+        });
+        comments.collect::<Vec<_>>()
+    };
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let invoke = |path: &str, interface: &str, method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            path,
+            interface,
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap()
+    };
+    let remote = invoke(
+        "/org/gnome/Mutter/RemoteDesktop",
+        destination,
+        "CreateSession",
+        None,
+    );
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        let interface = "org.gnome.Mutter.RemoteDesktop.Session";
+        invoke(&remote_path, interface, method, parameters);
+    };
+    call("Start", None);
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    let node = |id: &str| {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        find_node(&root, id).cloned()
+    };
+    let shows = |id: &str| node(id).is_some_and(|node| node["isVisible"] == true);
+    let label = |id: &str| {
+        let node = node(id).filter(|node| node["isVisible"] == true);
+        node.map_or_else(String::new, |node| {
+            node["label"].as_str().unwrap_or_default().to_owned()
+        })
+    };
+    let wait_for = |what: &str, is_right: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !is_right() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {} | {}",
+                label("ask-panel"),
+                label("ask-review")
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let click = |id: &str| {
+        let bounds = node(id).unwrap()["bounds"].clone();
+        let middle = |start: &str, size: &str| {
+            bounds[start].as_f64().unwrap() + bounds[size].as_f64().unwrap() / 2.0
+        };
+        let target = (middle("x", "width"), middle("y", "height"));
+        for motion in [(-10000.0, -10000.0), target] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+        }
+        thread::sleep(Duration::from_millis(100));
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        }
+    };
+    // The button that says this, once a click on it counts.
+    let press = |text: &str| {
+        let find = || {
+            (1..=3)
+                .map(|n| format!("ask-suggested-{n}"))
+                .find(|id| label(id) == text)
+        };
+        wait_for(&format!("no button {text}"), &|| find().is_some());
+        thread::sleep(Duration::from_millis(600));
+        click(&find().unwrap());
+    };
+    let capture = |name: &str| {
+        if let Ok(target) = std::env::var("AGTK_TEST_CAPTURE_DIR") {
+            thread::sleep(Duration::from_millis(400));
+            let capture = app.request("ui.capture", json!({}));
+            let target = std::path::Path::new(&target).join(name);
+            std::fs::copy(capture["path"].as_str().unwrap(), target).unwrap();
+        }
+    };
+
+    // The comments are one ask, with what is wrong first.
+    write("Nit: a loop is shorter.");
+    turn();
+    app.request("session.select", json!({"sessionId":reviewer}));
+    wait_for("no ask for the review", &|| {
+        label("ask-panel").starts_with("PR #42: 4 review comments to decide")
+    });
+    wait_for("no first comment", &|| {
+        label("ask-review")
+            == "1 of 4 | Blocking | app.py:18 | Open | This one fails when `price` is empty."
+    });
+    capture("review-comment.png");
+    // The first click in a headless session only activates the window, and its
+    // first key gets lost, so that is a Shift.
+    click("ask-answer");
+    tap(42);
+    wait_for("the answer box did not get the keyboard", &|| {
+        node("ask-answer").unwrap()["isSelected"] == true
+    });
+    thread::sleep(Duration::from_millis(500));
+
+    // Each decision goes on to the next comment. What the user typed stays with
+    // the comment it is about.
+    for code in [21, 18, 31] {
+        tap(code);
+    }
+    wait_for("the keys did not go in the answer box", &|| {
+        label("ask-answer") == "yes"
+    });
+    press("Approve");
+    wait_for("not on to the next", &|| {
+        label("ask-review").starts_with("2 of 4 | Question")
+            && label("ask-panel").starts_with("PR #42: 3 of 4 review comments to decide")
+            && label("ask-answer").is_empty()
+    });
+    click("review-earlier");
+    wait_for("the remark is gone", &|| label("ask-answer") == "yes");
+    click("review-later");
+    press("Reject");
+    wait_for("not on to the third", &|| {
+        label("ask-review").starts_with("3 of 4 | Suggestion | app.py:12 | Open")
+    });
+    press("Edit…");
+    wait_for("no box to edit in", &|| {
+        node("review-edit").is_some_and(|edit| edit["isSelected"] == true)
+    });
+    for code in [21, 18, 31] {
+        tap(code);
+    }
+    wait_for("the keys did not go in the box", &|| {
+        label("review-edit").starts_with("yesSuggestion: use")
+    });
+    capture("review-edit.png");
+    press("Save and Approve");
+    wait_for("not on to the last", &|| {
+        label("ask-review").starts_with("4 of 4 | Nit | app.py:3 | Open")
+    });
+
+    // What the user says about one goes to the agent, and the ask stays. The
+    // agent's new text has to be decided again, and the rest stays decided.
+    wait_for("the answer box did not get the keyboard back", &|| {
+        node("ask-answer").unwrap()["isSelected"] == true
+    });
+    for code in [21, 18, 31, 28] {
+        tap(code);
+    }
+    app.wait_text(&reviewer, "Review comment 2 in REVIEW.json");
+    app.wait_text(&reviewer, "GOT[yes]");
+    write("Nit: drop these lines.");
+    turn();
+    wait_for("the new text does not show", &|| {
+        label("ask-review").ends_with("| Open | Nit: drop these lines.")
+            && label("ask-panel").starts_with("PR #42: 1 of 4 review comments to decide")
+    });
+    click("review-earlier");
+    wait_for("the edited one is gone", &|| {
+        label("ask-review").contains("app.py:12 | Approved | yesSuggestion: use")
+    });
+    click("review-later");
+    press("Approve");
+    wait_for("no page to post them", &|| label("ask-review") == "Post 3");
+    capture("review-post.png");
+    assert!(posted().is_empty());
+
+    // The pull request has a newer commit, and that is for the user to know.
+    press("Post 3 Comments");
+    wait_for("no warning", &|| {
+        label("ask-review").contains("commits that came after this review")
+    });
+    capture("review-warning.png");
+    assert!(posted().is_empty());
+    press("Post Anyway");
+    wait_for("the ask stayed", &|| !shows("ask-panel"));
+    let sent = posted();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[0], "This one fails when `price` is empty.");
+    assert!(sent[1].starts_with("yesSuggestion: use `Decimal` here.\n\nA float"));
+    assert_eq!(sent[2], "Nit: drop these lines.");
+
+    // The same file is no news, and one that agtk cannot read goes back.
+    turn();
+    std::fs::write(checkout.join("REVIEW.json"), "{\"comments\":[{\"id\":5}]}").unwrap();
+    turn();
+    // Once its agent has rested for a few seconds.
+    wait_for("the agent does not hear that its file is wrong", &|| {
+        let text = app.request(
+            "session.get_text",
+            json!({"sessionId":reviewer,"lines":200}),
+        );
+        let text = text["text"].as_str().unwrap();
+        text.contains("agtk cannot show your review comments") && text.contains("missing field")
+    });
+    assert!(!shows("ask-panel"));
+    call("Stop", None);
+}
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn an_answer_given_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
     use glib::variant::ToVariant;
 

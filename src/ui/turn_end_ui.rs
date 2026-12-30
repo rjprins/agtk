@@ -229,6 +229,9 @@ pub(super) struct PromptWatch {
     unknown: RefCell<Option<UnknownPrompt>>,
     /// The ask that the user's last reply closed, and when.
     answered: RefCell<Option<(String, Instant)>>,
+    /// The last review of this agent that agtk could not read, and how many
+    /// there were.
+    refused: RefCell<Option<(String, u8)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,6 +258,19 @@ impl PromptWatch {
 
     pub(super) fn note_turn_end(&self, at: u64) {
         self.turn_ended_at.set(Some(at));
+    }
+
+    /// agtk cannot read this content of a review. Returns how often that happened
+    /// so far, or none when the agent was told about this one.
+    pub(super) fn note_refusal(&self, source: &str) -> Option<u8> {
+        let mut refused = self.refused.borrow_mut();
+        let count = match refused.as_ref() {
+            Some((last, _)) if last == source => return None,
+            Some((_, count)) => count.saturating_add(1),
+            None => 1,
+        };
+        *refused = Some((source.to_owned(), count));
+        Some(count)
     }
 
     /// The user's reply closed this ask, or none.

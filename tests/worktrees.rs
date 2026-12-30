@@ -698,6 +698,10 @@ fn review_checkout_is_a_detached_pr_worktree_that_follows_the_source_tip() {
 
     // Notes from an earlier review survive, while the checkout follows new pushes.
     fs::write(path.join("REVIEW.md"), "notes\n").unwrap();
+    // The comments for agtk are no edits.
+    fs::write(path.join("REVIEW.json"), "{}\n").unwrap();
+    let status = git(&path, &["status", "--porcelain"]);
+    assert!(!status.contains("REVIEW.json"), "{status}");
     fs::write(fixture.root().join("topic.txt"), "two\n").unwrap();
     git(fixture.root(), &["commit", "-q", "-am", "topic two"]);
     let second = git(fixture.root(), &["rev-parse", "HEAD"])
@@ -711,6 +715,9 @@ fn review_checkout_is_a_detached_pr_worktree_that_follows_the_source_tip() {
     assert_eq!(again, path);
     assert_eq!(git(&path, &["rev-parse", "HEAD"]).trim(), second);
     assert!(path.join("REVIEW.md").exists());
+    let ignored = fs::read_to_string(clone.join(".git/info/exclude")).unwrap();
+    let count = ignored.lines().filter(|line| *line == "/REVIEW.json");
+    assert_eq!(count.count(), 1);
 
     // Edits to tracked files pin the checkout where it is.
     fs::write(path.join("topic.txt"), "edited\n").unwrap();

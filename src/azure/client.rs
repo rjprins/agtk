@@ -9,9 +9,9 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::normalize::{
-    latest_activity, normalize_active_prs, normalize_failed_builds, normalize_linked_pbis,
-    normalize_status, normalize_status_events, normalize_threads, normalize_votes,
-    summarize_threads,
+    head_commit, latest_activity, normalize_active_prs, normalize_failed_builds,
+    normalize_linked_pbis, normalize_status, normalize_status_events, normalize_threads,
+    normalize_votes, summarize_threads,
 };
 use super::remote::parse_azure_remote;
 use super::{AzurePr, AzurePrList, AzureRepoRef, AzureResult, FailedBuild, LinkedPbi, PrThread};
@@ -344,15 +344,73 @@ impl AzureClient {
         let Some(reference) = self.repository(project_root)? else {
             return Err("project origin is not an Azure DevOps repository".into());
         };
-        // az reads a request body only from a file. Keep it private: it is the
-        // user's unposted text.
-        let body = serde_json::to_vec(&serde_json::json!({
+        let body = serde_json::json!({
             "content": content,
             "parentCommentId": parent_comment_id,
             "commentType": 1,
-        }))?;
+        });
+        let thread = format!("threadId={thread_id}");
+        self.post(
+            &reference,
+            "pullRequestThreadComments",
+            id,
+            &[&thread],
+            &body,
+        )
+        .map(drop)
+    }
+
+    /// Posts a comment on the PR as the signed-in az account, on a line of the
+    /// new version of `file` when it is about one. Returns the thread it is in.
+    pub fn comment(
+        &self,
+        project_root: &Path,
+        id: u64,
+        place: Option<(&str, Option<u32>)>,
+        content: &str,
+    ) -> AzureResult<u64> {
+        let content = content.trim();
+        if content.is_empty() {
+            return Err("a comment needs text".into());
+        }
+        let Some(reference) = self.repository(project_root)? else {
+            return Err("project origin is not an Azure DevOps repository".into());
+        };
+        let mut body = serde_json::json!({
+            "comments": [{ "parentCommentId": 0, "content": content, "commentType": 1 }],
+            "status": 1,
+        });
+        if let Some((file, line)) = place {
+            let mut context = serde_json::json!({
+                "filePath": format!("/{}", file.trim_start_matches('/')),
+            });
+            if let Some(line) = line {
+                let position = serde_json::json!({ "line": line, "offset": 1 });
+                context["rightFileStart"] = position.clone();
+                context["rightFileEnd"] = position;
+            }
+            body["threadContext"] = context;
+        }
+        let text = self.post(&reference, "pullRequestThreads", id, &[], &body)?;
+        serde_json::from_str::<Value>(&text)?
+            .get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "Azure DevOps did not say which thread it made".into())
+    }
+
+    /// Sends `body` to a resource of a PR and returns the answer.
+    fn post(
+        &self,
+        reference: &AzureRepoRef,
+        resource: &str,
+        id: u64,
+        parameters: &[&str],
+        body: &Value,
+    ) -> AzureResult<String> {
+        // az reads a request body only from a file. Keep it private: it is the
+        // user's unposted text.
         let path = std::env::temp_dir().join(format!(
-            "agtk-pr-reply-{}-{}.json",
+            "agtk-pr-post-{}-{}.json",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -366,13 +424,13 @@ impl AzureClient {
                 .create_new(true)
                 .mode(0o600)
                 .open(&path)?;
-            file.write_all(&body)?;
+            file.write_all(&serde_json::to_vec(body)?)?;
         }
         let project = format!("project={}", reference.project);
         let repository = format!("repositoryId={}", reference.repository);
         let pull_request = format!("pullRequestId={id}");
-        let thread = format!("threadId={thread_id}");
-        let result = self.az_text([
+        let file = path.to_string_lossy();
+        let mut args = vec![
             "devops",
             "invoke",
             "--org",
@@ -380,24 +438,38 @@ impl AzureClient {
             "--area",
             "git",
             "--resource",
-            "pullRequestThreadComments",
+            resource,
             "--route-parameters",
             &project,
             &repository,
             &pull_request,
-            &thread,
+        ];
+        args.extend(parameters);
+        args.extend([
             "--http-method",
             "POST",
             "--in-file",
-            &path.to_string_lossy(),
+            &file,
             "--api-version",
             "7.1",
             "--only-show-errors",
             "-o",
             "json",
         ]);
+        let result = self.az_text(args);
         let _ = std::fs::remove_file(&path);
-        result.map(drop)
+        result
+    }
+
+    /// The PR's status and the last commit of its branch, as they are now.
+    pub fn status_and_head(
+        &self,
+        project_root: &Path,
+        id: u64,
+    ) -> AzureResult<(String, Option<String>)> {
+        let raw = self.show(project_root, id)?;
+        let (status, _) = normalize_status(&raw).ok_or("Azure PR response has no status")?;
+        Ok((status, raw.as_object().and_then(head_commit)))
     }
 
     fn thread_details(&self, reference: &AzureRepoRef, id: u64) -> AzureResult<Vec<PrThread>> {
