@@ -291,6 +291,8 @@ struct Workspace {
     brief_hidden_expanded: Rc<Cell<bool>>,
     /// Claude sessions show their reader rather than their terminal.
     reader_view: Rc<Cell<bool>>,
+    /// The most that the context of an ask takes, as the user dragged it.
+    ask_height: Rc<Cell<i32>>,
     suggestions: Rc<suggestions_ui::SuggestionState>,
     /// The Brief sections the user collapsed, by name.
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
@@ -358,6 +360,7 @@ struct SharedState {
     brief: Rc<RefCell<crate::brief::Brief>>,
     brief_hidden_expanded: Rc<Cell<bool>>,
     reader_view: Rc<Cell<bool>>,
+    ask_height: Rc<Cell<i32>>,
     auto_advance: Rc<Cell<bool>>,
     suggestions: Rc<suggestions_ui::SuggestionState>,
     brief_collapsed_sections: Rc<RefCell<BTreeSet<String>>>,
@@ -413,6 +416,7 @@ impl SharedState {
             brief: Rc::default(),
             brief_hidden_expanded: Rc::default(),
             reader_view: Rc::default(),
+            ask_height: Rc::new(Cell::new(asks_ui::DEFAULT_CONTEXT_HEIGHT)),
             auto_advance: Rc::default(),
             suggestions: Rc::default(),
             brief_collapsed_sections: Rc::default(),
@@ -464,6 +468,7 @@ impl SharedState {
             brief: workspace.brief.clone(),
             brief_hidden_expanded: workspace.brief_hidden_expanded.clone(),
             reader_view: workspace.reader_view.clone(),
+            ask_height: workspace.ask_height.clone(),
             auto_advance: workspace.auto_advance.clone(),
             suggestions: workspace.suggestions.clone(),
             brief_collapsed_sections: workspace.brief_collapsed_sections.clone(),
@@ -555,6 +560,8 @@ struct SessionView {
     reader: Option<reader_ui::Reader>,
     /// Suggested replies under the page; None for kinds without a conversation log.
     suggestions: Option<suggestions_ui::Suggestions>,
+    /// Under the terminal, for the panel of an ask.
+    ask_slot: gtk::Box,
 }
 
 impl SessionView {
@@ -825,7 +832,6 @@ fn build_window(shared: SharedState) -> Workspace {
     main_pane.add_top_bar(&tabs_bar);
     main_pane.add_top_bar(board.ticket_bar());
     main_pane.add_top_bar(&context_pr);
-    main_pane.add_top_bar(asks.panel());
     let center_content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     center_content.append(&stack);
     main_pane.set_content(Some(&center_content));
@@ -1025,6 +1031,7 @@ fn build_window(shared: SharedState) -> Workspace {
         brief: shared.brief,
         brief_hidden_expanded: shared.brief_hidden_expanded,
         reader_view: shared.reader_view,
+        ask_height: shared.ask_height,
         suggestions: shared.suggestions,
         brief_collapsed_sections: shared.brief_collapsed_sections,
         windows: shared.windows,

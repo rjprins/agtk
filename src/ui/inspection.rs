@@ -657,6 +657,7 @@ impl Workspace {
                                 children: session_nodes
                                     .into_iter()
                                     .chain(self.ask_nodes())
+                                    .chain(self.composer_node())
                                     .collect(),
                             },
                             UiNode {

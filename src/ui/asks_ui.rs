@@ -1,5 +1,5 @@
 //! Asks in the window: which ones are the user's, their rows in the Queue view,
-//! and the panel above the session with the context of one. See
+//! and the panel in the session with the context of one. See
 //! docs/decisions/0014-asks.md.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,8 +15,12 @@ use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
 use crate::persist::now_millis;
 use crate::providers::AgentProvider;
 
-/// A longer context scrolls, so the conversation keeps most of the window.
-const MAX_CONTEXT_HEIGHT: i32 = 320;
+/// How high the context of an ask gets before it scrolls, until the user drags it.
+pub(super) const DEFAULT_CONTEXT_HEIGHT: i32 = 320;
+pub(super) const CONTEXT_HEIGHT_PREFERENCE: &str = "askContextHeight";
+const MIN_CONTEXT_HEIGHT: i32 = 60;
+/// What an open panel leaves of the conversation.
+const MIN_VIEW_HEIGHT: i32 = 120;
 const MAX_ANSWER_HEIGHT: i32 = 160;
 const MAX_WAITING_NAMES: usize = 4;
 const ANSWER_HINT: &str = "Answer here: Enter sends, Shift+Enter adds a line";
@@ -123,10 +127,6 @@ impl AskViews {
         }
     }
 
-    pub(super) fn panel(&self) -> &gtk::Box {
-        &self.panel.root
-    }
-
     pub(super) fn refresh_ages(&self) {
         for row in self.rows.borrow().values() {
             queue_ui::refresh_age_label(&row.age_label, row.since);
@@ -134,10 +134,12 @@ impl AskViews {
     }
 }
 
-/// The context of an ask, above the session that asked it.
+/// An ask with its context and the box to answer in, in the session that asked it.
 #[derive(Clone)]
 struct AskPanel {
     root: gtk::Box,
+    /// The strip on the top edge that drags the height.
+    handle: gtk::Box,
     fold: gtk::Button,
     title: gtk::Label,
     caption: gtk::Label,
@@ -150,8 +152,10 @@ struct AskPanel {
     answered: gtk::Button,
     scrolled: gtk::ScrolledWindow,
     context: gtk::Box,
-    /// The user hid the context.
-    is_folded: Rc<Cell<bool>>,
+    /// By ask, whether only its title shows. One that is not here is open.
+    folds: Rc<RefCell<HashMap<String, bool>>>,
+    /// Where the panel is.
+    place: Rc<RefCell<Option<Place>>>,
     /// Where the user answers: the suggested answers, and the box with its button.
     answer_row: gtk::Box,
     suggested: adw::WrapBox,
@@ -164,6 +168,19 @@ struct AskPanel {
     /// session starts again.
     drafts: Rc<RefCell<HashMap<String, String>>>,
     drawn: Rc<RefCell<Option<Face>>>,
+}
+
+/// Where the panel is, and what it takes the place of there.
+#[derive(Clone)]
+struct Place {
+    slot: gtk::Box,
+    /// The conversation or the terminal above it.
+    view: gtk::Widget,
+    is_open: bool,
+    /// The reader that shows in the session.
+    reader: Option<reader_ui::Reader>,
+    /// The replies a model suggests, when the ask has answers of its own.
+    suggestions: Option<suggestions_ui::Suggestions>,
 }
 
 /// All that the panel shows.
@@ -189,7 +206,7 @@ impl AskPanel {
             button.add_css_class("flat");
             button
         };
-        let fold = icon_button("pan-down-symbolic", "Hide or show the context");
+        let fold = icon_button("pan-down-symbolic", "");
         fold.set_valign(gtk::Align::Start);
         let title = gtk::Label::builder()
             .xalign(0.0)
@@ -246,22 +263,10 @@ impl AskPanel {
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
-            .max_content_height(MAX_CONTEXT_HEIGHT)
             .child(&context)
             .build();
         // A list can stop between two items there, as if that were all.
         scrolled.add_css_class("undershoot-bottom");
-        let is_folded = Rc::new(Cell::new(false));
-        let (folded, is_hidden) = (scrolled.clone(), is_folded.clone());
-        fold.connect_clicked(move |fold| {
-            is_hidden.set(!is_hidden.get());
-            folded.set_visible(!is_hidden.get());
-            fold.set_icon_name(if is_hidden.get() {
-                "pan-end-symbolic"
-            } else {
-                "pan-down-symbolic"
-            });
-        });
         let (answer_box, answer, hint, send) = answer_box();
         let suggested = adw::WrapBox::builder()
             .child_spacing(6)
@@ -275,11 +280,22 @@ impl AskPanel {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
         root.add_css_class("ask-panel");
         root.set_visible(false);
+        let grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        grip.add_css_class("ask-grip");
+        grip.set_halign(gtk::Align::Center);
+        grip.set_valign(gtk::Align::Center);
+        grip.set_hexpand(true);
+        let handle = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        handle.add_css_class("ask-handle");
+        handle.set_cursor_from_name(Some("ns-resize"));
+        handle.append(&grip);
+        root.append(&handle);
         root.append(&header);
         root.append(&scrolled);
         root.append(&answer_row);
         Self {
             root,
+            handle,
             fold,
             title,
             caption,
@@ -291,7 +307,8 @@ impl AskPanel {
             answered,
             scrolled,
             context,
-            is_folded,
+            folds: Rc::default(),
+            place: Rc::default(),
             answer_row,
             suggested,
             answer,
@@ -300,6 +317,42 @@ impl AskPanel {
             changed_at: Cell::default(),
             drafts: Rc::default(),
             drawn: Rc::default(),
+        }
+    }
+
+    fn is_folded(&self, ask_id: &str) -> bool {
+        self.folds.borrow().get(ask_id).copied().unwrap_or(false)
+    }
+
+    /// Whether the panel has the place of this reader's message box.
+    fn covers(&self, reader: &reader_ui::Reader) -> bool {
+        self.place.borrow().as_ref().is_some_and(|place| {
+            let covered = place.reader.as_ref().filter(|_| place.is_open);
+            covered.is_some_and(|covered| covered.view() == reader.view())
+        })
+    }
+
+    /// Shows the whole ask, or only its title.
+    fn set_open(&self, is_open: bool) {
+        // Without anything in it, it would still be as high as its scroll bar.
+        let has_context = self.context.first_child().is_some();
+        self.scrolled.set_visible(is_open && has_context);
+        self.handle.set_visible(is_open && has_context);
+        self.answer_row.set_visible(is_open);
+        let (icon, tooltip) = if is_open {
+            (
+                "pan-down-symbolic",
+                "Collapse this ask, to write something else (Esc)",
+            )
+        } else {
+            ("pan-up-symbolic", "Open this ask again")
+        };
+        self.fold.set_icon_name(icon);
+        self.fold.set_tooltip_text(Some(tooltip));
+        if is_open {
+            self.root.remove_css_class("folded");
+        } else {
+            self.root.add_css_class("folded");
         }
     }
 
@@ -424,6 +477,7 @@ impl Workspace {
         self.stack.connect_visible_child_name_notify(move |_| {
             // The page changes halfway through other work.
             let workspace = workspace.clone();
+            // Before the next frame.
             glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
                 workspace.highlight_selected_session();
                 workspace.refresh_ask_panel();
@@ -446,6 +500,20 @@ impl Workspace {
         panel
             .send
             .connect_clicked(move |_| workspace.submit_answer());
+        let workspace = self.clone();
+        panel.fold.connect_clicked(move |_| workspace.toggle_ask());
+        let drag = gtk::GestureDrag::new();
+        let workspace = self.clone();
+        drag.connect_drag_update(move |_, _, offset| workspace.drag_ask_height(offset));
+        let workspace = self.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            let height = workspace.ask_height.get();
+            workspace.save_preference(CONTEXT_HEIGHT_PREFERENCE, serde_json::json!(height));
+            for window in workspace.all_windows() {
+                window.asks.panel.scrolled.set_max_content_height(height);
+            }
+        });
+        panel.handle.add_controller(drag);
         let (drafts, drawn) = (panel.drafts.clone(), panel.drawn.clone());
         panel.answer.buffer().connect_changed(move |buffer| {
             let drawn = drawn.borrow();
@@ -460,7 +528,7 @@ impl Workspace {
                 drafts.insert(face.ask.id.clone(), text.into());
             }
         });
-        // An input method uses Enter itself while it composes.
+        // An input method uses Enter and Escape itself while it composes.
         let composing = Rc::new(Cell::new(false));
         let preedit = composing.clone();
         panel
@@ -470,12 +538,15 @@ impl Workspace {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let workspace = self.clone();
         keys.connect_key_pressed(move |_, key, _, modifiers| {
-            let is_enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
             let is_plain = !modifiers.intersects(gtk::accelerator_get_default_mod_mask());
-            if !is_enter || !is_plain || composing.get() {
+            if !is_plain || composing.get() {
                 return glib::Propagation::Proceed;
             }
-            workspace.submit_answer();
+            match key {
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => workspace.submit_answer(),
+                gtk::gdk::Key::Escape => workspace.toggle_ask(),
+                _ => return glib::Propagation::Proceed,
+            }
             glib::Propagation::Stop
         });
         panel.answer.add_controller(keys);
@@ -992,6 +1063,9 @@ impl Workspace {
             return;
         };
         let title = self.find_ask(&id, &ask_id).map(|(_, ask)| ask.title);
+        // Also over a message the user has begun: that waits under it.
+        let folds = &self.asks.panel.folds;
+        folds.borrow_mut().insert(ask_id.clone(), false);
         self.asks.shown.replace(Some((id.clone(), ask_id)));
         self.activate_session(&id);
         self.refresh_ask_panel();
@@ -1062,14 +1136,154 @@ impl Workspace {
         }
     }
 
-    /// Shows the asks of the session in view above it, or hides the panel.
+    /// Collapses the ask in the panel to its title, so that the session's own
+    /// box shows again, or opens it.
+    fn toggle_ask(&self) {
+        let panel = &self.asks.panel;
+        let Some((id, ask_id)) = self.asks.drawn_key() else {
+            return;
+        };
+        let is_folded = !panel.is_folded(&ask_id);
+        panel.folds.borrow_mut().insert(ask_id, is_folded);
+        self.refresh_ask_panel();
+        if is_folded {
+            self.focus_input_of(&id);
+        } else {
+            panel.answer.grab_focus();
+        }
+    }
+
+    /// Follows the handle on the panel's top edge. That moves along with the edge,
+    /// so `offset` is how far the pointer is from where the edge is now.
+    fn drag_ask_height(&self, offset: f64) {
+        let panel = &self.asks.panel;
+        let now = panel.scrolled.height();
+        let around = panel.root.height() - now;
+        let room = self.stack.height() - around - MIN_VIEW_HEIGHT;
+        let height = (now - offset.round() as i32)
+            .min(room)
+            .max(MIN_CONTEXT_HEIGHT);
+        self.ask_height.set(height);
+        panel.scrolled.set_max_content_height(height);
+    }
+
+    fn focus_input_of(&self, id: &str) {
+        if let Some(session) = self.sessions.borrow().get(id) {
+            reader_ui::focus_session_input(&session.terminal);
+        }
+    }
+
+    /// Shows the asks of the session in view where the user types into it, or
+    /// takes the panel away.
     pub(super) fn refresh_ask_panel(&self) {
         let face = self.ask_in_view();
-        self.cover_suggested_replies(face.as_ref());
+        let place = face.as_ref().and_then(|face| self.place_for(face));
         let panel = &self.asks.panel;
-        if *panel.drawn.borrow() == face {
+        // The keyboard would be nowhere when what has it goes away.
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let covered = place.as_ref().filter(|place| place.is_open);
+        let covered = covered.and_then(|place| place.reader.as_ref());
+        let has_keyboard = focus.is_some_and(|focus| {
+            focus.is_ancestor(&panel.answer_row)
+                || covered.is_some_and(|reader| focus == *reader.composer())
+        });
+        let is_open = place.as_ref().is_some_and(|place| place.is_open);
+        let has_changed = *panel.drawn.borrow() != face;
+        if has_changed {
+            self.show_ask_face(face);
+        }
+        let has_moved = self.move_ask_panel(place);
+        if !has_keyboard || !(has_changed || has_moved) {
             return;
         }
+        if is_open {
+            panel.answer.grab_focus();
+        } else if let Some(id) = self.selected_session_id() {
+            self.focus_input_of(&id);
+        }
+    }
+
+    /// Where the panel goes: in the reader right above the message box, whose
+    /// place it takes while it is open, and else under the terminal, which has an
+    /// input of its own.
+    fn place_for(&self, face: &Face) -> Option<Place> {
+        let panel = &self.asks.panel;
+        let sessions = self.sessions.borrow();
+        let session = sessions.get(&face.session)?;
+        let reader = session.reader.clone().filter(reader_ui::Reader::is_shown);
+        // A message the user has begun stays in sight.
+        if let Some(reader) = &reader
+            && reader.has_draft()
+            && !panel.covers(reader)
+        {
+            let mut folds = panel.folds.borrow_mut();
+            folds.entry(face.ask.id.clone()).or_insert(true);
+        }
+        let is_open = !panel.is_folded(&face.ask.id);
+        let has_answers = !face.ask.context.answers().is_empty();
+        let (slot, view) = match &reader {
+            Some(reader) => (reader.ask_slot(), reader.conversation().clone().upcast()),
+            None => (&session.ask_slot, session.ask_slot.prev_sibling()?),
+        };
+        Some(Place {
+            slot: slot.clone(),
+            view,
+            is_open,
+            suggestions: session
+                .suggestions
+                .clone()
+                .filter(|_| is_open && has_answers),
+            reader,
+        })
+    }
+
+    /// Returns whether anything is in another place now.
+    fn move_ask_panel(&self, place: Option<Place>) -> bool {
+        let panel = &self.asks.panel;
+        let before = panel.place.replace(place.clone());
+        let slot = place.as_ref().map(|place| &place.slot);
+        let has_moved = before.as_ref().map(|place| &place.slot) != slot;
+        let is_open = place.as_ref().is_some_and(|place| place.is_open);
+        let was_open = before.as_ref().is_some_and(|place| place.is_open);
+        // What it covers now gets covered again below, all within a frame.
+        if let Some(before) = &before {
+            before.view.set_height_request(-1);
+            if let Some(reader) = before.reader.as_ref().filter(|_| has_moved || !is_open) {
+                reader.uncover_composer(&panel.answer);
+            }
+            if let Some(suggestions) = &before.suggestions {
+                suggestions.set_covered(false);
+            }
+        }
+        if has_moved {
+            // Its session can have closed, or moved to another window with it.
+            if let Some(slot) = panel.root.parent().and_downcast::<gtk::Box>() {
+                slot.remove(&panel.root);
+            }
+            if let Some(slot) = slot {
+                slot.append(&panel.root);
+            }
+        }
+        panel.set_open(is_open);
+        let height = self.ask_height.get();
+        panel.scrolled.set_max_content_height(height);
+        if let Some(place) = &place {
+            // Also when the window got lower since the user set the height.
+            let least = if is_open { MIN_VIEW_HEIGHT } else { -1 };
+            place.view.set_height_request(least);
+            if let Some(reader) = place.reader.as_ref().filter(|_| is_open) {
+                reader.cover_composer(&panel.answer, &panel.fold);
+            }
+            if let Some(suggestions) = &place.suggestions {
+                suggestions.set_covered(true);
+            }
+        }
+        has_moved || is_open != was_open
+    }
+
+    /// Fills the panel with another ask, or with what changed in this one.
+    fn show_ask_face(&self, face: Option<Face>) {
+        let panel = &self.asks.panel;
         let is_same_ask = {
             let drawn = panel.drawn.borrow();
             drawn.as_ref().map(|face| &face.ask) == face.as_ref().map(|face| &face.ask)
@@ -1077,16 +1291,9 @@ impl Workspace {
         if !is_same_ask {
             panel.changed_at.set(Some(Instant::now()));
         }
-        // The keyboard would be nowhere when its box or button goes away.
-        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
-        let has_keyboard = focus.is_some_and(|focus| focus.is_ancestor(&panel.answer_row));
         if let Some(face) = &face {
             self.draw_ask(face);
-            if has_keyboard {
-                panel.answer.grab_focus();
-            }
         }
-        let loses_keyboard = face.is_none() && has_keyboard;
         panel.root.set_visible(face.is_some());
         let key = |face: &Option<Face>| {
             let face = face.as_ref()?;
@@ -1096,12 +1303,6 @@ impl Workspace {
         let before = key(&panel.drawn.replace(face));
         if now != before {
             panel.load_draft();
-        }
-        if loses_keyboard
-            && let Some(id) = self.selected_session_id()
-            && let Some(session) = self.sessions.borrow().get(&id)
-        {
-            reader_ui::focus_session_input(&session.terminal);
         }
     }
 
@@ -1177,13 +1378,6 @@ impl Workspace {
                 .append(&section("These sessions wait for this one", &names));
         }
         self.draw_suggested_answers(face);
-        let has_context = panel.context.first_child().is_some();
-        // It keeps its room, so that the title stays above the answer.
-        panel.fold.set_sensitive(has_context);
-        panel.fold.set_opacity(if has_context { 1.0 } else { 0.0 });
-        // Without anything in it, it would still be as high as its scroll bar.
-        let shows_context = has_context && !panel.is_folded.get();
-        panel.scrolled.set_visible(shows_context);
         panel.scrolled.vadjustment().set_value(0.0);
     }
 
@@ -1229,20 +1423,6 @@ impl Workspace {
                 workspace.pick_answer(&session, &ask_id, &answer.text, is_control_held(button));
             });
             panel.suggested.append(&button);
-        }
-    }
-
-    /// The replies a model suggests under the session make way for the answers
-    /// of the agent itself.
-    fn cover_suggested_replies(&self, face: Option<&Face>) {
-        let Some(id) = self.selected_session_id() else {
-            return;
-        };
-        if let Some(session) = self.sessions.borrow().get(&id)
-            && let Some(suggestions) = &session.suggestions
-        {
-            suggestions
-                .set_covered(face.is_some_and(|face| !face.ask.context.answers().is_empty()));
         }
     }
 
@@ -1354,6 +1534,16 @@ impl Workspace {
             bounds: widget_bounds(button, &self.window),
             children: Vec::new(),
         };
+        let part = |id: &str, part: &gtk::Widget| UiNode {
+            id: id.to_owned(),
+            role: "group".to_owned(),
+            label: None,
+            is_visible: part.is_mapped(),
+            is_enabled: true,
+            is_selected: false,
+            bounds: widget_bounds(part, &self.window),
+            children: Vec::new(),
+        };
         let suggested = std::iter::successors(panel.suggested.first_child(), |button| {
             button.next_sibling()
         })
@@ -1384,6 +1574,9 @@ impl Workspace {
             is_selected: false,
             bounds: widget_bounds(&panel.root, &self.window),
             children: vec![
+                part("ask-handle", panel.handle.upcast_ref()),
+                part("ask-context", panel.scrolled.upcast_ref()),
+                button("ask-fold", &panel.fold),
                 UiNode {
                     id: "ask-answer".to_owned(),
                     role: "textbox".to_owned(),

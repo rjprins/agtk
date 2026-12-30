@@ -67,7 +67,7 @@ struct Inner {
     generation: Cell<u64>,
     typed_in_terminal: Cell<bool>,
     typed_in_reader: Cell<bool>,
-    /// An ask above the session has answers of its own.
+    /// The panel of an ask is open and has answers of its own.
     covered: Cell<bool>,
 }
 
@@ -189,9 +189,8 @@ impl Suggestions {
     }
 
     fn sync_room(&self) {
-        self.0
-            .root
-            .set_visible(self.0.has_model.get() || self.0.done.is_visible());
+        let has_use = self.0.has_model.get() || self.0.done.get_visible();
+        self.0.root.set_visible(has_use && !self.0.covered.get());
     }
 
     /// Gives the row the background of the reader while that is what shows.
@@ -244,8 +243,7 @@ impl Suggestions {
     fn sync(&self) {
         let shown = !self.0.replies.borrow().is_empty()
             && !self.0.typed_in_terminal.get()
-            && !self.0.typed_in_reader.get()
-            && !self.0.covered.get();
+            && !self.0.typed_in_reader.get();
         self.0
             .stack
             .set_visible_child_name(if shown { "replies" } else { "none" });
@@ -257,9 +255,11 @@ impl Suggestions {
         }
     }
 
+    /// Takes the row away, and gives it back. The panel comes and goes with it,
+    /// so the terminal resizes only once.
     pub(super) fn set_covered(&self, covered: bool) {
         if self.0.covered.replace(covered) != covered {
-            self.sync();
+            self.sync_room();
         }
     }
 
@@ -339,8 +339,8 @@ impl Workspace {
             self.send_session_input(id, &reply, true, PromptSender::User);
             return;
         }
-        match reader_ui::visible_composer(&terminal) {
-            Some(composer) => composer.buffer().insert_at_cursor(&reply),
+        match reader_ui::visible_input(&terminal) {
+            Some(input) => input.buffer().insert_at_cursor(&reply),
             None => terminal.paste_text(&reply),
         }
         reader_ui::focus_session_input(&terminal);

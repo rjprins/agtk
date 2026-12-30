@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use adw::prelude::*;
@@ -16,8 +16,8 @@ use vte::prelude::*;
 
 use super::rewind_ui::{Edited, ResendError};
 use super::turn_end_ui::PromptSender;
-use super::{SessionState, Workspace, emacs_keys};
-use crate::control::{CreateSessionParams, SessionKind};
+use super::{SessionState, Workspace, emacs_keys, widget_bounds};
+use crate::control::{CreateSessionParams, SessionKind, UiNode};
 use crate::file_links::{self, FileLink};
 use crate::providers::DiscoveryRoots;
 use crate::reader::markdown::{self, Alignment, FileHref, MdBlock, MdItem};
@@ -52,10 +52,9 @@ const COLUMN_PADDING: f64 = 40.0;
 pub(super) const READER_VIEW_PREFERENCE: &str = "readerView";
 
 thread_local! {
-    /// Each reader's page stack with its composer, so code that focuses a
-    /// session's terminal can find the composer to focus instead.
-    static COMPOSERS: RefCell<Vec<(glib::WeakRef<gtk::Stack>, glib::WeakRef<gtk::TextView>)>> =
-        const { RefCell::new(Vec::new()) };
+    /// Every reader, so code that focuses a session's terminal can find the box
+    /// to focus instead.
+    static READERS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
     /// Whether tool activity is hidden entirely; shared by every reader.
     static HIDE_ACTIVITY: Cell<bool> = const { Cell::new(false) };
 }
@@ -75,8 +74,9 @@ fn column_widths(reader_size: u8) -> (i32, i32) {
     (width(LINE_WIDTH), width(TIGHT_LINE_WIDTH))
 }
 
-/// The composer of the reader that shows in place of `terminal`, if one does.
-pub(super) fn visible_composer(terminal: &vte::Terminal) -> Option<gtk::TextView> {
+/// The box to type in of the reader that shows in place of `terminal`, if one
+/// does: its composer, or the box of the ask that covers it.
+pub(super) fn visible_input(terminal: &vte::Terminal) -> Option<gtk::TextView> {
     terminal
         .ancestor(gtk::Stack::static_type())
         .and_downcast::<gtk::Stack>()
@@ -85,22 +85,26 @@ pub(super) fn visible_composer(terminal: &vte::Terminal) -> Option<gtk::TextView
                 && stack.visible_child_name().as_deref() == Some("reader")
         })
         .and_then(|stack| {
-            COMPOSERS.with_borrow_mut(|composers| {
-                composers.retain(|(stack, _)| stack.upgrade().is_some());
-                composers
+            READERS.with_borrow_mut(|readers| {
+                readers.retain(|reader| reader.strong_count() > 0);
+                readers
                     .iter()
-                    .find(|(candidate, _)| candidate.upgrade().as_ref() == Some(&stack))
-                    .and_then(|(_, composer)| composer.upgrade())
+                    .filter_map(Weak::upgrade)
+                    .find(|reader| reader.stack == stack)
             })
+        })
+        .map(|reader| match reader.cover.borrow().as_ref() {
+            Some(cover) => cover.answer.clone(),
+            None => reader.composer.clone(),
         })
 }
 
-/// Focuses where you type into a session: the reader's composer while the
-/// reader shows, else the terminal.
+/// Focuses where you type into a session: the reader's box while the reader
+/// shows, else the terminal.
 pub(super) fn focus_session_input(terminal: &vte::Terminal) {
-    match visible_composer(terminal) {
-        Some(composer) => {
-            composer.grab_focus();
+    match visible_input(terminal) {
+        Some(input) => {
+            input.grab_focus();
         }
         None => {
             terminal.grab_focus();
@@ -180,6 +184,14 @@ struct Activity {
     steps: Rc<RefCell<Vec<Step>>>,
 }
 
+/// What an open ask puts in the place of the composer.
+#[derive(Clone)]
+struct Cover {
+    answer: gtk::TextView,
+    /// Gives the composer its place back.
+    fold: gtk::Button,
+}
+
 struct Inner {
     stack: gtk::Stack,
     root: gtk::Box,
@@ -201,6 +213,11 @@ struct Inner {
     status_terminal: gtk::Button,
     /// Messages that Claude has not taken yet, above the composer.
     queue: gtk::Box,
+    /// Right above the composer, for the panel of an ask.
+    ask_slot: gtk::Box,
+    /// The composer with the buttons next to it.
+    input_row: gtk::Box,
+    cover: RefCell<Option<Cover>>,
     composer: gtk::TextView,
     /// The pasted images that go with the next message.
     attachments: gtk::Box,
@@ -434,7 +451,9 @@ impl Reader {
         queue.add_css_class("reader-queue");
         queue.set_visible(false);
         let input = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let ask_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         input.append(&queue);
+        input.append(&ask_slot);
         input.append(&input_row);
         let input_clamp = adw::Clamp::builder().child(&input).build();
 
@@ -466,6 +485,9 @@ impl Reader {
             status_label,
             status_terminal,
             queue,
+            ask_slot,
+            input_row,
+            cover: RefCell::default(),
             composer,
             attachments,
             edit_banner,
@@ -496,9 +518,7 @@ impl Reader {
             ctrl_click: Cell::new(false),
             link_followed: Cell::new(false),
         }));
-        COMPOSERS.with_borrow_mut(|composers| {
-            composers.push((reader.0.stack.downgrade(), reader.0.composer.downgrade()));
-        });
+        READERS.with_borrow_mut(|readers| readers.push(Rc::downgrade(&reader.0)));
         reader.connect_signals(&empty_terminal);
         reader
     }
@@ -908,6 +928,10 @@ impl Reader {
         );
         inner.edit_cancel.set_visible(true);
         inner.edit_banner.set_visible(true);
+        let cover = inner.cover.borrow().clone();
+        if let Some(cover) = cover {
+            cover.fold.emit_clicked();
+        }
         inner.composer.grab_focus();
     }
 
@@ -1071,8 +1095,43 @@ impl Reader {
         &self.0.composer
     }
 
-    pub(super) fn focus_composer(&self) {
-        self.0.composer.grab_focus();
+    /// Whether the reader shows, and not the terminal.
+    pub(super) fn is_shown(&self) -> bool {
+        self.0.stack.visible_child_name().as_deref() == Some("reader")
+    }
+
+    /// Whether the user has begun a message, or edits an earlier one.
+    pub(super) fn has_draft(&self) -> bool {
+        self.0.composer.buffer().char_count() > 0
+            || self.0.attachments.first_child().is_some()
+            || self.0.edit.borrow().is_some()
+    }
+
+    pub(super) fn conversation(&self) -> &gtk::Overlay {
+        &self.0.body
+    }
+
+    pub(super) fn ask_slot(&self) -> &gtk::Box {
+        &self.0.ask_slot
+    }
+
+    /// Puts the box of an ask in the place of the composer. `fold` closes it.
+    pub(super) fn cover_composer(&self, answer: &gtk::TextView, fold: &gtk::Button) {
+        self.0.cover.replace(Some(Cover {
+            answer: answer.clone(),
+            fold: fold.clone(),
+        }));
+        self.0.input_row.set_visible(false);
+    }
+
+    /// Takes the box of an ask away again, unless that of another window has
+    /// taken its place.
+    pub(super) fn uncover_composer(&self, answer: &gtk::TextView) {
+        let is_covered = |cover: &Cover| cover.answer == *answer;
+        if self.0.cover.borrow().as_ref().is_some_and(is_covered) {
+            self.0.cover.take();
+            self.0.input_row.set_visible(true);
+        }
     }
 
     /// Shows what the session is doing above the composer.
@@ -1864,7 +1923,7 @@ fn shell_command(code: &str) -> Option<String> {
 }
 
 /// Whether a widget has the reader's text size: it is part of a reader view, its
-/// message box included, or of the ask panel above a session.
+/// message box included, or of the ask panel in a session.
 pub(super) fn has_reader_size(widget: &gtk::Widget) -> bool {
     std::iter::successors(Some(widget.clone()), gtk::Widget::parent)
         .any(|widget| widget.has_css_class("reader") || widget.has_css_class("ask-panel"))
@@ -2547,7 +2606,8 @@ impl Workspace {
                 .collect::<Vec<_>>();
             let focused = focus
                 .and_then(|id| sessions.get(id))
-                .and_then(|session| Some((session.reader.clone()?, session.terminal.clone())));
+                .filter(|session| session.reader.is_some())
+                .map(|session| session.terminal.clone());
             (readers, focused)
         };
         for reader in readers {
@@ -2556,14 +2616,28 @@ impl Workspace {
         self.save_preference(READER_VIEW_PREFERENCE, serde_json::json!(show));
         for window in self.all_windows() {
             window.sync_reader_toggle();
+            window.refresh_ask_panel();
         }
-        match focused {
-            Some((reader, _)) if show => reader.focus_composer(),
-            Some((_, terminal)) => {
-                terminal.grab_focus();
-            }
-            None => {}
+        if let Some(terminal) = focused {
+            focus_session_input(&terminal);
         }
+    }
+
+    /// The message box of the selected session's reader, for UI tests.
+    pub(super) fn composer_node(&self) -> Option<UiNode> {
+        let id = self.selected_session_id()?;
+        let reader = self.sessions.borrow().get(&id)?.reader.clone()?;
+        let composer = reader.composer();
+        Some(UiNode {
+            id: "reader-composer".to_owned(),
+            role: "textbox".to_owned(),
+            label: Some(reader.composer_text()),
+            is_visible: composer.is_mapped(),
+            is_enabled: composer.is_sensitive(),
+            is_selected: composer.is_focus(),
+            bounds: widget_bounds(composer, &self.window),
+            children: Vec::new(),
+        })
     }
 
     /// Switches Claude sessions between reader and terminal, from the focused one.

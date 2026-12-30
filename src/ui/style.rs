@@ -281,12 +281,28 @@ button.board-close {
 .board-question.board-working { --board-color: var(--warning-color); }
 .board-question.board-waiting { --board-color: color-mix(in srgb, currentColor 65%, transparent); }
 button.board-link { padding: 4px 6px; font-weight: normal; }
-/* What an agent asks, above its session. Green says it is the user's turn, as on the board. */
+/* What an agent asks, where the user types. Green says it is the user's turn, as on the board. */
 .ask-panel {
   padding: 6px 8px;
-  border-bottom: 1px solid var(--border-color);
+  border-top: 1px solid var(--border-color);
   background: color-mix(in srgb, var(--success-color) 12%, transparent);
 }
+/* In the place of the message box, or right above it. */
+.reader .ask-panel {
+  margin: 8px 20px 14px 20px;
+  border: 1px solid color-mix(in srgb, var(--success-color) 35%, transparent);
+  border-radius: 12px;
+}
+.reader .ask-panel.folded { margin-bottom: 0; }
+/* Over the padding, up to the edges. */
+.ask-handle { margin: -6px -8px 0 -8px; min-height: 12px; }
+.ask-grip {
+  min-width: 36px;
+  min-height: 4px;
+  border-radius: 99px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.ask-handle:hover > .ask-grip { background: color-mix(in srgb, currentColor 45%, transparent); }
 /* As large as the reader's prose. */
 .ask-title, .ask-context { font-size: 1.07em; line-height: 1.4; }
 .ask-context { padding: 2px 12px 8px 40px; }

@@ -266,6 +266,10 @@ impl Workspace {
                     .preference(reader_ui::READER_VIEW_PREFERENCE)?
                     .and_then(|value| value.as_bool())
                     .unwrap_or(false);
+                let ask_height = store
+                    .preference(asks_ui::CONTEXT_HEIGHT_PREFERENCE)?
+                    .and_then(|value| i32::try_from(value.as_i64()?).ok())
+                    .unwrap_or(asks_ui::DEFAULT_CONTEXT_HEIGHT);
                 let suggest_replies = store
                     .preference(suggestions_ui::SUGGEST_REPLIES_PREFERENCE)?
                     .and_then(|value| value.as_bool())
@@ -425,6 +429,7 @@ impl Workspace {
                     brief,
                     brief_hidden_expanded,
                     reader_view,
+                    ask_height,
                     suggest_replies,
                     queue_view,
                     brief_collapsed_sections,
@@ -463,6 +468,7 @@ impl Workspace {
                     brief,
                     brief_hidden_expanded,
                     reader_view,
+                    ask_height,
                     suggest_replies,
                     queue_view,
                     brief_collapsed_sections,
@@ -507,6 +513,7 @@ impl Workspace {
                     workspace.load_claude_defaults(claude_defaults);
                     workspace.brief_hidden_expanded.set(brief_hidden_expanded);
                     workspace.reader_view.set(reader_view);
+                    workspace.ask_height.set(ask_height);
                     workspace.load_suggest_replies(suggest_replies);
                     let (queue_view, collapsed_groups, auto_advance) = queue_view;
                     workspace.load_queue_view(queue_view, collapsed_groups);
@@ -1795,6 +1802,12 @@ impl Workspace {
             .map_or(terminal_page, |reader| reader.page().clone().upcast());
         let (page, comment_box) =
             self.page_with_comments(&content, &terminal, reader.as_ref(), &id);
+        page.set_vexpand(true);
+        let ask_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let with_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        with_slot.append(&page);
+        with_slot.append(&ask_slot);
+        let page = with_slot.upcast::<gtk::Widget>();
         let (page, suggestions) =
             if crate::providers::AgentProvider::from_kind(record.kind).is_some() {
                 let (page, suggestions) = self.page_with_suggestions(&page, reader.as_ref(), &id);
@@ -1849,6 +1862,7 @@ impl Workspace {
                 control,
                 reader,
                 suggestions,
+                ask_slot,
             },
         );
         self.attach_workspace_session(&id);

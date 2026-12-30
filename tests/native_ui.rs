@@ -9267,6 +9267,310 @@ fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
 
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
+fn an_open_ask_takes_the_place_of_the_message_box_until_it_is_collapsed() {
+    use glib::variant::ToVariant;
+
+    assert_eq!(
+        std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap(),
+        std::env::var("AGTK_TEST_BUS").unwrap()
+    );
+    let mut app = App::maximized();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    app.stop();
+    let store = Store::open(&app.paths.database()).unwrap();
+    for preference in ["sidebarQueueView", "readerView"] {
+        store.set_preference(preference, &json!(true)).unwrap();
+    }
+    drop(store);
+    let logs = app.directory.path().join("claude/projects/demo");
+    std::fs::create_dir_all(&logs).unwrap();
+    let answer = "A part of the answer.\n\n".repeat(40) + "The end of the answer.";
+    std::fs::write(
+        logs.join("asking-1.jsonl"),
+        [
+            json!({"type":"user","uuid":"r1","parentUuid":null,
+                "message":{"role":"user","content":"Hi"}}),
+            json!({"type":"assistant","uuid":"r2","parentUuid":"r1",
+                "message":{"role":"assistant","content":[{"type":"text","text":answer}]}}),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat(),
+    )
+    .unwrap();
+    app.start();
+    let asker = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":app.directory.path(),"name":"asker"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ask = |title: &str| {
+        let set_state = |state: &str| {
+            app.request(
+                "session.set_state",
+                json!({"sessionId":asker,"state":state,"conversationId":"asking-1"}),
+            );
+        };
+        set_state("busy");
+        let ask = app.request(
+            "session.ask_user",
+            json!({
+                "sessionId":asker,"title":title,"about":"Why it **matters**.",
+                "suggestedAnswers":[{"text":"Red","isAdvised":true},{"text":"Blue"}]
+            }),
+        );
+        set_state("ready");
+        ask["askId"].as_str().unwrap().to_owned()
+    };
+
+    let bus = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).unwrap();
+    let destination = "org.gnome.Mutter.RemoteDesktop";
+    let remote = bus
+        .call_sync(
+            Some(destination),
+            "/org/gnome/Mutter/RemoteDesktop",
+            destination,
+            "CreateSession",
+            None,
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    let remote_path = remote.child_value(0).str().unwrap().to_owned();
+    let call = |method: &str, parameters: Option<glib::Variant>| {
+        bus.call_sync(
+            Some(destination),
+            &remote_path,
+            "org.gnome.Mutter.RemoteDesktop.Session",
+            method,
+            parameters.as_ref(),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+            None::<&gio::Cancellable>,
+        )
+        .unwrap();
+    };
+    call("Start", None);
+    let tap = |code: u32| {
+        for down in [true, false] {
+            call("NotifyKeyboardKeycode", Some((code, down).to_variant()));
+        }
+    };
+    let click = |x: f64, y: f64| {
+        call(
+            "NotifyPointerMotionRelative",
+            Some((-10000.0_f64, -10000.0_f64).to_variant()),
+        );
+        call("NotifyPointerMotionRelative", Some((x, y).to_variant()));
+        thread::sleep(Duration::from_millis(100));
+        for down in [true, false] {
+            call("NotifyPointerButton", Some((272_i32, down).to_variant()));
+        }
+    };
+    let node = |id: &str| {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        find_node(&root, id).cloned()
+    };
+    let wait_for = |what: &str, is_right: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !is_right() {
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {}",
+                app.request("app.get_state", json!({}))
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let click_node = |id: &str| {
+        let bounds = node(id).unwrap()["bounds"].clone();
+        let middle = |start: &str, size: &str| {
+            bounds[start].as_f64().unwrap() + bounds[size].as_f64().unwrap() / 2.0
+        };
+        click(middle("x", "width"), middle("y", "height"));
+    };
+    let shows = |id: &str| node(id).is_some_and(|node| node["isVisible"] == true);
+    let has_keyboard = |id: &str| node(id).is_some_and(|node| node["isSelected"] == true);
+    let side = |id: &str, name: &str| node(id).unwrap()["bounds"][name].as_f64().unwrap();
+    let capture = |name: &str| {
+        if let Ok(target) = std::env::var("AGTK_TEST_CAPTURE_DIR") {
+            thread::sleep(Duration::from_millis(400));
+            let capture = app.request("ui.capture", json!({}));
+            let target = std::path::Path::new(&target).join(name);
+            std::fs::copy(capture["path"].as_str().unwrap(), target).unwrap();
+        }
+    };
+    const ESCAPE: u32 = 1;
+    const ENTER: u32 = 28;
+    let type_yes = |id: &str| {
+        for code in [21, 18, 31] {
+            tap(code);
+        }
+        wait_for("the box did not take the keys", &|| {
+            node(id).unwrap()["label"] == "yes"
+        });
+    };
+
+    // The first click in a headless session only activates the window, and its
+    // first key gets lost, so that is a Shift.
+    wait_for("no message box", &|| shows("reader-composer"));
+    click_node("reader-composer");
+    tap(42);
+    wait_for("the message box did not get the keyboard", &|| {
+        has_keyboard("reader-composer")
+    });
+
+    // The ask takes the place of the empty message box, and its keyboard.
+    let first = ask("Which color?");
+    wait_for("the ask is not in the place of the message box", &|| {
+        has_keyboard("ask-answer") && !shows("reader-composer")
+    });
+    capture("ask-open.png");
+
+    // Collapsed, its title stays above the message box.
+    tap(ESCAPE);
+    wait_for("no message box under the title", &|| {
+        has_keyboard("reader-composer") && shows("ask-panel") && !shows("ask-answer")
+    });
+    thread::sleep(Duration::from_millis(300));
+    let title_end = side("ask-panel", "y") + side("ask-panel", "height");
+    assert!(title_end <= side("reader-composer", "y"));
+    assert!(!shows("ask-suggested-1"));
+    capture("ask-collapsed.png");
+
+    // It opens over what the user has begun when they say so, and that waits.
+    type_yes("reader-composer");
+    click_node("ask-fold");
+    wait_for("the ask did not open", &|| {
+        has_keyboard("ask-answer") && !shows("reader-composer")
+    });
+    click_node("ask-fold");
+    wait_for("the message is gone", &|| {
+        has_keyboard("reader-composer") && node("reader-composer").unwrap()["label"] == "yes"
+    });
+
+    // An ask that comes while the user writes does not take the box away.
+    app.request(
+        "session.close_asks",
+        json!({"sessionId":asker,"askIds":[first]}),
+    );
+    wait_for("the panel stayed", &|| !shows("ask-panel"));
+    let second = ask("Which size?");
+    wait_for("no title of the ask", &|| shows("ask-panel"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(has_keyboard("reader-composer") && !shows("ask-answer"));
+
+    // Its row opens it. After the answer, the message is there again.
+    click_node(&format!("ask-row-{asker}/{second}"));
+    wait_for("its row did not open the ask", &|| {
+        has_keyboard("ask-answer") && !shows("reader-composer")
+    });
+    type_yes("ask-answer");
+    tap(ENTER);
+    app.wait_text(&asker, "GOT[yes]");
+    wait_for("the message did not come back", &|| {
+        has_keyboard("reader-composer")
+            && !shows("ask-panel")
+            && node("reader-composer").unwrap()["label"] == "yes"
+    });
+
+    // The terminal has an input of its own, so there the ask goes under it.
+    app.activate_action("toggle-reader");
+    wait_for("the reader stayed", &|| !shows("reader-composer"));
+    let third = ask("Which shape?");
+    wait_for("no ask under the terminal", &|| shows("ask-answer"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(
+        !has_keyboard("ask-answer"),
+        "the terminal lost the keyboard"
+    );
+    capture("ask-terminal.png");
+    app.activate_action("toggle-reader");
+    wait_for("the ask took the place of the message", &|| {
+        has_keyboard("reader-composer") && shows("ask-panel") && !shows("ask-answer")
+    });
+
+    // Its top edge drags the height, up to where the conversation needs its room.
+    let long = "A line of the context.\n\n".repeat(60);
+    app.request(
+        "session.ask_user",
+        json!({"sessionId":asker,"askId":third,"about":long}),
+    );
+    click_node("ask-fold");
+    wait_for("the ask did not open", &|| shows("ask-handle"));
+    thread::sleep(Duration::from_millis(300));
+    let drag = |up: f64| {
+        let x = side("ask-handle", "x") + side("ask-handle", "width") / 2.0;
+        let y = side("ask-handle", "y") + side("ask-handle", "height") / 2.0;
+        for motion in [(-10000.0, -10000.0), (x, y)] {
+            call("NotifyPointerMotionRelative", Some(motion.to_variant()));
+        }
+        thread::sleep(Duration::from_millis(100));
+        call("NotifyPointerButton", Some((272_i32, true).to_variant()));
+        for _ in 0..10 {
+            let step = (0.0_f64, -up / 10.0);
+            call("NotifyPointerMotionRelative", Some(step.to_variant()));
+            thread::sleep(Duration::from_millis(30));
+        }
+        thread::sleep(Duration::from_millis(200));
+        call("NotifyPointerButton", Some((272_i32, false).to_variant()));
+        thread::sleep(Duration::from_millis(200));
+        side("ask-context", "height")
+    };
+    let is_near = |height: f64, expected: f64| (height - expected).abs() <= 3.0;
+    assert_eq!(side("ask-context", "height"), 320.0);
+    let end = side("ask-panel", "y") + side("ask-panel", "height");
+    let higher = drag(100.0);
+    assert!(is_near(higher, 420.0), "{higher}");
+    capture("ask-higher.png");
+    let lower = drag(-200.0);
+    assert!(is_near(lower, 220.0), "{lower}");
+    assert_eq!(
+        side("ask-panel", "y") + side("ask-panel", "height"),
+        end,
+        "the lower edge moved"
+    );
+    let highest = drag(700.0);
+    assert!(
+        highest > 420.0 && side("ask-panel", "y") > 120.0,
+        "{highest}"
+    );
+    capture("ask-highest.png");
+    let kept = drag(-200.0);
+    call("Stop", None);
+    app.stop();
+    app.start();
+    app.request(
+        "session.set_state",
+        json!({"sessionId":asker,"state":"ready"}),
+    );
+    app.request("session.select", json!({"sessionId":asker}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let root = app.request("ui.inspect", json!({}))["root"].clone();
+        let height = find_node(&root, "ask-context").unwrap()["bounds"]["height"].clone();
+        if height == kept {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{height} after a restart, not {kept}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+#[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn an_answer_given_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
     use glib::variant::ToVariant;
 
