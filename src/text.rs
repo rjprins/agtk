@@ -37,6 +37,59 @@ pub(crate) fn strip_control_characters(prompt: &str) -> String {
     )
 }
 
+/// How long the control sequence at the start of `input` is, such as `ESC [ 2 m`.
+pub(crate) fn escape_sequence_len(input: &str) -> usize {
+    input
+        .as_bytes()
+        .iter()
+        .skip(2)
+        .position(|byte| (0x40..=0x7e).contains(byte))
+        .map_or(input.len(), |index| index + 3)
+}
+
+/// The terminal's answers to an agent's queries reach us like typing, such as
+/// `ESC P >|VTE(8401) ESC \` at every startup. They run up to a terminator.
+pub(crate) fn string_sequence_len(input: &str) -> Option<usize> {
+    let body = input
+        .strip_prefix('\u{1b}')?
+        .strip_prefix([']', 'P', 'X', '^', '_'])?;
+    let end = ["\u{1b}\\", "\u{7}"]
+        .into_iter()
+        .filter_map(|end| body.find(end).map(|index| index + end.len()))
+        .min()
+        .unwrap_or(body.len());
+    Some(input.len() - body.len() + end)
+}
+
+/// Removes the sequences that give text color in a terminal or move its cursor.
+/// Elsewhere they show as boxes with numbers.
+pub(crate) fn strip_escape_sequences(text: &str) -> String {
+    const ESCAPE: char = '\u{1b}';
+    let mut kept = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(ESCAPE) {
+        kept.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let len = if rest.starts_with("\u{1b}[") {
+            escape_sequence_len(rest)
+        } else if let Some(len) = string_sequence_len(rest) {
+            // One without an end would take the rest of the text along.
+            let has_end = rest[..len].ends_with(['\u{7}', '\\']);
+            if has_end { len } else { 1 }
+        } else {
+            // Such as `ESC ( B`, which picks a character set.
+            let between = rest[1..]
+                .bytes()
+                .take_while(|byte| (0x20..=0x2f).contains(byte));
+            let end = 1 + between.count();
+            end + rest[end..].chars().next().map_or(0, char::len_utf8)
+        };
+        rest = &rest[len..];
+    }
+    kept.push_str(rest);
+    kept
+}
+
 /// Removes the `<pasted_content id="…">` markers Claude Code logs around pasted
 /// text, keeping the text. Only a pair with the same id counts, so a marker
 /// that is itself part of a prompt stays.
@@ -165,7 +218,9 @@ fn hex(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{html_to_text, percent_decode, truncate_chars, unwrap_pasted_content};
+    use super::{
+        html_to_text, percent_decode, strip_escape_sequences, truncate_chars, unwrap_pasted_content,
+    };
 
     #[test]
     fn html_becomes_a_line_per_paragraph_and_list_item() {
@@ -177,6 +232,23 @@ mod tests {
         );
         assert_eq!(html_to_text("Plain a < b"), "Plain a < b");
         assert_eq!(html_to_text(""), "");
+    }
+
+    #[test]
+    fn terminal_colors_are_left_out_of_text() {
+        let strip = strip_escape_sequences;
+        assert_eq!(
+            strip("\u{1b}[2mCompacted (ctrl+x o)\u{1b}[22m"),
+            "Compacted (ctrl+x o)"
+        );
+        assert_eq!(strip("a\u{1b}[1;38;5;12mé\u{1b}(B\u{1b}[m\nb"), "aé\nb");
+        let link = "\u{1b}]8;;https://example.org\u{1b}\\here\u{1b}]8;;\u{7}!";
+        assert_eq!(strip(link), "here!");
+        // What is cut off or no sequence at all takes no text along.
+        assert_eq!(strip("\u{1b}]8;;https"), "]8;;https");
+        assert_eq!(strip("end\u{1b}"), "end");
+        assert_eq!(strip("end\u{1b}["), "end");
+        assert_eq!(strip("[2m stays"), "[2m stays");
     }
 
     #[test]

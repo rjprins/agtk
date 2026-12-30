@@ -12,7 +12,7 @@ use base64::Engine;
 use serde_json::Value;
 
 use crate::agent_hooks::is_report_request;
-use crate::text::{truncate_chars, unescape_xml, unwrap_pasted_content};
+use crate::text::{strip_escape_sequences, truncate_chars, unescape_xml, unwrap_pasted_content};
 
 const MAX_NOTICE_CHARS: usize = 200;
 
@@ -439,7 +439,7 @@ fn user_parts(value: &Value) -> Vec<Part> {
             Some("tool_result") => {
                 let id = string(block, "tool_use_id");
                 let result = ToolResult {
-                    text: result_text(block.get("content")),
+                    text: strip_escape_sequences(&result_text(block.get("content"))),
                     is_error: block.get("is_error").and_then(Value::as_bool) == Some(true),
                 };
                 parts.push(Part::ToolResult { id, result });
@@ -478,6 +478,7 @@ fn prompt_parts(text: &str, images: Vec<Image>) -> Vec<Part> {
     if let Some(output) =
         tag(text, "local-command-stdout").or_else(|| tag(text, "local-command-stderr"))
     {
+        let output = strip_escape_sequences(output);
         let output = output.trim();
         return if output.is_empty() {
             Vec::new()
@@ -831,7 +832,7 @@ mod tests {
             user(
                 "4",
                 Some("3"),
-                json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a\nb"}]),
+                json!([{"type": "tool_result", "tool_use_id": "t1", "content": "a\n\u{1b}[31mb\u{1b}[0m"}]),
             ),
             assistant("5", "4", json!({"type": "text", "text": "Done."})),
             json!({"type": "system", "subtype": "turn_duration", "durationMs": 1200, "uuid": "6", "parentUuid": "5"}),
@@ -929,7 +930,9 @@ mod tests {
             user(
                 "2",
                 Some("1"),
-                json!("<local-command-stdout>Set model to opus</local-command-stdout>"),
+                json!(
+                    "<local-command-stdout>\u{1b}[2mSet model to opus\u{1b}[22m</local-command-stdout>"
+                ),
             ),
             user(
                 "3",

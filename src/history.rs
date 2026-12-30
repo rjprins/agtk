@@ -1,3 +1,5 @@
+use crate::text::{escape_sequence_len, string_sequence_len};
+
 const MAX_INPUT_CHARS: usize = 512;
 /// Pasted prompts can be huge; agtk only needs enough to recognise them.
 const MAX_PROMPT_CHARS: usize = 2_000;
@@ -81,27 +83,4 @@ impl InputTracker {
         }
         submitted
     }
-}
-
-fn escape_sequence_len(input: &str) -> usize {
-    input
-        .as_bytes()
-        .iter()
-        .skip(2)
-        .position(|byte| (0x40..=0x7e).contains(byte))
-        .map_or(input.len(), |index| index + 3)
-}
-
-/// The terminal's answers to an agent's queries reach us like typing, such as
-/// `ESC P >|VTE(8401) ESC \` at every startup. They run up to a terminator.
-fn string_sequence_len(input: &str) -> Option<usize> {
-    let body = input
-        .strip_prefix('\u{1b}')?
-        .strip_prefix([']', 'P', 'X', '^', '_'])?;
-    let end = ["\u{1b}\\", "\u{7}"]
-        .into_iter()
-        .filter_map(|end| body.find(end).map(|index| index + end.len()))
-        .min()
-        .unwrap_or(body.len());
-    Some(input.len() - body.len() + end)
 }
