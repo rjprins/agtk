@@ -16,7 +16,7 @@ pub(super) struct QueuePlace {
     pub(super) group: QueueGroup,
     /// Since when the session waits there; the queue sorts on it.
     pub(super) since: u64,
-    /// In Finished: the user has read its last turn, so it is below the rest.
+    /// In Nothing to Do: the user has read its last turn, so it is below the rest.
     is_read: bool,
     /// Only its asks put the session there, and their rows stand for it.
     by_asks: bool,
@@ -33,7 +33,7 @@ impl QueuePlace {
         Self {
             group,
             since: queue_since(record, facts),
-            is_read: group == QueueGroup::Finished && is_read(record, facts),
+            is_read: group == QueueGroup::NothingToDo && is_read(record, facts),
             by_asks,
             asks: asks_ui::user_asks(record, facts).count(),
             leaving: None,
@@ -72,7 +72,7 @@ impl QueuePlace {
     /// read ones until they go on to another, so its row does not move while they
     /// read it.
     fn while_shown(self, target: Self) -> Option<Self> {
-        (self.group == QueueGroup::Finished && !self.is_read && target.is_read).then_some(self)
+        (self.group == QueueGroup::NothingToDo && !self.is_read && target.is_read).then_some(self)
     }
 
     /// The Queue view's order: by group, what is read below what is not, then the
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn an_unread_session_keeps_its_place_while_the_user_looks_at_it() {
-        let unread = place(QueueGroup::Finished, 100);
+        let unread = place(QueueGroup::NothingToDo, 100);
         let read = QueuePlace {
             is_read: true,
             ..unread

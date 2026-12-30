@@ -33,7 +33,7 @@ pub(super) enum QueueGroup {
     YourTurn,
     /// Agents without work that need nothing: first those whose last turn the
     /// user has not read yet.
-    Finished,
+    NothingToDo,
     /// Sessions the user keeps going, such as an assistant: never finished.
     AlwaysOn,
     /// Agents at work.
@@ -48,7 +48,7 @@ pub(super) enum QueueGroup {
 impl QueueGroup {
     pub(super) const ALL: [Self; 7] = [
         Self::YourTurn,
-        Self::Finished,
+        Self::NothingToDo,
         Self::AlwaysOn,
         Self::Working,
         Self::WaitingOnOthers,
@@ -111,7 +111,7 @@ impl QueueGroup {
         } else if !facts.reports_to_manager() && facts.pr.is_some_and(|pr| pr.need.is_some()) {
             Self::YourTurn
         } else {
-            Self::Finished
+            Self::NothingToDo
         }
     }
 
@@ -119,7 +119,7 @@ impl QueueGroup {
     pub(super) const fn follows_agent(self) -> bool {
         matches!(
             self,
-            Self::YourTurn | Self::Working | Self::WaitingOnOthers | Self::Finished
+            Self::YourTurn | Self::Working | Self::WaitingOnOthers | Self::NothingToDo
         )
     }
 
@@ -133,13 +133,13 @@ impl QueueGroup {
     const fn gives_drags(self) -> bool {
         matches!(
             self,
-            Self::YourTurn | Self::WaitingOnOthers | Self::Finished
+            Self::YourTurn | Self::WaitingOnOthers | Self::NothingToDo
         )
     }
 
     /// A count asks for attention, which finished turns do not need.
     const fn shows_count(self) -> bool {
-        !matches!(self, Self::Finished)
+        !matches!(self, Self::NothingToDo)
     }
 
     pub(super) const fn name(self) -> &'static str {
@@ -148,7 +148,7 @@ impl QueueGroup {
             Self::YourTurn => "your-turn",
             Self::Working => "working",
             Self::WaitingOnOthers => "waiting-on-others",
-            Self::Finished => "finished",
+            Self::NothingToDo => "nothing-to-do",
             Self::Terminals => "terminals",
             Self::Parked => "parked",
         }
@@ -164,7 +164,7 @@ impl QueueGroup {
             Self::YourTurn => "Your Turn",
             Self::Working => "Working",
             Self::WaitingOnOthers => "Waiting on Others",
-            Self::Finished => "Finished",
+            Self::NothingToDo => "Nothing to Do",
             Self::Terminals => "Terminals",
             Self::Parked => "Parked",
         }
@@ -174,7 +174,7 @@ impl QueueGroup {
     const fn shows_age(self) -> bool {
         matches!(
             self,
-            Self::YourTurn | Self::WaitingOnOthers | Self::Finished | Self::Parked
+            Self::YourTurn | Self::WaitingOnOthers | Self::NothingToDo | Self::Parked
         )
     }
 }
@@ -524,7 +524,7 @@ pub(super) fn queue_since(record: &SessionRecord, facts: QueueFacts) -> u64 {
         };
     }
     match QueueGroup::of(record, facts) {
-        QueueGroup::YourTurn | QueueGroup::WaitingOnOthers | QueueGroup::Finished => {
+        QueueGroup::YourTurn | QueueGroup::WaitingOnOthers | QueueGroup::NothingToDo => {
             // A mark starts the wait where the move was handed over.
             match standing_mark(record, facts) {
                 Some(mark) => mark.at,
@@ -553,7 +553,7 @@ fn next_rank(record: &SessionRecord, facts: QueueFacts) -> Option<(QueueGroup, u
         return Some((QueueGroup::YourTurn, ask.at));
     }
     let group = QueueGroup::of(record, facts);
-    let is_unread = group == QueueGroup::Finished && !is_read(record, facts);
+    let is_unread = group == QueueGroup::NothingToDo && !is_read(record, facts);
     (group == QueueGroup::YourTurn || is_unread).then(|| (group, queue_since(record, facts)))
 }
 
@@ -1391,7 +1391,7 @@ impl Workspace {
             QueueGroup::WaitingOnOthers => {
                 format!("{fold_hint}\nDrag a session here while you wait on someone else")
             }
-            QueueGroup::Finished => {
+            QueueGroup::NothingToDo => {
                 format!("{fold_hint}\nNothing here waits for you: what you have not read is on top")
             }
             _ => fold_hint.to_owned(),
@@ -1927,7 +1927,7 @@ mod tests {
         for state in [SessionState::Ready, SessionState::Idle] {
             assert_eq!(
                 QueueGroup::of(&agent("a", state), NONE),
-                QueueGroup::Finished
+                QueueGroup::NothingToDo
             );
         }
         assert_eq!(
@@ -1989,7 +1989,7 @@ mod tests {
             ..NONE
         };
         let ready = agent("a", SessionState::Ready);
-        assert_eq!(QueueGroup::of(&ready, managed), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&ready, managed), QueueGroup::NothingToDo);
         assert_eq!(next_rank(&ready, managed), None);
         let asks = asking(SessionState::Ready);
         assert_eq!(QueueGroup::of(&asks, managed), QueueGroup::WaitingOnOthers);
@@ -1999,7 +1999,7 @@ mod tests {
             is_followed: false,
             ..managed
         };
-        assert_eq!(QueueGroup::of(&ready, unheard), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&ready, unheard), QueueGroup::NothingToDo);
         assert!(next_rank(&ready, unheard).is_some());
         assert!(queue_rank(&ready, unheard) < queue_rank(&ready, managed));
         // Only the user can allow something.
@@ -2016,7 +2016,7 @@ mod tests {
         ranks.sort();
         assert_eq!(
             ranks,
-            [(QueueGroup::YourTurn, 50), (QueueGroup::Finished, 10)]
+            [(QueueGroup::YourTurn, 50), (QueueGroup::NothingToDo, 10)]
         );
         assert_eq!(next_rank(&agent("a", SessionState::Idle), NONE), None);
     }
@@ -2027,7 +2027,7 @@ mod tests {
         assistant.waiting_since = Some(100);
         assert_eq!(
             next_rank(&assistant, NONE),
-            Some((QueueGroup::Finished, 100))
+            Some((QueueGroup::NothingToDo, 100))
         );
         assistant.always_on = true;
         for state in [SessionState::Ready, SessionState::Busy, SessionState::Idle] {
@@ -2129,7 +2129,7 @@ mod tests {
         assert_eq!(QueueGroup::of(&seen, pr), QueueGroup::WaitingOnOthers);
         // A new turn is the user's to read first, and a permission theirs to give.
         let new_turn = agent("a", SessionState::Ready);
-        assert_eq!(QueueGroup::of(&new_turn, pr), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&new_turn, pr), QueueGroup::NothingToDo);
         let asks = agent("a", SessionState::Waiting);
         assert_eq!(QueueGroup::of(&asks, pr), QueueGroup::YourTurn);
         // It waits since the PR's last review activity, when that came later.
@@ -2166,13 +2166,13 @@ mod tests {
         );
         // A draft is still the agent's, and a merged one needs nothing.
         for pr in [PrTurn::of(&draft, false), PrTurn::of(&merged, false)] {
-            assert_eq!(QueueGroup::of(&seen, with_pr(pr)), QueueGroup::Finished);
+            assert_eq!(QueueGroup::of(&seen, with_pr(pr)), QueueGroup::NothingToDo);
         }
         // Someone else's PR is not the user's to wait on, nor does it set their wait.
         let mut theirs = own_pr(&[]);
         theirs.is_own_author = false;
         let theirs = with_pr(PrTurn::of(&theirs, false));
-        assert_eq!(QueueGroup::of(&seen, theirs), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&seen, theirs), QueueGroup::NothingToDo);
         let mut early = agent("a", SessionState::Idle);
         early.waiting_since = Some(200);
         assert_eq!(queue_since(&early, theirs), 200);
@@ -2264,7 +2264,7 @@ mod tests {
         assert_eq!(queue_since(&lead, facts), 100);
         // A new turn of its own is the user's to read first.
         let fresh = agent("lead", SessionState::Ready);
-        assert_eq!(QueueGroup::of(&fresh, facts), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&fresh, facts), QueueGroup::NothingToDo);
         // Asking for permission is still work the lead waits on.
         let mut asks = agent("review", SessionState::Waiting);
         asks.started_by = Some("lead".to_owned());
@@ -2281,7 +2281,7 @@ mod tests {
         facts.add_started(&review, false);
         let mut lead = agent("lead", SessionState::Idle);
         lead.waiting_since = Some(100);
-        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::Finished);
+        assert_eq!(QueueGroup::of(&lead, facts), QueueGroup::NothingToDo);
         // A shell it opened, or a parked agent, is no work it waits on.
         let shell = SessionRecord::discovered("s", PathBuf::from("/unused"));
         let mut parked = agent("p", SessionState::Busy);
