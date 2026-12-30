@@ -21,6 +21,7 @@ pub use protocol::{
     UiSurface, WorktreeCreateParams, WorktreeListParams, WorktreeReapParams, control_timeout,
     decode_request, decode_response, encode_request, encode_response, one_line,
 };
+pub(crate) use server::bind_private_socket;
 pub use server::{ControlServer, PendingRequest};
 pub use state::{
     AppState, AppearanceSummary, AskSummary, AttentionSummary, Bounds, CaptureResult, FocusSummary,

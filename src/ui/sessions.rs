@@ -290,6 +290,7 @@ impl Workspace {
                     ),
                     saved_flag(queue_ui::AUTO_ADVANCE_PREFERENCE)?,
                 );
+                let phone_access = saved_flag(phone_ui::PHONE_PREFERENCE)?;
                 let brief_collapsed_sections = store.preference_or_default::<BTreeSet<String>>(
                     brief_ui::COLLAPSED_SECTIONS_PREFERENCE,
                 )?;
@@ -431,6 +432,7 @@ impl Workspace {
                     reader_view,
                     ask_height,
                     suggest_replies,
+                    phone_access,
                     queue_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
@@ -470,6 +472,7 @@ impl Workspace {
                     reader_view,
                     ask_height,
                     suggest_replies,
+                    phone_access,
                     queue_view,
                     brief_collapsed_sections,
                     changes_sidebar_open,
@@ -612,6 +615,7 @@ impl Workspace {
                     workspace.menus.enable_surfaces();
                     workspace.launch_button.set_sensitive(true);
                     workspace.start_control_server();
+                    workspace.load_phone_access(phone_access);
                     if workspace.sessions.borrow().is_empty()
                         && workspace.paths.name().as_str() == "default"
                     {

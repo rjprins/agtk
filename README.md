@@ -60,6 +60,10 @@ If you want to use it, fork it and make it yours. When agtk starts with nothing 
 
 ![The reader view of a Claude session](docs/screenshots/reader.png)
 
+### Go on from your phone
+
+- Open the queue on your phone over Tailscale: answer what agents ask, read what Claude wrote and send it a message. It is off until you turn it on. See [On your phone](#on-your-phone).
+
 ### Keep an assistant in view
 
 - Pin one session, such as your assistant, to the right sidebar. It stays in view next to any session you work in. See [Pinned session](#pinned-session).
@@ -322,6 +326,23 @@ When Claude or Codex finishes, agtk can offer two short replies to its last mess
 - They are best when the agent ends with a question. Otherwise they are a guess at a next step, so read before you click.
 - When the agent's last message reads like finished work, the row also shows Looks done, with a Close button. That is a guess by the same model, and it is wrong now and then: read the message before you close. It never moves or closes a session. It does not show after a question, yours or the agent's, or in a session that waits on others or is Always On. An agent that reports it shows Done instead, also without Ollama; see [Queue and parking](#queue-and-parking).
 - To turn them off, use Suggest Replies in Preferences, under Appearance.
+
+### On your phone
+
+agtk has a page for your phone with the queue, the conversation of a Claude session and the panel of its [asks](#asks). It needs [Tailscale](https://tailscale.com) on this computer and on your phone, with the same account.
+
+1. Turn on Phone Access in Preferences, under Phone.
+2. Run the command shown there once, such as `tailscale serve --bg unix:/run/user/1000/agtk/default/web.sock`. Tailscale keeps it across restarts. The first time it can ask you to turn on HTTPS for your tailnet.
+3. Open the address shown there on your phone. Add the page to your home screen to open it as an app.
+
+- The queue has the same groups as on the computer. A shelved project is left out. What [focus mode](#focus-mode) hides is there, as that is for one window.
+- Answer an ask with a suggested answer, your own words, or both. The page then goes on to the next ask. What the windows on your computer show stays as it is. An agent that has stopped starts again for your answer.
+- Reading a finished turn on the phone counts as reading it.
+- Sessions other than Claude show the screen of their terminal instead of a conversation.
+- When an agent shows a dialog in its terminal, such as for a permission, the page shows that screen. Make the choice on the computer. The comments of a PR review are also decided on the computer.
+- Your computer has to be awake and agtk has to run. The page does not send notifications.
+
+agtk opens no network port: the page is on a Unix socket that only you and root can open, and Tailscale passes your phone's requests on. agtk answers only the Tailscale account that this computer is signed in with. Whoever has that account can give your agents work, so do not put this socket behind Tailscale Funnel or another proxy.
 
 ### Pinned session
 
@@ -644,7 +665,7 @@ From a shell, run `agtkctl brief` to read the brief, or `agtkctl brief post --js
 
 Account quota uses `curl`, when installed, to read Claude and Codex usage once a minute using their existing local sign-ins. Credentials are sent only to the matching provider's HTTPS usage endpoint and are never stored by agtk or included in process arguments. To graph the week, agtk keeps the weekly percentages it reads, for two weeks, in its local database. Expired sign-ins and unavailable quota are shown in the account details; agtk does not refresh credentials. Pull requests and the tickets on the board go through the Azure CLI, and a PR review fetches the branch with `git fetch`. Go to definition starts a language server in the worktree on the first lookup, and stops it after ten minutes without lookups. For TypeScript it uses the project's own TypeScript from `node_modules` when there is one, so it runs that code. Building agtk downloads the crates in `Cargo.lock` and the npm packages in `viewer/package-lock.json`, without running their install scripts.
 
-To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, or `AGTK_AZURE_BIN`.
+To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, `AGTK_AZURE_BIN`, or `AGTK_TAILSCALE_BIN`.
 
 ## Development
 

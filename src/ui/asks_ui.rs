@@ -14,6 +14,7 @@ use crate::ask::{self, Ask, AskChange, open_asks, unanswered};
 use crate::control::{AskSummary, SessionAskUserParams, SessionCloseAsksParams};
 use crate::persist::now_millis;
 use crate::providers::AgentProvider;
+use crate::web;
 
 mod review;
 
@@ -106,6 +107,27 @@ fn target_of(session: &str, ask: &str) -> String {
 fn parse_target(target: &str) -> Option<AskKey> {
     let (session, ask) = target.split_once('/')?;
     Some((session.to_owned(), ask.to_owned()))
+}
+
+/// How an answer gets to the agent that asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Handover {
+    Now,
+    /// It shows something that would take the answer for a choice.
+    Later,
+    /// It has stopped, and starts again for the answer.
+    AfterStart,
+}
+
+impl Handover {
+    /// What to tell the user when the agent does not have the answer yet.
+    fn note(self, name: &str) -> Option<String> {
+        match self {
+            Self::Now => None,
+            Self::Later => Some(format!("{name} gets your answer as soon as it can take it")),
+            Self::AfterStart => Some(format!("Starting {name} again to give it your answer")),
+        }
+    }
 }
 
 const ROW_PREFIX: &str = "ask:";
@@ -778,27 +800,65 @@ impl Workspace {
         self.answer_ask(session, ask_id, &answer);
     }
 
-    /// Sends the user's answer to the agent that asked, and goes on to the next
-    /// ask. An agent that cannot take it now gets it later, and one that has
-    /// stopped starts again for it. What the user says about a review settles
-    /// nothing, so that one stays.
-    fn answer_ask(&self, id: &str, ask_id: &str, text: &str) {
-        let target = self.sessions.borrow().get(id).map(|session| {
-            let record = session.record.clone();
-            (record, takes_answer(session))
-        });
-        let Some((mut record, takes_it)) = target else {
+    /// How the agent can get an answer to its ask now, or why it cannot.
+    fn handover_to(&self, id: &str) -> Result<Handover, &'static str> {
+        let sessions = self.sessions.borrow();
+        let session = sessions.get(id).ok_or("This session is gone")?;
+        let record = &session.record;
+        if takes_answer(session) {
+            Ok(Handover::Now)
+        } else if record.state != SessionState::Exited {
+            Ok(Handover::Later)
+        } else if record.conversation_id.is_some()
+            && AgentProvider::from_kind(record.kind).is_some()
+        {
+            Ok(Handover::AfterStart)
+        } else {
+            Err("This agent has stopped, and agtk cannot start it again")
+        }
+    }
+
+    /// Sends the user's answer to the agent that asked, or keeps it until the
+    /// agent can take it. One that has stopped is for the caller to start.
+    fn hand_over(&self, id: &str, ask_id: &str, text: &str, handover: Handover) {
+        self.asks.panel.drafts.borrow_mut().remove(ask_id);
+        if handover == Handover::Now {
+            self.send_answer(id, ask_id, text);
+            return;
+        }
+        let Some(mut record) = self.record_of(id) else {
             return;
         };
         let Some(ask) = record.asks.iter_mut().find(|ask| ask.id == ask_id) else {
             return;
         };
         let is_review = ask.review.is_some();
+        ask.answer = Some(match ask.answer.take().filter(|_| is_review) {
+            Some(earlier) => format!("{earlier}\n\n{text}"),
+            None => text.to_owned(),
+        });
+        self.save_turn(record);
+    }
+
+    /// Hands the answer from the panel over, and goes on to the next ask. An
+    /// agent that cannot take it now gets it later, and one that has stopped
+    /// starts again for it. What the user says about a review settles nothing,
+    /// so that one stays.
+    fn answer_ask(&self, id: &str, ask_id: &str, text: &str) {
+        let Some((record, ask)) = self.find_ask(id, ask_id) else {
+            return;
+        };
+        let handover = match self.handover_to(id) {
+            Ok(handover) => handover,
+            Err(reason) => return self.show_error(reason),
+        };
+        let is_review = ask.review.is_some();
         // Before the answer, which takes this one out of the list.
-        let next = (!is_review).then(|| self.ask_after(id, ask_id)).flatten();
-        if takes_it {
-            self.asks.panel.drafts.borrow_mut().remove(ask_id);
-            self.send_answer(id, ask_id, text);
+        let next = (!is_review)
+            .then(|| self.next_panel_ask(id, ask_id))
+            .flatten();
+        self.hand_over(id, ask_id, text, handover);
+        if handover == Handover::Now {
             match next {
                 Some((session, ask_id)) => self.show_ask(&session, &ask_id),
                 None if is_review => self.refresh_ask_panel(),
@@ -806,20 +866,7 @@ impl Workspace {
             }
             return;
         }
-        let has_stopped = record.state == SessionState::Exited;
-        let can_start =
-            record.conversation_id.is_some() && AgentProvider::from_kind(record.kind).is_some();
-        if has_stopped && !can_start {
-            self.show_error("This agent has stopped, and agtk cannot start it again");
-            return;
-        }
-        ask.answer = Some(match ask.answer.take().filter(|_| is_review) {
-            Some(earlier) => format!("{earlier}\n\n{text}"),
-            None => text.to_owned(),
-        });
-        let name = record.name.clone();
-        self.save_turn(record);
-        self.asks.panel.drafts.borrow_mut().remove(ask_id);
+        let has_stopped = handover == Handover::AfterStart;
         // The other asks of a stopped session move on with it.
         let next = next.filter(|(session, _)| !has_stopped || session != id);
         if has_stopped {
@@ -834,27 +881,84 @@ impl Workspace {
         if has_stopped {
             self.resume_in_its_row(id, stays);
         }
-        self.overlay.add_toast(plain_toast(&if has_stopped {
-            format!("Starting {name} again to give it your answer")
-        } else {
-            format!("{name} gets your answer as soon as it can take it")
-        }));
+        if let Some(note) = handover.note(&record.name) {
+            self.overlay.add_toast(plain_toast(&note));
+        }
     }
 
-    /// The ask to go to once this one has its answer. The pinned session has no
-    /// panel for its asks.
-    fn ask_after(&self, id: &str, ask_id: &str) -> Option<AskKey> {
+    /// Hands over an answer that the user gave on the phone. What this window
+    /// shows stays as it is.
+    pub(super) fn answer_from_phone(
+        &self,
+        id: &str,
+        ask_id: &str,
+        picked: Option<&str>,
+        text: &str,
+    ) -> Result<web::Answered, web::Refusal> {
+        let because = |reason: &str| web::Refusal::Because(reason.to_owned());
+        let (record, ask) = self.find_ask(id, ask_id).ok_or(web::Refusal::Gone)?;
+        // An answer that its agent never got can be given again.
+        let is_answered = ask.answer.is_some() && record.state != SessionState::Exited;
+        if !ask.is_open() || is_answered {
+            return Err(because("This has an answer already"));
+        }
+        if ask.review.is_some() {
+            return Err(because("Decide on review comments on the computer"));
+        }
+        let answer = match picked {
+            Some(picked) => {
+                let is_offered = ask.context.answers().iter().any(|own| own.text == picked);
+                if !is_offered {
+                    return Err(because("The agent changed its question. Read it again."));
+                }
+                ask.picked_answer(picked, text)
+            }
+            None if text.trim().is_empty() => return Err(because("This answer is empty")),
+            None => text.trim().to_owned(),
+        };
+        let handover = self.handover_to(id).map_err(because)?;
+        let has_stopped = handover == Handover::AfterStart;
+        let next = self.ask_after(id, ask_id, |record, ask| {
+            // The other asks of a stopped session move on with it.
+            !self.record_is_shelved(record)
+                && ask.review.is_none()
+                && !(has_stopped && record.id == id)
+        });
+        self.hand_over(id, ask_id, &answer, handover);
+        self.refresh_asks_of(id);
+        if has_stopped {
+            self.resume_in_its_row(id, false);
+        }
+        Ok(web::Answered {
+            note: handover.note(&record.name),
+            next: next.map(|(session, ask)| web::AskPlace { session, ask }),
+        })
+    }
+
+    /// The ask that the panel goes on to once this one has its answer. The pinned
+    /// session has no panel for its asks.
+    fn next_panel_ask(&self, id: &str, ask_id: &str) -> Option<AskKey> {
+        self.ask_after(id, ask_id, |record, _| {
+            !self.hides(&record.id) && !self.is_pinned(&record.id)
+        })
+    }
+
+    /// The ask to go to once this one has its answer, of those that count.
+    fn ask_after(
+        &self,
+        id: &str,
+        ask_id: &str,
+        counts: impl Fn(&SessionRecord, &Ask) -> bool,
+    ) -> Option<AskKey> {
         let facts = self.queue_facts();
         let mut asks = Vec::new();
         for session in self.sessions.borrow().values() {
             let record = &session.record;
-            if self.hides(&record.id) || self.is_pinned(&record.id) {
-                continue;
-            }
             let facts = facts.get(&record.id).copied().unwrap_or_default();
             // One with an answer only waits for its agent to start.
-            for ask in
-                user_asks(record, facts).filter(|ask| ask.answer.is_none() || ask.review.is_some())
+            for ask in user_asks(record, facts)
+                .filter(|ask| ask.answer.is_none() || ask.review.is_some())
+                .filter(|ask| counts(record, ask))
             {
                 let key = (record.id.clone(), ask.id.clone());
                 asks.push((ask.at, record.position, key));
@@ -1733,7 +1837,10 @@ fn next_ask<'a>(asks: &'a [AskKey], answered: &AskKey) -> Option<&'a AskKey> {
 
 /// What the panel goes through: also what is put off or for a manager, as the
 /// user went to the session to see how it stands.
-fn panel_asks(record: &SessionRecord, facts: QueueFacts) -> impl Iterator<Item = &Ask> + '_ {
+pub(super) fn panel_asks(
+    record: &SessionRecord,
+    facts: QueueFacts,
+) -> impl Iterator<Item = &Ask> + '_ {
     let is_first = move |ask: &&Ask| !is_for_manager(ask, facts) && !ask.is_put_off(facts.now);
     asked(record)
         .filter(is_first)
@@ -1741,7 +1848,7 @@ fn panel_asks(record: &SessionRecord, facts: QueueFacts) -> impl Iterator<Item =
 }
 
 /// The project and the agent, under the title of an ask.
-fn ask_caption(record: &SessionRecord) -> String {
+pub(super) fn ask_caption(record: &SessionRecord) -> String {
     let project = record
         .project_root
         .as_deref()

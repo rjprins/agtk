@@ -99,6 +99,11 @@ impl InstancePaths {
         self.runtime_dir.join("control.sock")
     }
 
+    /// Where agtk serves the page for the phone.
+    pub fn web_socket(&self) -> PathBuf {
+        self.runtime_dir.join("web.sock")
+    }
+
     pub fn sessions_dir(&self) -> PathBuf {
         self.runtime_dir.join("sessions")
     }

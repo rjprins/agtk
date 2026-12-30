@@ -748,7 +748,9 @@ impl Workspace {
         // Before it closes, which takes this one out of the list. Not when the
         // user has gone elsewhere since they clicked.
         let is_in_view = self.asks.drawn_key() == Some((id.to_owned(), ask_id.to_owned()));
-        let next = is_in_view.then(|| self.ask_after(id, ask_id)).flatten();
+        let next = is_in_view
+            .then(|| self.next_panel_ask(id, ask_id))
+            .flatten();
         ask::close(&mut record.asks, &[ask_id.to_owned()], now_millis());
         self.save_turn(record);
         self.refresh_asks_of(id);

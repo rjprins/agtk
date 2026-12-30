@@ -577,6 +577,8 @@ pub enum UiSurface {
     Focus,
     /// The selected Claude session's reader view.
     Reader,
+    /// The page in Preferences that lets the user's phone in.
+    Phone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

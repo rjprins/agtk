@@ -284,7 +284,7 @@ impl Workspace {
             && self.window.is_active()
     }
 
-    fn mark_viewed(&self, id: &str) {
+    pub(super) fn mark_viewed(&self, id: &str) {
         let is_ready = self
             .sessions
             .borrow()

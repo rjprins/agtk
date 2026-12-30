@@ -21,6 +21,7 @@ regex = "1"
 memchr = "2"
 webkit6 = "=0.6.1"
 pulldown-cmark = { version = "0.13", default-features = false }
+tiny_http = { version = "0.12", default-features = false }
 
 [dependencies.adw]
 package = "libadwaita"

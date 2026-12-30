@@ -1,0 +1,9 @@
+{
+  "name": "agtk",
+  "short_name": "agtk",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1d1d20",
+  "theme_color": "#1d1d20",
+  "icons": [{ "src": "/icon.png", "sizes": "512x512", "type": "image/png" }]
+}

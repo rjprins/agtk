@@ -41,14 +41,7 @@ pub struct ControlServer {
 
 impl ControlServer {
     pub fn bind(socket_path: &Path) -> io::Result<(Self, Receiver<PendingRequest>)> {
-        let parent = socket_path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "control socket has no parent")
-        })?;
-        ensure_private_dir(parent)?;
-        prepare_socket_path(socket_path)?;
-
-        let listener = UnixListener::bind(socket_path)?;
-        fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+        let listener = bind_private_socket(socket_path)?;
         listener.set_nonblocking(true)?;
 
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -67,11 +60,24 @@ impl ControlServer {
     }
 }
 
+/// Listens on a socket that only this user, and root, can connect to. One that an
+/// earlier agtk left behind makes way.
+pub(crate) fn bind_private_socket(socket_path: &Path) -> io::Result<UnixListener> {
+    let parent = socket_path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "socket has no parent"))?;
+    ensure_private_dir(parent)?;
+    prepare_socket_path(socket_path)?;
+    let listener = UnixListener::bind(socket_path)?;
+    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
 fn prepare_socket_path(socket_path: &Path) -> io::Result<()> {
     match UnixStream::connect(socket_path) {
         Ok(_) => Err(io::Error::new(
             io::ErrorKind::AddrInUse,
-            "another control server is already listening",
+            "another agtk is already listening",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
@@ -80,7 +86,7 @@ fn prepare_socket_path(socket_path: &Path) -> io::Result<()> {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                 Ok(_) => Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
-                    "control socket path exists and is not a Unix socket",
+                    "the socket path exists and is not a Unix socket",
                 )),
                 Err(error) => Err(error),
             }

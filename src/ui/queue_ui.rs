@@ -138,7 +138,7 @@ impl QueueGroup {
     }
 
     /// A count asks for attention, which finished turns do not need.
-    const fn shows_count(self) -> bool {
+    pub(super) const fn shows_count(self) -> bool {
         !matches!(self, Self::NothingToDo)
     }
 
@@ -171,7 +171,7 @@ impl QueueGroup {
     }
 
     /// Whether its rows show how long they have waited.
-    const fn shows_age(self) -> bool {
+    pub(super) const fn shows_age(self) -> bool {
         matches!(
             self,
             Self::YourTurn | Self::WaitingOnOthers | Self::NothingToDo | Self::Parked
@@ -605,6 +605,26 @@ fn your_turn_reason(record: &SessionRecord, facts: QueueFacts) -> Option<String>
     Some(crate::text::capitalized(&need))
 }
 
+/// Under the caption of a row in the queue: what the agent asks, or what it
+/// waits for.
+pub(super) fn row_reason(
+    record: &SessionRecord,
+    group: QueueGroup,
+    facts: QueueFacts,
+) -> Option<String> {
+    match group {
+        _ if record.is_parked() => park_ui::describe(record, facts),
+        QueueGroup::YourTurn => your_turn_reason(record, facts),
+        QueueGroup::WaitingOnOthers => match standing_mark(record, facts) {
+            Some(mark) => mark.wait_reason().map(str::to_owned),
+            None => asks_ui::manager_asks(record, facts)
+                .next()
+                .map(|ask| format!("Asks its manager: {}", ask.title)),
+        },
+        _ => None,
+    }
+}
+
 /// An agent can be parked once agtk knows its conversation, which it resumes from.
 pub(super) const fn can_park(record: &SessionRecord) -> bool {
     matches!(record.kind, SessionKind::Claude | SessionKind::Codex)
@@ -753,13 +773,21 @@ impl Workspace {
     /// What this window lists, per queue group in queue order. Groups without
     /// anything are left out.
     pub(super) fn queue_groups(&self) -> Vec<(QueueGroup, Vec<QueueItem>)> {
-        let facts = self.queue_facts();
-        self.update_queue_places(&facts);
+        self.queue_groups_without(&self.queue_facts(), |record| self.hides(&record.id))
+    }
+
+    /// The queue without the sessions that `is_hidden` names.
+    pub(super) fn queue_groups_without(
+        &self,
+        facts: &HashMap<String, QueueFacts>,
+        is_hidden: impl Fn(&SessionRecord) -> bool,
+    ) -> Vec<(QueueGroup, Vec<QueueItem>)> {
+        self.update_queue_places(facts);
         let sessions = self.sessions.borrow();
         let mut ranked = Vec::new();
         for session in sessions.values() {
             let record = &session.record;
-            if self.hides(&record.id) {
+            if is_hidden(record) {
                 continue;
             }
             let facts = facts.get(&record.id).copied().unwrap_or_default();
@@ -1291,19 +1319,9 @@ impl Workspace {
             row.started_label.set_visible(started.is_some());
             row.caption_line.set_visible(started.is_none());
             let facts = facts.get(&session.record.id).copied().unwrap_or_default();
-            // Under the caption: what the agent asks, or what it waits for.
-            let reason = match group {
-                _ if !is_queue => None,
-                _ if session.record.is_parked() => park_ui::describe(&session.record, facts),
-                QueueGroup::YourTurn => your_turn_reason(&session.record, facts),
-                QueueGroup::WaitingOnOthers => match standing_mark(&session.record, facts) {
-                    Some(mark) => mark.wait_reason().map(str::to_owned),
-                    None => asks_ui::manager_asks(&session.record, facts)
-                        .next()
-                        .map(|ask| format!("Asks its manager: {}", ask.title)),
-                },
-                _ => None,
-            };
+            let reason = is_queue
+                .then(|| row_reason(&session.record, group, facts))
+                .flatten();
             let reason = reason.as_deref();
             // What the user has to do is worth a second line.
             let is_question = group == QueueGroup::YourTurn;

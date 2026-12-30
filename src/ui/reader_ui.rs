@@ -3,8 +3,6 @@
 //! keeps running underneath; the composer types into it.
 
 use std::cell::{Cell, RefCell};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -23,7 +21,7 @@ use crate::providers::DiscoveryRoots;
 use crate::reader::markdown::{self, Alignment, FileHref, MdBlock, MdItem};
 use crate::reader::rewind::Target;
 use crate::reader::transcript::{self, Block, Image, Step, ToolCall, Transcript, block_of_ask};
-use crate::reader::{find_claude_transcript, prompt_history};
+use crate::reader::{find_claude_transcript, format_duration, prompt_history, read_from, relative};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 /// How often to look for a transcript that does not exist yet.
@@ -1811,23 +1809,6 @@ impl Reader {
     }
 }
 
-/// Reads the log from `offset` on. Returns the new offset and whether the
-/// transcript changed.
-fn read_from(path: &Path, offset: u64, transcript: &mut Transcript) -> (u64, bool) {
-    let Ok(mut file) = File::open(path) else {
-        return (offset, false);
-    };
-    if file.seek(SeekFrom::Start(offset)).is_err() {
-        return (offset, false);
-    }
-    let mut bytes = Vec::new();
-    let Ok(read) = file.read_to_end(&mut bytes) else {
-        return (offset, false);
-    };
-    let changed = transcript.push_bytes(&bytes);
-    (offset + read as u64, changed)
-}
-
 /// `texture` at its own size, or scaled down to fit within `limits`.
 fn thumbnail(texture: &impl IsA<gdk::Texture>, limits: (i32, i32)) -> gtk::Widget {
     let texture = texture.upcast_ref::<gdk::Texture>();
@@ -2374,16 +2355,6 @@ fn diff_label(old: &str, new: &str, links: &LabelLinks) -> gtk::Label {
     label
 }
 
-fn relative(path: &str, base_dir: Option<&Path>) -> String {
-    base_dir
-        .and_then(|base| Path::new(path).strip_prefix(base).ok())
-        .filter(|relative| !relative.as_os_str().is_empty())
-        .map_or_else(
-            || path.to_owned(),
-            |relative| relative.display().to_string(),
-        )
-}
-
 fn truncate_output(text: &str) -> String {
     let total = text.lines().count();
     let mut kept = String::new();
@@ -2401,15 +2372,6 @@ fn truncate_output(text: &str) -> String {
     }
     kept.truncate(kept.trim_end().len());
     kept
-}
-
-fn format_duration(duration_ms: u64) -> String {
-    let seconds = duration_ms / 1000;
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m {}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
-    }
 }
 
 impl Workspace {
@@ -2844,14 +2806,6 @@ mod tests {
     }
 
     #[test]
-    fn durations_read_naturally() {
-        assert_eq!(format_duration(999), "0s");
-        assert_eq!(format_duration(15_599), "15s");
-        assert_eq!(format_duration(125_000), "2m 5s");
-        assert_eq!(format_duration(3_725_000), "1h 2m");
-    }
-
-    #[test]
     fn long_output_is_cut_with_a_count() {
         let text = (0..200)
             .map(|n| n.to_string())
@@ -2860,13 +2814,5 @@ mod tests {
         let cut = truncate_output(&text);
         assert!(cut.ends_with("… 80 more lines"));
         assert_eq!(truncate_output("a\nb\n"), "a\nb");
-    }
-
-    #[test]
-    fn paths_inside_the_session_directory_are_shown_relative() {
-        let base = Path::new("/w/agtk");
-        assert_eq!(relative("/w/agtk/src/a.rs", Some(base)), "src/a.rs");
-        assert_eq!(relative("/elsewhere/a.rs", Some(base)), "/elsewhere/a.rs");
-        assert_eq!(relative("List files", Some(base)), "List files");
     }
 }

@@ -17,7 +17,7 @@ pub(super) struct QueuePlace {
     /// Since when the session waits there; the queue sorts on it.
     pub(super) since: u64,
     /// In Nothing to Do: the user has read its last turn, so it is below the rest.
-    is_read: bool,
+    pub(super) is_read: bool,
     /// Only its asks put the session there, and their rows stand for it.
     by_asks: bool,
     /// How many asks it has in Your Turn.

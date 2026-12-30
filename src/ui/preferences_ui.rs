@@ -11,7 +11,8 @@ pub(super) const APPEARANCE_PAGE: &str = "appearance";
 pub(super) const SHORTCUTS_PAGE: &str = "shortcuts";
 const CLAUDE_PAGE: &str = "claude";
 
-/// One libadwaita preferences dialog for appearance, shortcuts and Claude presets.
+/// One libadwaita preferences dialog for appearance, shortcuts, Claude presets and
+/// the phone.
 #[derive(Clone)]
 pub(super) struct PreferencesDialog {
     pub(super) modal: modal::Modal,
@@ -34,6 +35,7 @@ pub(super) struct PreferencesDialog {
     claude_default_models: Rc<RefCell<Vec<Option<String>>>>,
     claude_default_model_id: adw::EntryRow,
     claude_default_effort: adw::ComboRow,
+    pub(super) phone: phone_ui::PhonePage,
     /// Set while code, not the user, changes a row.
     updating: Rc<Cell<bool>>,
 }
@@ -228,6 +230,14 @@ impl PreferencesDialog {
             "applications-science-symbolic",
         );
 
+        let phone = phone_ui::PhonePage::new();
+        pages.add_titled_with_icon(
+            &phone.page,
+            phone.page.name().as_deref(),
+            &phone.page.title(),
+            "phone-symbolic",
+        );
+
         let modal = modal::Modal::new(parent, "Preferences", 640, 620, &pages);
         let switcher = adw::ViewSwitcher::builder()
             .stack(&pages)
@@ -253,6 +263,7 @@ impl PreferencesDialog {
             claude_default_models: Rc::default(),
             claude_default_model_id,
             claude_default_effort,
+            phone,
             updating: Rc::new(Cell::new(false)),
         }
     }
@@ -343,6 +354,7 @@ impl PreferencesDialog {
 impl Workspace {
     pub(super) fn connect_preferences(&self) {
         let preferences = self.preferences.clone();
+        self.connect_phone_page();
 
         let workspace = self.clone();
         let updating = preferences.updating.clone();

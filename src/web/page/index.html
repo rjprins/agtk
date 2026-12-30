@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>agtk</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#fafafb" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#1d1d20" media="(prefers-color-scheme: dark)">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icon.png">
+    <link rel="apple-touch-icon" href="/icon.png">
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <a id="back" href="#" aria-label="Back to the queue" hidden>
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </a>
+      <div id="heading">
+        <h1 id="title">agtk</h1>
+        <p id="caption" hidden></p>
+      </div>
+      <span id="state" class="state" hidden></span>
+    </header>
+    <p id="trouble" role="status" hidden></p>
+
+    <main id="queue"></main>
+
+    <main id="session" hidden>
+      <button id="earlier" type="button" class="quiet" hidden>Show earlier messages</button>
+      <div id="blocks"></div>
+      <pre id="screen" tabindex="0" aria-label="Terminal" hidden></pre>
+      <div id="queued"></div>
+    </main>
+
+    <footer id="dock" hidden>
+      <section id="ask" aria-label="Ask" hidden>
+        <button id="ask-toggle" type="button" aria-expanded="true">
+          <span id="ask-title"></span>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div id="ask-body">
+          <div id="ask-pager" hidden>
+            <button id="ask-previous" type="button" class="quiet">Previous</button>
+            <span id="ask-count"></span>
+            <button id="ask-next" type="button" class="quiet">Next</button>
+          </div>
+          <div id="ask-context"></div>
+          <div id="ask-answers"></div>
+        </div>
+        <form id="ask-form">
+          <textarea id="ask-text" rows="1" aria-label="Your answer"></textarea>
+          <button type="submit">Send</button>
+        </form>
+      </section>
+      <p id="status" role="status" hidden></p>
+      <form id="composer">
+        <textarea id="message" rows="1" placeholder="Message" aria-label="Message"></textarea>
+        <button type="submit">Send</button>
+      </form>
+    </footer>
+    <p id="toast" role="status" hidden></p>
+  </body>
+</html>

@@ -4,7 +4,7 @@
 #
 # Usage: scripts/ui-preview.sh [--dark] [--keep] [--font-size N] [SURFACE...]
 #   SURFACE: main status changes files brief launch appearance shortcuts search worktrees agents
-#            pull-requests review-settings claude-models close-session focus reader asks (default: all)
+#            pull-requests review-settings claude-models close-session focus reader asks phone (default: all)
 #   --keep   leave the instance running and print how to drive it
 set -euo pipefail
 
@@ -21,7 +21,7 @@ while (($#)); do
   esac
   shift
 done
-((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts search worktrees agents pull-requests review-settings claude-models close-session focus reader asks)
+((${#surfaces[@]})) || surfaces=(main changes files brief launch appearance shortcuts search worktrees agents pull-requests review-settings claude-models close-session focus reader asks phone)
 
 command -v mutter >/dev/null || { echo "ui-preview needs mutter" >&2; exit 1; }
 "$repo/scripts/build-viewer.sh"
@@ -54,7 +54,7 @@ trap cleanup EXIT
 # Fake providers so no real agent starts.
 cat > "$work/fake-agent" <<'AGENT'
 #!/bin/sh
-printf '\033[1m%s\033[0m ready in %s\n\n> ' "$(basename "$0")" "$PWD"
+printf '\033[1m%s\033[0m ready in %s\n\n❯ ' "$(basename "$0")" "$PWD"
 exec cat
 AGENT
 chmod 700 "$work/fake-agent"
@@ -71,6 +71,11 @@ case "$1 $2 $3" in
 esac
 AZ
 chmod 700 "$work/fake-az"
+cat > "$work/fake-tailscale" <<'TAILSCALE'
+#!/bin/sh
+echo '{"BackendState":"Running","Self":{"UserID":1,"DNSName":"laptop.example.ts.net."},"User":{"1":{"LoginName":"me@example.com"}}}'
+TAILSCALE
+chmod 700 "$work/fake-tailscale"
 
 # A demo repository with an Azure remote and two extra worktrees.
 project="$work/demo-service"
@@ -153,6 +158,7 @@ export WAYLAND_DISPLAY="$display" GDK_BACKEND=wayland GSK_RENDERER=cairo
 export AGTK_INSTANCE=preview AGTK_RUNTIME_ROOT="$runtime" AGTK_STATE_ROOT="$work/state"
 export CLAUDE_CONFIG_DIR="$work/claude" CODEX_HOME="$work/codex"
 export AGTK_CLAUDE_BIN="$work/claude-bin" AGTK_CODEX_BIN="$work/codex-bin"
+export AGTK_TAILSCALE_BIN="$work/fake-tailscale"
 export AGTK_AZURE_BIN="$work/fake-az" AGTK_AZURE_PRS_FILE="$work/azure-prs.json"
 export AGTK_AZURE_THREADS_FILE="$work/azure-threads.json" AGTK_EMACSCLIENT=/bin/true
 ((dark)) && export ADW_DEBUG_COLOR_SCHEME=prefer-dark
@@ -269,6 +275,10 @@ for surface in "${surfaces[@]}"; do
   if [[ $surface == asks ]]; then
     sqlite3 "$work/state/agtk/preview/agtk.db" \
       "insert or replace into preferences(key, data) values ('sidebarQueueView', 'true'), ('readerView', 'true')"
+  fi
+  if [[ $surface == phone ]]; then
+    sqlite3 "$work/state/agtk/preview/agtk.db" \
+      "insert or replace into preferences(key, data) values ('phoneAccess', 'true')"
   fi
   start_ui
   ctl session select "$main_id" >/dev/null

@@ -297,6 +297,10 @@ impl Workspace {
                         self.preferences.open(preferences_ui::APPEARANCE_PAGE);
                         true
                     }
+                    UiSurface::Phone => {
+                        self.preferences.open(phone_ui::PHONE_PAGE);
+                        true
+                    }
                     UiSurface::Shortcuts => {
                         self.preferences.open(preferences_ui::SHORTCUTS_PAGE);
                         true

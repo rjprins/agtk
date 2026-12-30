@@ -9314,6 +9314,162 @@ fn asks_have_rows_of_their_own_and_a_panel_with_their_context() {
     assert_eq!(titles(&app), ["Did the message go out?"]);
 }
 
+/// What the phone gets from agtk, by way of `tailscale serve`.
+fn phone_request(app: &App, login: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    let mut stream = UnixStream::connect(app.paths.web_socket()).unwrap();
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let body = body.map(|body| body.to_string()).unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: laptop\r\nConnection: close\r\nX-Agtk: 1\r\n\
+         Tailscale-User-Login: {login}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head[9..12].parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or_default())
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn the_phone_answers_an_ask_and_leaves_the_window_as_it_is() {
+    let mut app = App::new();
+    // Shows an input box, as Claude Code does, and echoes what it is sent.
+    std::fs::write(
+        app.directory.path().join("fake-agent"),
+        "#!/bin/sh\nprintf '\\342\\235\\257 \\n'\nwhile IFS= read -r line; do printf 'GOT[%s]\\n\\342\\235\\257 \\n' \"$line\"; done\n",
+    )
+    .unwrap();
+    let bin = app.directory.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let tailscale = bin.join("tailscale");
+    std::fs::write(
+        &tailscale,
+        "#!/bin/sh\necho '{\"BackendState\":\"Running\",\"Self\":{\"UserID\":1,\"DNSName\":\"laptop.example.ts.net.\"},\"User\":{\"1\":{\"LoginName\":\"me@example.com\"}}}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&tailscale, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!app.paths.web_socket().exists(), "it is off at first");
+    app.stop();
+    let store = Store::open(&app.paths.database()).unwrap();
+    for preference in ["phoneAccess", "sidebarQueueView"] {
+        store.set_preference(preference, &json!(true)).unwrap();
+    }
+    drop(store);
+    app.start();
+    let me = |app: &App, path: &str, body: Option<Value>| {
+        phone_request(app, "me@example.com", path, body)
+    };
+    let create = |app: &App, name: &str| {
+        app.request(
+            "session.create",
+            json!({"kind":"claude","cwd":app.directory.path(),"name":name}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let set_state = |app: &App, id: &str, state: &str| {
+        app.request("session.set_state", json!({"sessionId":id,"state":state}));
+    };
+    let (asker, second, other) = (
+        create(&app, "asker"),
+        create(&app, "second"),
+        create(&app, "other"),
+    );
+    app.request("session.select", json!({"sessionId":other}));
+    let ask = |app: &App, id: &str, params: Value| {
+        set_state(app, id, "busy");
+        let mut request = json!({"sessionId":id});
+        let fields = request.as_object_mut().unwrap();
+        fields.extend(params.as_object().unwrap().clone());
+        let ask = app.request("session.ask_user", request)["askId"].clone();
+        set_state(app, id, "ready");
+        ask.as_str().unwrap().to_owned()
+    };
+    let first_ask = ask(
+        &app,
+        &asker,
+        json!({"title":"Which color?","about":"For the **door**.",
+            "suggestedAnswers":[{"text":"Red","isAdvised":true},{"text":"Blue"}]}),
+    );
+    let second_ask = ask(
+        &app,
+        &second,
+        json!({"title":"Which size?","about":"For the window."}),
+    );
+    app.wait_text(&asker, "\u{276f}");
+
+    assert_eq!(
+        phone_request(&app, "you@example.com", "/api/queue", None).0,
+        403
+    );
+    let (_, queue) = me(&app, "/api/queue", None);
+    let group = |queue: &Value, name: &str| {
+        let groups = queue["groups"].as_array().unwrap();
+        let group = groups.iter().find(|group| group["name"] == name);
+        let items = group.and_then(|group| group["items"].as_array().cloned());
+        items
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(group(&queue, "your-turn"), ["Which color?", "Which size?"]);
+
+    let (_, session) = me(&app, &format!("/api/sessions/{asker}"), None);
+    assert_eq!(session["asks"][0]["about"], "<p>For the <b>door</b>.</p>");
+    assert_eq!(session["takesMessage"], true);
+
+    // The answer reaches the agent, and the phone goes on to the other ask.
+    let answer = format!("/api/sessions/{asker}/asks/{first_ask}/answer");
+    let (status, answered) = me(&app, &answer, Some(json!({"picked":"Green","text":""})));
+    assert_eq!((status, answered["next"].is_null()), (409, true));
+    let (status, answered) = me(
+        &app,
+        &answer,
+        Some(json!({"picked":"Red","text":"Not too dark"})),
+    );
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(answered["next"], json!({"session":second,"ask":second_ask}));
+    let screen = app.wait_text(&asker, "Not too dark");
+    assert!(
+        screen.contains("Which color?") && screen.contains("Red"),
+        "{screen}"
+    );
+    let state = app.request("app.get_state", json!({}));
+    assert_eq!(state["selectedSessionId"], other.as_str());
+    let (status, _) = me(&app, &answer, Some(json!({"picked":"Red","text":""})));
+    assert_eq!(status, 409, "answered twice");
+
+    // A message that the phone sends again goes once.
+    let message = format!("/api/sessions/{other}/message");
+    for _ in 0..2 {
+        let body = json!({"text":"Go on please","key":"k1"});
+        assert_eq!(me(&app, &message, Some(body)).0, 200);
+    }
+    let body = json!({"text":"And then stop","key":"k2"});
+    assert_eq!(me(&app, &message, Some(body)).0, 200);
+    let screen = app.wait_text(&other, "GOT[And then stop]");
+    assert_eq!(screen.matches("GOT[Go on please]").count(), 1, "{screen}");
+
+    // A dialog in the terminal would take the message for a choice.
+    set_state(&app, &other, "waiting");
+    let body = json!({"text":"Yes","key":"k3"});
+    assert_eq!(me(&app, &message, Some(body)).0, 409);
+
+    // Reading a result on the phone counts as reading it.
+    set_state(&app, &second, "busy");
+    set_state(&app, &second, "ready");
+    let read = format!("/api/sessions/{second}/read");
+    assert_eq!(me(&app, &read, Some(json!({}))).0, 200);
+    let (_, session) = me(&app, &format!("/api/sessions/{second}"), None);
+    assert_eq!(session["state"], "idle");
+}
+
 #[test]
 #[ignore = "requires a private Mutter display and AGTK_TEST_BUS session bus"]
 fn an_open_ask_takes_the_place_of_the_message_box_until_it_is_collapsed() {

@@ -487,6 +487,7 @@ fn parse_ui_surface(value: &str) -> Result<UiSurface, Failure> {
         "close-session" => Ok(UiSurface::CloseSession),
         "focus" => Ok(UiSurface::Focus),
         "reader" => Ok(UiSurface::Reader),
+        "phone" => Ok(UiSurface::Phone),
         _ => Err(Failure::Usage(format!("unknown UI surface: {value}"))),
     }
 }

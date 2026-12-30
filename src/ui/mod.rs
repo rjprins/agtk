@@ -71,6 +71,7 @@ mod merged_reviews_ui;
 mod modal;
 mod model_picker;
 mod park_ui;
+mod phone_ui;
 mod pinned_ui;
 mod pr_news_ui;
 mod preferences_ui;
@@ -227,6 +228,7 @@ struct Workspace {
     last_tab_click: Rc<RefCell<Option<(String, std::time::Instant)>>>,
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
+    phone: Rc<phone_ui::Phone>,
     io: IoWorker,
     // Git and log scans take seconds; kept off `io` so closes and hooks stay prompt.
     slow_io: IoWorker,
@@ -328,6 +330,7 @@ struct SharedState {
     close_prompt: Rc<RefCell<Option<close_session_ui::ClosePrompt>>>,
     sequence: Rc<Cell<u64>>,
     control_server: Rc<RefCell<Option<ControlServer>>>,
+    phone: Rc<phone_ui::Phone>,
     io: IoWorker,
     slow_io: IoWorker,
     azure_io: IoWorker,
@@ -385,6 +388,7 @@ impl SharedState {
             close_prompt: Rc::default(),
             sequence: Rc::default(),
             control_server: Rc::default(),
+            phone: Rc::default(),
             io: IoWorker::default(),
             slow_io: IoWorker::default(),
             azure_io: IoWorker::default(),
@@ -437,6 +441,7 @@ impl SharedState {
             close_prompt: workspace.close_prompt.clone(),
             sequence: workspace.sequence.clone(),
             control_server: workspace.control_server.clone(),
+            phone: workspace.phone.clone(),
             io: workspace.io.clone(),
             slow_io: workspace.slow_io.clone(),
             azure_io: workspace.azure_io.clone(),
@@ -993,6 +998,7 @@ fn build_window(shared: SharedState) -> Workspace {
         side_session: Rc::default(),
         sequence: shared.sequence,
         control_server: shared.control_server,
+        phone: shared.phone,
         io: shared.io,
         slow_io: shared.slow_io,
         azure_io: shared.azure_io,

@@ -47,6 +47,7 @@ mod text;
 mod timestamps;
 pub mod ui;
 pub mod usage;
+pub mod web;
 pub mod welcome;
 pub mod workspace_tabs;
 pub mod worktrees;
