@@ -1074,6 +1074,11 @@ impl Workspace {
     /// Starts an exited agent's conversation again in place of its row, and
     /// goes to it: the user asked for this one to work with it.
     pub(super) fn resume_exited_session(&self, id: &str) {
+        self.resume_in_its_row(id, true);
+    }
+
+    /// Without `take_focus` the user stays where they are.
+    pub(super) fn resume_in_its_row(&self, id: &str, take_focus: bool) {
         let Some(record) = self.sessions.borrow().get(id).map(|s| s.record.clone()) else {
             return;
         };
@@ -1098,7 +1103,7 @@ impl Workspace {
             ));
             return;
         }
-        self.relaunch_agent(id, Some(conversation_id), true, None);
+        self.relaunch_agent(id, Some(conversation_id), take_focus, None);
     }
 
     /// Restarts an agent in its row, so an updated CLI takes over. A working

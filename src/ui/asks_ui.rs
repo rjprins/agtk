@@ -747,8 +747,9 @@ impl Workspace {
         self.answer_ask(session, ask_id, &answer);
     }
 
-    /// Sends the user's answer to the agent that asked. An agent that cannot
-    /// take it now gets it later, and one that has stopped starts again for it.
+    /// Sends the user's answer to the agent that asked, and goes on to the next
+    /// ask. An agent that cannot take it now gets it later, and one that has
+    /// stopped starts again for it.
     fn answer_ask(&self, id: &str, ask_id: &str, text: &str) {
         let target = self.sessions.borrow().get(id).map(|session| {
             let record = session.record.clone();
@@ -757,11 +758,14 @@ impl Workspace {
         let Some((mut record, takes_it)) = target else {
             return;
         };
+        // Before the answer, which takes this one out of the list.
+        let next = self.ask_after(id, ask_id);
         if takes_it {
             self.asks.panel.drafts.borrow_mut().remove(ask_id);
             self.send_answer(id, ask_id, text);
-            if !self.has_user_asks(id) {
-                self.advance_after_input(id);
+            match next {
+                Some((session, ask_id)) => self.show_ask(&session, &ask_id),
+                None => self.advance_after_input(id),
             }
             return;
         }
@@ -779,17 +783,47 @@ impl Workspace {
         let name = record.name.clone();
         self.save_turn(record);
         self.asks.panel.drafts.borrow_mut().remove(ask_id);
+        // The other asks of a stopped session move on with it.
+        let next = next.filter(|(session, _)| !has_stopped || session != id);
         if has_stopped {
             // Until the session that takes its place is there: not twice.
             self.asks.panel.answer_row.set_sensitive(false);
-            self.resume_exited_session(id);
         }
         self.refresh_asks_of(id);
+        let stays = next.is_none();
+        if let Some((session, ask_id)) = next {
+            self.show_ask(&session, &ask_id);
+        }
+        if has_stopped {
+            self.resume_in_its_row(id, stays);
+        }
         self.overlay.add_toast(plain_toast(&if has_stopped {
             format!("Starting {name} again to give it your answer")
         } else {
             format!("{name} gets your answer as soon as it can take it")
         }));
+    }
+
+    /// The ask to go to once this one has its answer. The pinned session has no
+    /// panel for its asks.
+    fn ask_after(&self, id: &str, ask_id: &str) -> Option<AskKey> {
+        let facts = self.queue_facts();
+        let mut asks = Vec::new();
+        for session in self.sessions.borrow().values() {
+            let record = &session.record;
+            if self.hides(&record.id) || self.is_pinned(&record.id) {
+                continue;
+            }
+            let facts = facts.get(&record.id).copied().unwrap_or_default();
+            // One with an answer only waits for its agent to start.
+            for ask in user_asks(record, facts).filter(|ask| ask.answer.is_none()) {
+                let key = (record.id.clone(), ask.id.clone());
+                asks.push((ask.at, record.position, key));
+            }
+        }
+        asks.sort();
+        let asks = asks.into_iter().map(|(.., key)| key).collect::<Vec<_>>();
+        next_ask(&asks, &(id.to_owned(), ask_id.to_owned())).cloned()
     }
 
     /// Closes the ask and types the answer into its session.
@@ -1611,6 +1645,17 @@ impl AskViews {
     }
 }
 
+/// The ask that follows `answered` in `asks`, which has the order of Your Turn.
+/// Those of the same session go first. After the last it starts over.
+fn next_ask<'a>(asks: &'a [AskKey], answered: &AskKey) -> Option<&'a AskKey> {
+    let index = asks.iter().position(|ask| ask == answered);
+    let (before, after) = asks.split_at(index.map_or(0, |index| index + 1));
+    let others = || after.iter().chain(before).filter(|ask| *ask != answered);
+    others()
+        .find(|(session, _)| *session == answered.0)
+        .or_else(|| others().next())
+}
+
 /// What the panel goes through: also what is put off or for a manager, as the
 /// user went to the session to see how it stands.
 fn panel_asks(record: &SessionRecord, facts: QueueFacts) -> impl Iterator<Item = &Ask> + '_ {
@@ -1774,6 +1819,25 @@ mod tests {
         assert_eq!(titles(&record, facts), ["B?"]);
         record.state = SessionState::Exited;
         assert_eq!(titles(&record, facts), ["A?", "B?"]);
+    }
+
+    #[test]
+    fn the_next_ask_is_of_the_same_session_or_else_the_one_below() {
+        let key = |session: &str, ask: &str| (session.to_owned(), ask.to_owned());
+        let asks = [key("a", "1"), key("b", "1"), key("a", "2"), key("c", "1")];
+        for (answered, next) in [
+            (key("a", "1"), key("a", "2")),
+            (key("a", "2"), key("a", "1")),
+            // Not back to the top, which the user may have skipped.
+            (key("b", "1"), key("a", "2")),
+            (key("c", "1"), key("a", "1")),
+            // Put off, so it was not in the list.
+            (key("d", "1"), key("a", "1")),
+        ] {
+            assert_eq!(next_ask(&asks, &answered), Some(&next), "{answered:?}");
+        }
+        assert_eq!(next_ask(&asks[..1], &asks[0]), None);
+        assert_eq!(next_ask(&[], &asks[0]), None);
     }
 
     #[test]

@@ -9844,6 +9844,94 @@ fn an_answer_given_at_an_ask_closes_that_one_also_when_its_agent_was_parked() {
     });
     call("NotifyKeyboardKeycode", Some((CTRL, false).to_variant()));
     assert_eq!(titles(), ["Which size?"]);
+
+    // After an answer the view goes on to the next ask, also in another session.
+    let other = app.request(
+        "session.create",
+        json!({"kind":"claude","cwd":project,"projectRoot":project,"name":"other"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ask_in = |id: &str, conversation: &str, title: &str| {
+        let set_state = |state: &str| {
+            app.request(
+                "session.set_state",
+                json!({"sessionId":id,"state":state,"conversationId":conversation}),
+            );
+        };
+        set_state("busy");
+        app.request(
+            "session.ask_user",
+            json!({"sessionId":id,"title":title,"about":"Why it matters."}),
+        );
+        set_state("ready");
+    };
+    let selected = || app.request("app.get_state", json!({}))["selectedSessionId"].clone();
+    let asks_here = |id: &str, title: &str| {
+        let panel = node("ask-panel").unwrap();
+        selected() == id
+            && panel["isVisible"] == true
+            && panel["label"].as_str().unwrap().starts_with(title)
+            && node("ask-answer").unwrap()["isSelected"] == true
+    };
+    ask_in(&other, "asking-2", "Which shape?");
+    app.request(
+        "session.set_state",
+        json!({"sessionId":again,"state":"ready"}),
+    );
+    app.request("session.select", json!({"sessionId":again}));
+    wait_for("the draft is gone", &|| {
+        node("ask-answer").unwrap()["label"] == "Large"
+    });
+    click_node("ask-answer");
+    tap(ENTER);
+    wait_for("the view did not go on to the other session", &|| {
+        asks_here(&other, "Which shape?")
+    });
+    app.wait_text(&again, "GOT[Large]");
+
+    // An agent that starts again for its answer does not take the user back.
+    ask_in(&again, "asking-1", "Which day?");
+    app.request("session.park", json!({"sessionId":other}));
+    let named_other = || {
+        let state = app.request("app.get_state", json!({}));
+        let sessions = state["sessions"].as_array().unwrap().clone();
+        let mut named = sessions.into_iter();
+        named.find(|session| session["name"] == "other")
+    };
+    wait_for("the agent did not stop", &|| {
+        named_other().unwrap()["state"] == "exited"
+    });
+    wait_for("no box for the parked ask", &|| {
+        node("ask-answer").unwrap()["isVisible"] == true
+    });
+    click_node("ask-answer");
+    type_yes();
+    tap(ENTER);
+    wait_for("the view did not go back for the last ask", &|| {
+        asks_here(&again, "Which day?")
+    });
+    wait_for("the agent did not start again", &|| {
+        named_other().is_some_and(|session| session["id"] != other.as_str())
+    });
+    let restarted = named_other().unwrap()["id"].as_str().unwrap().to_owned();
+    // It gets the answer once it has rested for a moment.
+    wait_for("the answer did not arrive", &|| {
+        named_other().unwrap()["asks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    app.wait_text(&restarted, "GOT[yes]");
+    assert!(asks_here(&again, "Which day?"), "{}", selected());
+
+    // After the last one it stays.
+    type_yes();
+    tap(ENTER);
+    wait_for("the last ask stayed", &|| titles().is_empty());
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(selected(), again.as_str());
     call("Stop", None);
 }
 
