@@ -209,7 +209,7 @@ function blockElement(block) {
     case "prompt":
       return promptBubble(block.text, block.images);
     case "prose":
-      return prose(block.html);
+      return prose(block.html, block.isSummary ? "prose summary" : "prose");
     case "command": {
       const made = element("div", "command", block.text);
       if (block.output) made.append(element("pre", "", block.output));

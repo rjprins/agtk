@@ -18,6 +18,7 @@ mod facts;
 
 pub use codex::PromptLogReader;
 pub use conversation::recent_mutated_paths;
+pub(crate) use conversation::thinking_is_said;
 pub use discovery::ProviderDiscovery;
 
 const LOG_HEAD_BYTES: u64 = 1024 * 1024;

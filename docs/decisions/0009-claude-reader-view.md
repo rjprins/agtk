@@ -57,3 +57,11 @@ Decisions:
     the project's other conversations too. As Claude does, the conversation's
     own prompts come first, and the pasted text that Claude keeps apart is
     put back in.
+11. What Claude writes right before a tool call can reach the log as a summary in
+    a `thinking` block, in an entry with `thinkingDisplay` set to `updates`. The
+    reader shows it as prose, marked as a summary, and it counts as a message of
+    the agent for the suggested replies and the asks. Its reasoning is an empty
+    block in such an entry. The Claude API documents this as
+    [progress updates](https://platform.claude.com/docs/en/build-with-claude/thinking/progress-updates);
+    the field in the log is not documented. Until 2026-12-31 the reader folded
+    these away as thinking, so an answer that came with a tool call seemed missing.

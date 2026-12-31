@@ -1554,7 +1554,10 @@ impl Reader {
                 let widget = command_widget(name, args, output, &self.label_links());
                 (widget, None)
             }
-            Block::Prose { markdown } => (self.prose_widget(markdown), None),
+            Block::Prose {
+                markdown,
+                is_summary,
+            } => (self.prose_widget(markdown, *is_summary), None),
             Block::Activity { steps } => {
                 let activity = self.activity_widget(steps);
                 let widget = activity.expander.clone().upcast();
@@ -1573,7 +1576,7 @@ impl Reader {
         }
     }
 
-    fn prose_widget(&self, markdown: &str) -> gtk::Widget {
+    fn prose_widget(&self, markdown: &str, is_summary: bool) -> gtk::Widget {
         let file_href = self.file_href();
         let add_run_button =
             |code_block: &gtk::Overlay, command| self.add_run_button(code_block, command);
@@ -1583,8 +1586,17 @@ impl Reader {
             links: &self.label_links(),
             add_run_button: Some(&add_run_button),
         };
-        let column = view.column(&markdown::parse(markdown, &file_href));
+        let mut blocks = markdown::parse(markdown, &file_href);
+        if is_summary {
+            mark_summary(&mut blocks);
+        }
+        let column = view.column(&blocks);
         column.add_css_class("reader-prose");
+        if is_summary {
+            column.set_tooltip_text(Some(
+                "Claude Code keeps only a summary of what Claude writes before it uses a tool",
+            ));
+        }
         column.upcast()
     }
 
@@ -2185,6 +2197,24 @@ fn code_block(text: &str, label: &gtk::Label) -> gtk::Overlay {
     overlay.set_child(Some(label));
     overlay.add_overlay(&button);
     overlay
+}
+
+/// Says at the end of the text that it is a summary, as Claude's terminal does.
+fn mark_summary(blocks: &mut Vec<MdBlock>) {
+    const MARK: &str = "<span alpha=\"55%\">· summary</span>";
+    if let Some(MdBlock::Text {
+        markup,
+        heading: None,
+    }) = blocks.last_mut()
+    {
+        markup.push(' ');
+        markup.push_str(MARK);
+    } else {
+        blocks.push(MdBlock::Text {
+            markup: MARK.to_owned(),
+            heading: None,
+        });
+    }
 }
 
 fn turn_end_widget(duration_ms: u64) -> gtk::Widget {

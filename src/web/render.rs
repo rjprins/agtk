@@ -26,7 +26,10 @@ pub(super) fn block(block: &Block, base_dir: Option<&Path>) -> Value {
             "text": format!("{name} {args}").trim_end(),
             "output": truncate_chars(output, MAX_OUTPUT_CHARS),
         }),
-        Block::Prose { markdown } => json!({"kind": "prose", "html": html(markdown)}),
+        Block::Prose {
+            markdown,
+            is_summary,
+        } => json!({"kind": "prose", "html": html(markdown), "isSummary": is_summary}),
         Block::Activity { steps } => json!({
             "kind": "activity",
             "summary": activity_summary(steps),

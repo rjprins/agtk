@@ -292,6 +292,13 @@ pub(super) fn prompt_origin(path: &Path, prompt_id: &str) -> PersistResult<Optio
     }))
 }
 
+/// Whether the text in an entry's thinking blocks is what Claude said, from the
+/// entry's `thinkingDisplay`. What Claude writes right before a tool call can come
+/// back as a summary in such a block; its reasoning is then an empty one.
+pub(crate) fn thinking_is_said(display: Option<&Value>) -> bool {
+    display.and_then(Value::as_str) == Some("updates")
+}
+
 pub(super) fn message(entry: &Map<String, Value>) -> Option<(ConversationRole, String)> {
     match entry.get("type").and_then(Value::as_str) {
         Some("user" | "assistant") => {
@@ -301,7 +308,10 @@ pub(super) fn message(entry: &Map<String, Value>) -> Option<(ConversationRole, S
                 ConversationRole::Assistant
             };
             let content = entry.get("message")?.as_object()?.get("content")?;
-            let text = extract_text(content)?;
+            let text = extract_text(content, "text").or_else(|| {
+                thinking_is_said(entry.get("thinkingDisplay"))
+                    .then(|| extract_text(content, "thinking"))?
+            })?;
             Some(match role {
                 ConversationRole::User => (role, unwrap_pasted_content(&text)),
                 ConversationRole::Assistant => (role, text),
@@ -314,20 +324,21 @@ pub(super) fn message(entry: &Map<String, Value>) -> Option<(ConversationRole, S
                 Some("assistant") => ConversationRole::Assistant,
                 _ => return None,
             };
-            extract_text(payload.get("content")?).map(|text| (role, text))
+            extract_text(payload.get("content")?, "text").map(|text| (role, text))
         }
         _ => None,
     }
 }
 
-fn extract_text(content: &Value) -> Option<String> {
+/// The content itself, or what its first block with `field` has there.
+fn extract_text(content: &Value, field: &str) -> Option<String> {
     if let Some(text) = content.as_str() {
         return Some(text.to_owned());
     }
     content
         .as_array()?
         .iter()
-        .find_map(|block| block.as_object()?.get("text")?.as_str().map(str::to_owned))
+        .find_map(|block| block.as_object()?.get(field)?.as_str().map(str::to_owned))
 }
 
 pub(super) fn jsonl_entries(content: &str) -> Vec<Map<String, Value>> {

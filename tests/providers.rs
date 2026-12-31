@@ -710,6 +710,18 @@ fn the_last_turn_pairs_the_answer_with_its_prompt() {
             user("<local-command-stdout>ok</local-command-stdout>"),
         ],
     );
+    // What Claude wrote before a tool call is logged as a summary.
+    let summary = |text: &str| serde_json::json!({"type":"assistant","thinkingDisplay":"updates","message":{"role":"assistant","content":[{"type":"thinking","thinking":text}]}});
+    write(
+        "summarized",
+        &[
+            user("Why?"),
+            assistant("Let me look."),
+            summary(""),
+            summary("Because of rounding.\n\n"),
+            serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"mcp__agtk__report_turn_end","input":{"outcome":"read"}}]}}),
+        ],
+    );
     write("asked", &[assistant("Done."), user("And the header?")]);
     write("failed", &[user("Fix the header"), api_error]);
     let discovery = ProviderDiscovery::new(
@@ -725,6 +737,10 @@ fn the_last_turn_pairs_the_answer_with_its_prompt() {
     let turn = last_turn("answered").unwrap();
     assert_eq!(turn.prompt.as_deref(), Some("Fix the sidebar"));
     assert_eq!(turn.answer, "Done. Shall I push?");
+    assert_eq!(
+        last_turn("summarized").unwrap().answer,
+        "Because of rounding."
+    );
     assert_eq!(last_turn("asked"), None);
     assert_eq!(last_turn("failed"), None);
     assert_eq!(last_turn("missing"), None);

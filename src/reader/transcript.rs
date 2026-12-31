@@ -12,6 +12,7 @@ use base64::Engine;
 use serde_json::Value;
 
 use crate::agent_hooks::is_report_request;
+use crate::providers::thinking_is_said;
 use crate::text::{strip_escape_sequences, truncate_chars, unescape_xml, unwrap_pasted_content};
 
 const MAX_NOTICE_CHARS: usize = 200;
@@ -37,6 +38,8 @@ pub enum Block {
     },
     Prose {
         markdown: String,
+        /// The log has only a summary of what Claude wrote here.
+        is_summary: bool,
     },
     Activity {
         steps: Vec<Step>,
@@ -84,6 +87,8 @@ enum Part {
     },
     CommandOutput(String),
     Text(String),
+    /// A summary of what Claude wrote before a tool call.
+    Summary(String),
     Thinking(String),
     ToolUse {
         id: String,
@@ -304,7 +309,7 @@ pub fn block_of_ask(blocks: &[Block], title: &str) -> Option<usize> {
     // agtk found it in the message, and left out the marks.
     let plain = |markdown: &str| markdown.replace("**", "").replace('`', "");
     blocks.iter().rposition(
-        |block| matches!(block, Block::Prose { markdown } if plain(markdown).contains(title)),
+        |block| matches!(block, Block::Prose { markdown, .. } if plain(markdown).contains(title)),
     )
 }
 
@@ -315,7 +320,11 @@ fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
     for part in parts {
         match part {
             Part::ReportRequest => answers_agtk = true,
-            Part::Text(_) | Part::Thinking(_) | Part::ToolUse { .. } | Part::ToolResult { .. } => {}
+            Part::Text(_)
+            | Part::Summary(_)
+            | Part::Thinking(_)
+            | Part::ToolUse { .. }
+            | Part::ToolResult { .. } => {}
             _ => answers_agtk = false,
         }
         if answers_agtk {
@@ -344,15 +353,24 @@ fn assemble<'a>(parts: impl Iterator<Item = &'a Part>) -> Vec<Block> {
                 }
             }
             Part::Text(text) => {
-                if let Some(Block::Prose { markdown }) = blocks.last_mut() {
+                if let Some(Block::Prose {
+                    markdown,
+                    is_summary: false,
+                }) = blocks.last_mut()
+                {
                     markdown.push_str("\n\n");
                     markdown.push_str(text);
                 } else {
                     blocks.push(Block::Prose {
                         markdown: text.clone(),
+                        is_summary: false,
                     });
                 }
             }
+            Part::Summary(text) => blocks.push(Block::Prose {
+                markdown: text.clone(),
+                is_summary: true,
+            }),
             Part::Thinking(text) => push_step(&mut blocks, Step::Thinking(text.clone())),
             Part::ToolUse { id, name, input } => {
                 push_step(
@@ -575,6 +593,7 @@ fn assistant_parts(value: &Value) -> Vec<Part> {
     else {
         return Vec::new();
     };
+    let thinking_is_said = thinking_is_said(value.get("thinkingDisplay"));
     blocks
         .iter()
         .filter_map(|block| match block.get("type").and_then(Value::as_str) {
@@ -584,7 +603,12 @@ fn assistant_parts(value: &Value) -> Vec<Part> {
             }
             Some("thinking") => {
                 let text = string(block, "thinking");
-                (!text.trim().is_empty()).then_some(Part::Thinking(text))
+                let part = if thinking_is_said {
+                    Part::Summary
+                } else {
+                    Part::Thinking
+                };
+                (!text.trim().is_empty()).then(|| part(text))
             }
             Some("tool_use") => Some(Part::ToolUse {
                 id: string(block, "id"),
@@ -859,7 +883,8 @@ mod tests {
         assert_eq!(
             blocks[2],
             Block::Prose {
-                markdown: "Done.".to_owned()
+                markdown: "Done.".to_owned(),
+                is_summary: false
             }
         );
         assert_eq!(blocks[3], Block::TurnEnd { duration_ms: 1200 });
@@ -1143,13 +1168,45 @@ mod tests {
         ]);
         let shown = blocks.iter().map(|block| match block {
             Block::Prompt { text, .. } => text.as_str(),
-            Block::Prose { markdown } => markdown.as_str(),
+            Block::Prose { markdown, .. } => markdown.as_str(),
             _ => "other",
         });
         assert_eq!(
             shown.collect::<Vec<_>>(),
             ["Fix it", "It is fixed.\n\nNothing changed."]
         );
+    }
+
+    #[test]
+    fn a_summary_of_what_claude_wrote_shows_as_prose() {
+        let thinks = |text: &str, display: &str| {
+            json!({"type":"assistant","thinkingDisplay":display,"message":{"content":[
+                {"type":"thinking","thinking":text}
+            ]}})
+        };
+        let blocks = read(&[
+            json!({"type":"user","message":{"content":"Why?"}}),
+            thinks("", "updates"),
+            thinks("Because of **rounding**.\n\n", "updates"),
+            uses("mcp__agtk__ask_user", json!({"title":"Fix it?"})),
+            thinks("Let me see.", "summarized"),
+        ]);
+        assert_eq!(
+            blocks[1],
+            Block::Prose {
+                markdown: "Because of **rounding**.\n\n".to_owned(),
+                is_summary: true
+            }
+        );
+        let Block::Activity { steps } = &blocks[2] else {
+            panic!("expected activity, got {:?}", blocks[2]);
+        };
+        assert_eq!(steps[1], Step::Thinking("Let me see.".to_owned()));
+        assert_eq!(block_of_ask(&blocks, "Fix it?"), Some(1));
+
+        // Text after it is whole, so the two stay apart.
+        let blocks = read(&[thinks("Short.", "updates"), says("All of it.")]);
+        assert_eq!(blocks.len(), 2);
     }
 
     #[test]
@@ -1164,7 +1221,7 @@ mod tests {
             says("Fine. Is **red** or `blue` better?"),
         ]);
         let text_at = |index: Option<usize>| match &blocks[index.unwrap()] {
-            Block::Prose { markdown } => markdown.clone(),
+            Block::Prose { markdown, .. } => markdown.clone(),
             block => panic!("{block:?}"),
         };
         assert_eq!(

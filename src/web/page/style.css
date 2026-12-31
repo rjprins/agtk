@@ -221,6 +221,7 @@ details[open] > summary::after { transform: rotate(45deg); }
 
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child { margin-bottom: 0; }
+.summary > :last-child::after { content: " · summary"; color: var(--dim); }
 .prose p { margin: 0 0 10px; white-space: pre-line; }
 .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 {
   margin: 18px 0 6px;
