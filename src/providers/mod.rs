@@ -157,6 +157,7 @@ impl ProviderSession {
                 project_root: target.project_root,
                 worktree_path: target.worktree_path,
                 initial_input: None,
+                independent: false,
             },
             conversation_id: self.provider_session_id.clone(),
         }

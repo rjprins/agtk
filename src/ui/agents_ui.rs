@@ -1359,6 +1359,7 @@ impl Workspace {
             project_root: parent.project_root.clone(),
             worktree_path: existing(parent.worktree_path.clone()),
             initial_input: None,
+            independent: false,
         };
         // A fork from the menu takes the selection; a scripted one stays out of the way.
         let placement = super::sessions::Placement {
@@ -1575,6 +1576,7 @@ impl Workspace {
             project_root: record.project_root.clone(),
             worktree_path: existing(record.worktree_path.clone()),
             initial_input: None,
+            independent: false,
         };
         chosen.apply(&mut params);
         let placement = super::sessions::Placement {

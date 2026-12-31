@@ -979,6 +979,7 @@ impl Workspace {
                 project_root: Some(root.to_owned()),
                 worktree_path: Some(root.to_owned()),
                 initial_input: None,
+                independent: false,
             },
             None,
         );

@@ -3223,6 +3223,54 @@ fn news_reaches_a_fullscreen_agent_whose_page_is_showing() {
 
 #[test]
 #[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
+fn an_independent_session_has_no_link_to_the_agent_that_started_it() {
+    let app = App::new();
+    let starter = app.request("session.create", json!({"kind":"claude","name":"starter"}));
+    let starter = starter["id"].as_str().unwrap().to_owned();
+    let start =
+        |params: Value| match app.request_body_from(Some(&starter), "session.create", params) {
+            ResponseBody::Success(session) => session,
+            body => panic!("{body:?}"),
+        };
+    let report_done = || {
+        app.request_body_from(
+            Some(&starter),
+            "session.report_turn_end",
+            json!({"sessionId":starter,"outcome":"done"}),
+        )
+    };
+
+    let peer = start(json!({"kind":"claude","name":"peer","independent":true}));
+    assert_eq!(peer["startedBy"], Value::Null);
+    app.request(
+        "session.set_state",
+        json!({"sessionId":peer["id"],"state":"busy"}),
+    );
+    let sent = app.request_body_from(
+        peer["id"].as_str(),
+        "session.message_manager",
+        json!({"text":"Hello?"}),
+    );
+    assert!(
+        matches!(&sent, ResponseBody::Failure(error) if error.code == ErrorCode::OperationRefused),
+        "{sent:?}"
+    );
+    // The starter does not wait for it.
+    let reported = report_done();
+    assert!(matches!(reported, ResponseBody::Success(_)), "{reported:?}");
+
+    let worker = start(json!({"kind":"claude","name":"worker"}));
+    assert_eq!(worker["startedBy"], json!(starter));
+    app.request(
+        "session.set_state",
+        json!({"sessionId":worker["id"],"state":"busy"}),
+    );
+    let reported = report_done();
+    assert!(matches!(reported, ResponseBody::Failure(_)), "{reported:?}");
+}
+
+#[test]
+#[ignore = "requires AGTK_TEST_DISPLAY private Wayland compositor"]
 fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     let mut app = App::new();
     // Shows an input box, as Claude Code does, and echoes what it is sent.

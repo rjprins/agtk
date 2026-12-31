@@ -87,6 +87,7 @@ pub(super) fn relaunch_params(record: &SessionRecord) -> CreateSessionParams {
         project_root: record.project_root.clone(),
         worktree_path: existing(record.worktree_path.as_deref()),
         initial_input: None,
+        independent: false,
     }
 }
 

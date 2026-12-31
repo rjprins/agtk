@@ -149,7 +149,7 @@ impl Workspace {
                 let manager_id = sender
                     .started_by
                     .clone()
-                    .ok_or("no agent started this session")?;
+                    .ok_or("this session has no manager")?;
                 let manager = self
                     .sessions
                     .borrow()

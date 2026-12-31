@@ -540,6 +540,7 @@ Each hook runs in the background on its own, so neither the window nor the next 
 agtkctl state
 agtkctl session create --kind codex --cwd /absolute/project
 agtkctl session create --kind antigravity --cwd /absolute/project
+agtkctl session create --kind claude --cwd /absolute/project --independent
 agtkctl session text SESSION_ID --lines 200
 agtkctl session restart SESSION_ID
 agtkctl session fork SESSION_ID
@@ -621,6 +622,7 @@ The tools cover sessions, parking, the pinned session and its nudge, focus mode,
 
 An agent can start other agents with `launch_agent` and give them work, as a manager. agtk does not hand out work itself; it passes on the news between them.
 
+- An agent can also start a session that works for you and not for that agent: `launch_agent` with `independent: true`, or `agtkctl session create` with `--independent`. agtk then does not record who started it, so `startedBy` is null. What the session asks goes to you, its row shows its project instead of a manager, the agent that started it does not wait for it, and `message_manager` is refused. Ask an agent to hand something off to a separate session to get one.
 - The manager calls `notify_when_done` with the ID of a session it wants to hear about, and again with `notify: false` to turn that off. It is off until the manager asks for it.
 - agtk then sends the manager a prompt each time that agent stops: it ended its turn, asks something, reports a question for you, that its work is done or that it waits on others, exited, or its session was closed. Each stop is sent once. An agent that still waits for agents it started itself has not stopped, and neither has a parked one.
 - A stop that asks nothing of the manager does not wake it. agtk sends it along with the next news, or on its own once the agent has rested for 30 minutes. That goes for work you gave the agent yourself in its own session, a wait for something else such as a deploy or reviewers, and the same wait as before. An agent that left a shell or agents running in the background is told after 10 minutes. Messages, permission questions, finished work, and waits on the manager or on you are sent at once.

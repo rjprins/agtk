@@ -2113,6 +2113,7 @@ impl Workspace {
                 project_root: None,
                 worktree_path: None,
                 initial_input: Some(settings.prompt(item.pull_request.id)),
+                independent: false,
             },
             placement,
             pending,

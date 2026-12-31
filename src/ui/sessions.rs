@@ -665,6 +665,7 @@ impl Workspace {
                 project_root: None,
                 worktree_path: None,
                 initial_input: None,
+                independent: false,
             },
             None,
         );
@@ -742,21 +743,19 @@ impl Workspace {
                 || self.selected_session_id().is_none());
         let unattended = placement.as_ref().is_some_and(|p| p.unattended);
         // A relaunch keeps who started the row; a new session asked for from
-        // another one records that one.
+        // another one records that one, unless it is to be independent of it.
         let started_by = placement
             .as_ref()
             .and_then(|p| p.started_by.clone())
             .or_else(|| {
                 pending
                     .as_ref()
-                    .filter(|pending| {
-                        matches!(
-                            pending.request.command,
-                            ControlCommand::SessionCreate(_)
-                                | ControlCommand::SessionFork(_)
-                                | ControlCommand::AgentRestore(_)
-                                | ControlCommand::PrLaunchReview(_)
-                        )
+                    .filter(|pending| match &pending.request.command {
+                        ControlCommand::SessionCreate(params) => !params.independent,
+                        ControlCommand::SessionFork(_)
+                        | ControlCommand::AgentRestore(_)
+                        | ControlCommand::PrLaunchReview(_) => true,
+                        _ => false,
                     })
                     .and_then(|pending| pending.request.origin_session_id.clone())
                     .filter(|origin| self.sessions.borrow().contains_key(origin))

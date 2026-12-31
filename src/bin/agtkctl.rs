@@ -784,9 +784,15 @@ fn parse_session_create(arguments: &[String]) -> Result<ControlCommand, Failure>
     let mut project_root = None;
     let mut worktree_path = None;
     let mut initial_input = None;
+    let mut independent = false;
     let mut index = 0;
     while index < arguments.len() {
         let option = arguments[index].as_str();
+        if option == "--independent" {
+            independent = true;
+            index += 1;
+            continue;
+        }
         let value = arguments
             .get(index + 1)
             .ok_or_else(|| Failure::Usage(format!("{option} requires a value")))?
@@ -818,6 +824,7 @@ fn parse_session_create(arguments: &[String]) -> Result<ControlCommand, Failure>
         project_root,
         worktree_path,
         initial_input,
+        independent,
     }))
 }
 

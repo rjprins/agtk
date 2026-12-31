@@ -162,6 +162,10 @@ pub struct CreateSessionParams {
     pub project_root: Option<PathBuf>,
     pub worktree_path: Option<PathBuf>,
     pub initial_input: Option<String>,
+    /// The session works for the user, not for the agent that asks for it, so
+    /// agtk does not record that one as its starter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub independent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

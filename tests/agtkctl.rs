@@ -296,6 +296,7 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
             "/tmp",
             "--name",
             "Probe",
+            "--independent",
             "--initial-input",
             "hello",
         ],
@@ -308,6 +309,7 @@ fn session_mutation_commands_have_typed_protocol_mappings() {
             project_root: None,
             worktree_path: None,
             initial_input: Some("hello".to_owned()),
+            independent: true,
         }),
     );
     assert_fixture_command(

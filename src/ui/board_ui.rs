@@ -2846,6 +2846,7 @@ impl Workspace {
                     project_root: Some(root.clone()),
                     worktree_path: Some(root),
                     initial_input: Some(prompt),
+                    independent: false,
                 },
                 None,
             );

@@ -230,6 +230,7 @@ impl<B: ControlBackend> McpServer<B> {
                     project_root: params.project_root,
                     worktree_path: params.worktree_path,
                     initial_input: params.initial_command,
+                    independent: false,
                 })
             }
             "launch_agent" => {
@@ -252,6 +253,7 @@ impl<B: ControlBackend> McpServer<B> {
                     project_root: params.project_root,
                     worktree_path: params.worktree_path,
                     initial_input: params.initial_input,
+                    independent: params.independent,
                 })
             }
             "fork_session" => ControlCommand::SessionFork(parse_args(arguments)?),
@@ -440,6 +442,7 @@ impl<B: ControlBackend> McpServer<B> {
                 project_root: Some(repo_root),
                 worktree_path: Some(path),
                 initial_input: params.initial_input,
+                independent: params.independent,
             }))?;
         Ok(ToolOutput::Json(
             json!({"session":session,"worktree":created}),
@@ -720,6 +723,8 @@ struct LaunchAgentArgs {
     purpose: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    #[serde(default)]
+    independent: bool,
 }
 
 impl LaunchAgentArgs {
@@ -780,7 +785,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "launch_agent",
             "Launch agent",
-            "Launch Codex, Claude or Antigravity directly with optional arguments and initial input. Missing projectRoot and worktreePath are inferred from the Git checkout containing cwd; explicit associations take precedence. The session opens in the background and does not take the selection. Give branch, purpose and projectRoot to create a new worktree first and start the agent inside it; the result then holds both the session and the worktree. model picks the model the agent starts with. effort sets the reasoning effort: low, medium, high, xhigh or max for Claude and Antigravity; minimal, low, medium, high, xhigh, max or ultra for Codex. Available efforts depend on the model. Leave either out for the agent's default; for Claude that is the model and effort the user chose for new sessions in agtk. Codex starts with --approve-for-me, automatic review of its approval requests in the workspace-write sandbox, unless args choose a mode, such as --dangerously-bypass-approvals-and-sandbox, --ask-for-approval, --sandbox or --profile.",
+            "Launch Codex, Claude or Antigravity directly with optional arguments and initial input. Missing projectRoot and worktreePath are inferred from the Git checkout containing cwd; explicit associations take precedence. The session opens in the background and does not take the selection. Give branch, purpose and projectRoot to create a new worktree first and start the agent inside it; the result then holds both the session and the worktree. model picks the model the agent starts with. effort sets the reasoning effort: low, medium, high, xhigh or max for Claude and Antigravity; minimal, low, medium, high, xhigh, max or ultra for Codex. Available efforts depend on the model. Leave either out for the agent's default; for Claude that is the model and effort the user chose for new sessions in agtk. Codex starts with --approve-for-me, automatic review of its approval requests in the workspace-write sandbox, unless args choose a mode, such as --dangerously-bypass-approvals-and-sandbox, --ask-for-approval, --sandbox or --profile. You are the manager of the agent you start: what it asks comes to you, message_manager reaches you, and your session waits while it works. Give independent true when the user wants a separate session that works for them and not for you, such as when they ask to hand work off. agtk then does not link the two: what it asks goes to the user, and it cannot message you. Say in its initialInput that it works for the user and does not report to you, and do not call notify_when_done for it.",
             launch_schema(true),
         ),
         tool(
@@ -1326,7 +1331,7 @@ fn tool_definitions() -> Vec<Value> {
         tool(
             "message_manager",
             "Message the agent that started you",
-            "Send a message to the agent that started your session through agtk, such as a result it needs or a question only it can answer. At most 4000 characters. agtk keeps it until that agent rests at its input box, so it never interrupts a turn or mixes with what the user types there; it can take a while when that agent is busy. When you cannot go on without the answer, end your turn after it and report set_waiting_on_others; the answer comes in as a prompt. Refused when no agent started your session or that session is closed: then tell the user instead. The result gives the managerId, managerName and managerState.",
+            "Send a message to the agent that started your session through agtk, such as a result it needs or a question only it can answer. At most 4000 characters. agtk keeps it until that agent rests at its input box, so it never interrupts a turn or mixes with what the user types there; it can take a while when that agent is busy. When you cannot go on without the answer, end your turn after it and report set_waiting_on_others; the answer comes in as a prompt. Refused when no agent started your session, when it was started as independent, or when that agent's session is closed: then tell the user instead. The result gives the managerId, managerName and managerState.",
             schema(
                 &[(
                     "text",
@@ -1374,6 +1379,7 @@ fn launch_schema(agent: bool) -> Value {
         properties.push(("branch", string()));
         properties.push(("baseBranch", string()));
         properties.push(("purpose", string()));
+        properties.push(("independent", json!({"type":"boolean","default":false})));
         required.push("provider");
     } else {
         properties.push(("initialCommand", string()));

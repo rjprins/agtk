@@ -147,6 +147,7 @@ fn launch_params(cwd: &Path) -> CreateSessionParams {
         project_root: None,
         worktree_path: None,
         initial_input: None,
+        independent: false,
     }
 }
 
@@ -181,6 +182,7 @@ fn custom_session_plan_preserves_validated_launch_details() {
         project_root: None,
         worktree_path: None,
         initial_input: Some("printf ready".to_owned()),
+        independent: false,
     };
 
     let plan = SessionLaunchPlan::new(params).expect("valid launch plan");
@@ -206,6 +208,7 @@ fn session_plan_expands_home_shorthand_for_launch_directories() {
         project_root: Some(PathBuf::from("~")),
         worktree_path: Some(PathBuf::from("~")),
         initial_input: None,
+        independent: false,
     };
 
     let plan = SessionLaunchPlan::new(params).expect("home shorthand is a valid directory");
@@ -226,6 +229,7 @@ fn session_plan_rejects_a_missing_working_directory() {
         project_root: None,
         worktree_path: None,
         initial_input: None,
+        independent: false,
     };
 
     let error = SessionLaunchPlan::new(params).expect_err("missing cwd must fail");
@@ -244,6 +248,7 @@ fn session_plan_rejects_a_missing_executable() {
         project_root: None,
         worktree_path: None,
         initial_input: None,
+        independent: false,
     };
 
     let error = SessionLaunchPlan::new(params).expect_err("missing executable must fail");
@@ -262,6 +267,7 @@ fn session_plan_rejects_missing_project_and_nul_arguments() {
         project_root: Some(PathBuf::from("/definitely/missing/agtk-project")),
         worktree_path: None,
         initial_input: None,
+        independent: false,
     };
     assert!(
         SessionLaunchPlan::new(missing_project)
@@ -279,6 +285,7 @@ fn session_plan_rejects_missing_project_and_nul_arguments() {
         project_root: None,
         worktree_path: None,
         initial_input: None,
+        independent: false,
     };
     assert!(
         SessionLaunchPlan::new(nul_argument)
@@ -373,6 +380,7 @@ fn agent_plan_passes_the_first_prompt_as_an_argument_instead_of_typing_it() {
         project_root: None,
         worktree_path: None,
         initial_input: Some("-fix the\nbuild".to_owned()),
+        independent: false,
     };
 
     let plan = SessionLaunchPlan::new(params.clone()).expect("valid launch plan");

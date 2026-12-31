@@ -51,6 +51,11 @@ wants to hear about; agtk only carries the news.
 
 11. What an agent asks goes to the agent that started it, also when that one does not
    follow it; see [asks](0014-asks.md). It is never held back.
+12. An agent can start a session that is its equal, with `independent` on
+   `launch_agent`. agtk then does not record who started it, since 2026-12-31. The words
+   in the prompt alone were not enough: agtk still sent its asks to the agent that
+   started it, and kept that agent waiting. It is a choice at the start and not the
+   default, because most agents that start another one do need its result.
 
 ## Stops that are held back
 

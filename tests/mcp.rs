@@ -247,6 +247,7 @@ fn spawning_a_shell_passes_its_initial_command_as_input() {
             project_root: None,
             worktree_path: None,
             initial_input: Some("cargo test".to_owned()),
+            independent: false,
         })]
     );
 }
@@ -681,6 +682,43 @@ fn launching_antigravity_over_mcp_passes_its_native_flags() {
 }
 
 #[test]
+fn an_agent_can_start_a_session_that_is_independent_of_it() {
+    let backend = MockBackend::default();
+    for result in [
+        json!({"id":"claude-1"}),
+        json!({"id":"claude-2"}),
+        json!({"path":"/work/agtk-fix-login"}),
+        json!({"id":"claude-3"}),
+    ] {
+        backend.results.borrow_mut().push_back(Ok(result));
+    }
+    let mut server = McpServer::new(backend);
+    for arguments in [
+        json!({"provider":"claude","cwd":"/work/agtk"}),
+        json!({"provider":"claude","cwd":"/work/agtk","independent":true}),
+        json!({"provider":"claude","projectRoot":"/work/agtk","branch":"fix-login","purpose":"x","independent":true}),
+    ] {
+        let response = server
+            .handle(request(
+                9,
+                "tools/call",
+                json!({"name":"launch_agent","arguments":arguments}),
+            ))
+            .unwrap();
+        assert_eq!(response["result"]["isError"], false);
+    }
+    let calls = server.backend().calls.borrow();
+    let independent = calls
+        .iter()
+        .filter_map(|call| match call {
+            ControlCommand::SessionCreate(params) => Some(params.independent),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(independent, [false, true, true]);
+}
+
+#[test]
 fn launching_an_agent_with_a_branch_creates_the_worktree_first() {
     let backend = MockBackend::default();
     backend.results.borrow_mut().push_back(Ok(json!({
@@ -733,6 +771,7 @@ fn launching_an_agent_with_a_branch_creates_the_worktree_first() {
                 project_root: Some("/work/agtk".into()),
                 worktree_path: Some("/work/agtk-fix-login".into()),
                 initial_input: Some("Fix the login redirect".to_owned()),
+                independent: false,
             }),
         ]
     );

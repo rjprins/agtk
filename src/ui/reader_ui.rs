@@ -2581,6 +2581,7 @@ impl Workspace {
                 project_root: record.project_root.filter(|path| path.is_dir()),
                 worktree_path: worktree,
                 initial_input: Some(command.to_owned()),
+                independent: false,
             },
             None,
         );

@@ -55,5 +55,6 @@ pub fn session_params(
         project_root: Some(source.to_owned()),
         worktree_path: Some(source.to_owned()),
         initial_input: Some(PROMPT.to_owned()),
+        independent: false,
     })
 }
