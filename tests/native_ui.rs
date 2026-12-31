@@ -154,6 +154,7 @@ impl App {
                 self.directory.path().join("emacs-args"),
             )
             .env("AGTK_AZURE_BIN", self.directory.path().join("fake-az"))
+            .env("AGTK_GITHUB_BIN", self.directory.path().join("fake-gh"))
             .env("AGTK_BD_BIN", self.directory.path().join("fake-bd"))
             .env(
                 "AGTK_BD_ISSUES_FILE",
@@ -351,6 +352,25 @@ fn board_columns(app: &App) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// Waits for the links to pull requests on a card, or on a session without one.
+fn wait_pull_requests(app: &App, card: &str, expected: &[&str]) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let inspection = app.request("ui.inspect", json!({}));
+        let links = find_node(&inspection["root"], card)
+            .and_then(|card| card["children"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|link| link["label"].as_str())
+            .collect::<Vec<_>>();
+        if links == expected {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{card}: {links:?}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn find_node<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
     if node["id"] == id {
         return Some(node);
@@ -508,6 +528,10 @@ fn the_board_shows_the_chosen_epics_of_azure_devops_and_the_users_other_work() {
     wait_board(&app, "what the pull request waits for", |columns| {
         columns == expected("Waits: review of PR 42")
     });
+    // Its card leads there, also without a session.
+    let link = "PR 42 | https://dev.azure.com/org/project/_git/repo/pullrequest/42?_a=files";
+    wait_pull_requests(&app, "board-card-12", &[link]);
+    wait_pull_requests(&app, "board-card-11", &[]);
 
     // Only its worktree says which ticket the session is for.
     let agent = app.request(
@@ -959,7 +983,7 @@ fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
     std::fs::create_dir_all(&logs).unwrap();
     let write_log = |id: &str, prompt: &str, cwd: &std::path::Path| {
         let lines = [
-            json!({"type":"session_meta","payload":{"id":id,"cwd":cwd}}),
+            json!({"type":"session_meta","payload":{"id":id,"cwd":cwd,"git":{"branch":id}}}),
             json!({"type":"response_item","payload":{"role":"user","content":prompt}}),
             json!({"type":"response_item","payload":{"role":"assistant","content":"Done."}}),
         ];
@@ -970,6 +994,35 @@ fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
         )
         .unwrap();
     };
+    for args in [
+        &["init", "-q", "letters"][..],
+        &[
+            "-C",
+            "letters",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:me/letters.git",
+        ][..],
+    ] {
+        let git = Command::new("git").args(args).current_dir(&here).status();
+        assert!(git.unwrap().success());
+    }
+    // The branches come in the order of their names: b0 is codex-old-1.
+    let pull_request = |number: u64, state: &str| {
+        json!({"nodes":[{"number":number,"title":"Letters","state":state,"isDraft":false,
+            "url":format!("https://github.com/me/letters/pull/{number}"),"viewerDidAuthor":true,
+            "headRepository":{"nameWithOwner":"me/letters"}}]})
+    };
+    let answer = json!({"data":{"r0":{"defaultBranchRef":{"name":"main"},
+        "b0":pull_request(3, "MERGED"),"b1":pull_request(4, "OPEN")}}});
+    let fake_gh = here.join("fake-gh");
+    std::fs::write(
+        &fake_gh,
+        format!("#!/bin/sh\n[ \"$1 $2\" = 'api graphql' ] || exit 2\necho '{answer}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_gh, std::fs::Permissions::from_mode(0o700)).unwrap();
     write_log("codex-old-1", "Find the old letters", &project);
     write_log("codex-other-1", "Something else", &here);
     let create = |name: &str| {
@@ -1028,6 +1081,13 @@ fn the_board_of_a_project_without_a_ticket_system_has_its_sessions() {
                 &["Find the old letters |  | 0"],
             )
     });
+
+    // A session has the pull request of its branch, also when it is closed.
+    let link =
+        |label: &str, number: u64| format!("{label} | https://github.com/me/letters/pull/{number}");
+    wait_pull_requests(&app, "board-card-codex-old-1", &[&link("PR 3 merged", 3)]);
+    wait_pull_requests(&app, &format!("board-card-{stamps}"), &[&link("PR 4", 4)]);
+    wait_pull_requests(&app, &format!("board-card-{writing}"), &[]);
 
     // Done folds to its name and count, and agtk remembers that.
     app.activate_action("board-toggle-done");

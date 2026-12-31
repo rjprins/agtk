@@ -30,6 +30,7 @@ pub(super) struct LogFacts {
     ai_title: Option<String>,
     last_prompt: Option<String>,
     branch: Option<String>,
+    pull_request: Option<String>,
     prompt_count: u32,
     /// First and last entry times in Unix milliseconds. The file time is no
     /// substitute: Claude rewrites old logs when it lists them.
@@ -92,6 +93,7 @@ pub(super) fn session_from_facts(
         first_prompt: facts.first_prompt,
         last_prompt: facts.last_prompt,
         branch: facts.branch.filter(|branch| branch != "HEAD"),
+        pull_request: facts.pull_request,
         prompt_count: facts.prompt_count,
         cwd,
         created_at: facts.first_activity.unwrap_or(candidate.modified_at),
@@ -167,6 +169,8 @@ fn scan_line(provider: AgentProvider, line: &[u8], facts: &mut LogFacts) {
                 "aiTitle"
             } else if contains(line, r#""type":"last-prompt""#) {
                 "lastPrompt"
+            } else if contains(line, r#""type":"pr-link""#) {
+                "prUrl"
             } else {
                 return;
             };
@@ -177,6 +181,7 @@ fn scan_line(provider: AgentProvider, line: &[u8], facts: &mut LogFacts) {
             match field {
                 "customTitle" => facts.custom_title = value,
                 "aiTitle" => facts.ai_title = value,
+                "prUrl" => facts.pull_request = value.or(facts.pull_request.take()),
                 _ => {
                     if let Some(prompt) = value.filter(|prompt| !skip_user_text(prompt)) {
                         facts.last_prompt = Some(truncate_chars(&prompt, 400));

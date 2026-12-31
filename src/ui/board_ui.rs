@@ -4,9 +4,10 @@
 use super::*;
 use crate::ask::Ask;
 use crate::azure::PrAttention;
+use crate::board::github::{self, PrClue};
 use crate::board::{
-    self, Board, Card, ColumnKind, EpicChoice, Move, SessionTask, Stage, Standing, TicketSystem,
-    shorten,
+    self, Board, Card, ColumnKind, EpicChoice, Move, PrLink, PrStage, SessionTask, Stage, Standing,
+    TicketSystem, shorten,
 };
 use crate::persist::now_millis;
 use crate::providers::{AgentProvider, ProviderSession};
@@ -31,6 +32,8 @@ const DONE_SESSION_MS: u64 = 14 * 24 * 60 * 60 * 1_000;
 const LAST_MESSAGE_CHARS: usize = 1_500;
 /// The agents' logs change less that matters here, and there are many.
 const PAST_RELOAD_SECONDS: u64 = 600;
+/// How old the pull requests from GitHub get before a board in view asks again.
+const GITHUB_RELOAD_SECONDS: u64 = 120;
 /// The epics the user chose per project, by the project's root.
 const CHOSEN_EPICS_PREFERENCE: &str = "boardEpics";
 type ChosenEpics = HashMap<String, Vec<String>>;
@@ -111,6 +114,7 @@ struct CardView {
     /// It is a session that is still open.
     can_close: bool,
     relation: Option<Relation>,
+    pull_requests: Vec<PrLink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +147,7 @@ struct TaskSession {
     name: String,
     standing: Standing,
     is_parked: bool,
+    pull_request: Option<PrLink>,
 }
 
 /// A running session that has no card, such as a manager.
@@ -173,6 +178,8 @@ struct BoardStandings {
     loose_sessions: Vec<LooseSession>,
     /// Those of the sessions and the pull requests, by task.
     standings: HashMap<String, Vec<Standing>>,
+    /// Those of the sessions and the open ones of the ticket, by task.
+    pull_requests: HashMap<String, Vec<PrLink>>,
 }
 
 /// A closed conversation about a task.
@@ -207,6 +214,7 @@ struct DetailView {
     whose_move: Move,
     /// Its page in the browser, and what to call that.
     link: Option<(String, String)>,
+    pull_requests: Vec<PrLink>,
     before: Vec<Before>,
     after: Vec<(String, String)>,
     /// The other tasks that wait for this one, also through others.
@@ -247,6 +255,9 @@ pub(super) struct ReadBoard {
     /// the project, by its own ID.
     past: HashMap<String, Vec<PastSession>>,
     past_loaded_at: Option<std::time::Instant>,
+    /// The pull requests on GitHub, by conversation.
+    github: HashMap<String, PrLink>,
+    github_loaded_at: Option<std::time::Instant>,
 }
 
 impl ReadBoard {
@@ -261,6 +272,8 @@ impl ReadBoard {
             chosen: Vec::new(),
             past: HashMap::new(),
             past_loaded_at: None,
+            github: HashMap::new(),
+            github_loaded_at: None,
         }
     }
 }
@@ -646,6 +659,7 @@ impl Workspace {
             let root = workspace.board.state.borrow().root.clone();
             if let Some(read) = workspace.read_boards.borrow_mut().get_mut(&root) {
                 read.past_loaded_at = None;
+                read.github_loaded_at = None;
             }
             workspace.load_board(&root);
         });
@@ -1262,12 +1276,19 @@ impl Workspace {
                 )
             })
             .collect::<Vec<_>>();
+        let links = |links: &[PrLink]| {
+            let links = links.iter().map(|link| {
+                let label = format!("{} | {}", link.label(), link.url);
+                node(format!("board-pr-{}", link.id), "link", label, Vec::new())
+            });
+            links.collect::<Vec<_>>()
+        };
         nodes.extend(view.loose_sessions.iter().map(|loose| {
             node(
                 format!("board-loose-{}", loose.session.id),
                 "button",
                 format!("{} | {}", loose.session.name, loose_session_line(loose)),
-                Vec::new(),
+                links(loose.session.pull_request.as_slice()),
             )
         }));
         let widgets = children(self.board.columns.upcast_ref());
@@ -1286,7 +1307,7 @@ impl Workspace {
                             format!("board-card-{}", card.card.id),
                             "button",
                             format!("{} | {line} | {}", card.card.title, card.card.holds_up),
-                            Vec::new(),
+                            links(&card.pull_requests),
                         )
                     }
                 })
@@ -1415,6 +1436,7 @@ impl Workspace {
                         window.open_followed_card();
                         window.render_board();
                         window.load_past_sessions(&root);
+                        window.load_github_pull_requests(&root);
                     }
                     window.refresh_board_controls();
                 }
@@ -1488,6 +1510,72 @@ impl Workspace {
                                 .collect();
                         }
                         Err(error) => read.error = Some(error.to_string()),
+                    }
+                }
+                for window in workspace.all_windows() {
+                    if window.visible_board().as_ref() == Some(&root) {
+                        window.render_board();
+                        window.load_github_pull_requests(&root);
+                    }
+                }
+            },
+        );
+    }
+
+    /// Finds the pull requests on GitHub of the sessions on the board. The ones
+    /// in Azure DevOps agtk follows already.
+    fn load_github_pull_requests(&self, root: &str) {
+        let conversations = {
+            let mut boards = self.read_boards.borrow_mut();
+            let Some(read) = boards.get_mut(root) else {
+                return;
+            };
+            let is_recent = read
+                .github_loaded_at
+                .is_some_and(|at| at.elapsed().as_secs() < GITHUB_RELOAD_SECONDS);
+            if is_recent {
+                return;
+            }
+            read.github_loaded_at = Some(std::time::Instant::now());
+            let sessions = self.sessions.borrow();
+            let open = project_agents(&sessions, root)
+                .into_iter()
+                .filter_map(|record| record.conversation_id.clone());
+            // Only where the sessions are the tasks does a closed one have a card.
+            let closed = read.past.keys().filter(|_| read.system.is_none()).cloned();
+            open.chain(closed).collect::<HashSet<_>>()
+        };
+        let discovery = self.provider_discovery();
+        let project = PathBuf::from(root);
+        let root = root.to_owned();
+        self.run_on(
+            &self.board_io,
+            move || {
+                let clues = discovery
+                    .discover(now_millis(), &BTreeSet::new())?
+                    .into_iter()
+                    .filter(|session| conversations.contains(&session.provider_session_id))
+                    .map(|session| {
+                        let clue = PrClue {
+                            url: session.pull_request,
+                            branch: session.branch,
+                        };
+                        (session.provider_session_id, clue)
+                    })
+                    .collect();
+                github::pull_requests(&project, &clues)
+            },
+            move |workspace, result| {
+                match result {
+                    Ok(found) => {
+                        if let Some(read) = workspace.read_boards.borrow_mut().get_mut(&root) {
+                            read.github = found;
+                        }
+                    }
+                    // The board works without them, and what it had may still be right.
+                    Err(error) => {
+                        eprintln!("agtk: no pull requests from GitHub for {root}: {error}");
+                        return;
                     }
                 }
                 for window in workspace.all_windows() {
@@ -1802,6 +1890,7 @@ impl Workspace {
             questions,
             loose_sessions,
             standings,
+            mut pull_requests,
         } = self.board_standings(board, &state.root);
         let opened = state.opened.as_deref().and_then(|id| board.task(id));
         // Without neighbours there is nothing to tell apart.
@@ -1828,6 +1917,7 @@ impl Workspace {
                     relation: opened
                         .map(|opened| relation(board, opened, &card.id))
                         .filter(|relation| has_linked || *relation == Relation::Opened),
+                    pull_requests: pull_requests.get(&card.id).cloned().unwrap_or_default(),
                     card,
                     is_session: read.system.is_none(),
                     can_close: read.system.is_none() && column.kind != ColumnKind::Done,
@@ -1899,6 +1989,7 @@ impl Workspace {
                 link: read.system.as_ref().and_then(|system| {
                     Some((system.url(&task.id)?, format!("Open in {}", system.name())))
                 }),
+                pull_requests: pull_requests.remove(&task.id).unwrap_or_default(),
                 description: task.description.trim().to_owned(),
                 notes: task.notes.trim().to_owned(),
                 before: task
@@ -1960,6 +2051,10 @@ impl Workspace {
         let mut loose_sessions = Vec::new();
         let mut asks = HashMap::<String, Vec<TaskAsk>>::new();
         let mut standings = HashMap::<String, Vec<Standing>>::new();
+        let mut pull_requests = HashMap::<String, Vec<PrLink>>::new();
+        let boards = self.read_boards.borrow();
+        let on_github = boards.get(root).map(|read| &read.github);
+        let in_azure = self.session_pr_cache.borrow();
         let facts_of = |record: &SessionRecord| facts.get(&record.id).copied().unwrap_or_default();
         for record in project_agents(&sessions, root) {
             let facts = facts_of(record);
@@ -1990,8 +2085,16 @@ impl Workspace {
                 name: record.name.clone(),
                 standing: standing(record, facts),
                 is_parked: record.is_parked(),
+                pull_request: in_azure.get(&record.id).map(PrLink::from).or_else(|| {
+                    let conversation = record.conversation_id.as_ref()?;
+                    on_github?.get(conversation).cloned()
+                }),
             };
             if let Some(task) = own_task {
+                pull_requests
+                    .entry(task.to_owned())
+                    .or_default()
+                    .extend(session.pull_request.clone());
                 standings
                     .entry(task.to_owned())
                     .or_default()
@@ -2031,13 +2134,46 @@ impl Workspace {
         for (task, standing) in self.pull_request_standings(board, root) {
             standings.entry(task).or_default().push(standing);
         }
+        for (task, link) in self.ticket_pull_requests(board, root) {
+            pull_requests.entry(task).or_default().push(link);
+        }
+        // The card of a closed session has the ID of its conversation.
+        for (conversation, link) in on_github.into_iter().flatten() {
+            if board.task(conversation).is_some() {
+                pull_requests
+                    .entry(conversation.clone())
+                    .or_default()
+                    .push(link.clone());
+            }
+        }
+        for links in pull_requests.values_mut() {
+            tidy_pull_requests(links);
+        }
         BoardStandings {
             sessions: by_task,
             questions,
             loose_sessions,
             asks,
             standings,
+            pull_requests,
         }
+    }
+
+    /// The open pull requests that the ticket system ties to a task, also when
+    /// no session works on it any more.
+    fn ticket_pull_requests(&self, board: &Board, root: &str) -> Vec<(String, PrLink)> {
+        let cache = self.pr_context_cache.borrow();
+        cache
+            .get(&azure_ui::pr_cache_key(Path::new(root)))
+            .into_iter()
+            .flat_map(|context| &context.pull_requests)
+            .flat_map(|item| {
+                let link = PrLink::from(&item.pull_request);
+                board
+                    .tasks_of_pull_request(link.id)
+                    .map(move |task| (task.to_owned(), link.clone()))
+            })
+            .collect()
     }
 
     /// What the user's own open pull requests say about the tasks they are for.
@@ -2146,9 +2282,9 @@ impl Workspace {
     }
 
     /// A session without a card. It goes to the session, as there is no card to open.
-    fn loose_session_button(&self, loose: &LooseSession) -> gtk::Button {
+    fn loose_session_button(&self, loose: &LooseSession) -> gtk::Widget {
         let line = loose_session_line(loose);
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
         for (text, classes) in [
             (&loose.session.name, &["body"][..]),
             (&line, &["caption", "board-move"]),
@@ -2158,8 +2294,10 @@ impl Workspace {
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.set_max_width_chars(LOOSE_SESSION_CHARS);
             label.set_css_classes(classes);
-            content.append(&label);
+            lines.append(&label);
         }
+        let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        content.append(&lines);
         let button = gtk::Button::builder()
             .child(&content)
             .tooltip_text(format!(
@@ -2173,6 +2311,70 @@ impl Workspace {
         let id = loose.session.id.clone();
         button.connect_clicked(move |_| {
             workspace.show_session(&id);
+        });
+        let Some(link) = &loose.session.pull_request else {
+            return button.upcast();
+        };
+        let frame = gtk::Overlay::builder().child(&button).build();
+        self.lay_pull_requests_over(&frame, &content, std::slice::from_ref(link), false);
+        frame.upcast()
+    }
+
+    /// Puts the links of a card on top of it, as a button cannot hold another
+    /// one. They come after what is in `content`, which keeps room for them.
+    fn lay_pull_requests_over(
+        &self,
+        card: &gtk::Overlay,
+        content: &gtk::Box,
+        links: &[PrLink],
+        is_dimmed: bool,
+    ) {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for link in links {
+            let button = self.pull_request_button(link);
+            for class in ["flat", "accent", "caption", "board-pr"] {
+                button.add_css_class(class);
+            }
+            button.add_css_class(if link.is_own {
+                "pr-own"
+            } else {
+                "pr-of-others"
+            });
+            set_class(&button, "pr-in-review", link.stage == PrStage::InReview);
+            set_class(&button, "board-dimmed", is_dimmed);
+            list.append(&button);
+        }
+        let room = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&room);
+        let size = gtk::SizeGroup::new(gtk::SizeGroupMode::Both);
+        size.add_widget(&room);
+        size.add_widget(&list);
+        // The padding of the card, which must not count for the room in it.
+        let place = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        place.add_css_class("board-pr-place");
+        place.append(&list);
+        if content.orientation() == gtk::Orientation::Vertical {
+            place.set_halign(gtk::Align::Start);
+            place.set_valign(gtk::Align::End);
+        } else {
+            place.set_halign(gtk::Align::End);
+            place.set_valign(gtk::Align::Center);
+        }
+        card.add_overlay(&place);
+    }
+
+    /// Opens a pull request in the browser.
+    fn pull_request_button(&self, link: &PrLink) -> gtk::Button {
+        let button = gtk::Button::builder()
+            .label(link.label())
+            .tooltip_text(format!("Open {}: {}", link.label(), link.title))
+            .halign(gtk::Align::Start)
+            .build();
+        let workspace = self.clone();
+        let (id, url) = (link.id, link.url.clone());
+        button.connect_clicked(move |_| {
+            let root = workspace.board.state.borrow().root.clone();
+            workspace.open_pull_request(Path::new(&root), id, &url);
         });
         button
     }
@@ -2346,8 +2548,16 @@ impl Workspace {
             workspace.board.state.borrow_mut().clicked = Some(id.clone());
             workspace.open_card((!closes).then(|| id.clone()), false);
         });
-        if !view.can_close {
+        if !view.can_close && view.pull_requests.is_empty() {
             return button.upcast();
+        }
+        let frame = gtk::Overlay::builder().child(&button).build();
+        if !view.pull_requests.is_empty() {
+            let is_dimmed = view.relation == Some(Relation::Other);
+            self.lay_pull_requests_over(&frame, &content, &view.pull_requests, is_dimmed);
+        }
+        if !view.can_close {
+            return frame.upcast();
         }
         // Over the card and not in it, as a button cannot hold another one.
         let close = gtk::Button::builder()
@@ -2359,7 +2569,6 @@ impl Workspace {
         close.add_css_class("flat");
         close.add_css_class("board-close");
         self.connect_close(&close, &card.id);
-        let frame = gtk::Overlay::builder().child(&button).build();
         frame.add_css_class("board-session");
         frame.add_overlay(&close);
         frame.upcast()
@@ -2413,17 +2622,26 @@ impl Workspace {
         let top = gtk::Box::new(gtk::Orientation::Vertical, 2);
         top.append(&title);
         top.append(&wrapped(&detail.caption, &["caption", "dim-label"]));
+        let links = adw::WrapBox::builder()
+            .child_spacing(6)
+            .line_spacing(6)
+            .margin_top(4)
+            .build();
         if let Some((url, label)) = &detail.link {
             let link = gtk::Button::builder()
                 .label(label)
                 .tooltip_text(url)
-                .halign(gtk::Align::Start)
-                .margin_top(4)
                 .build();
             let workspace = self.clone();
             let url = url.clone();
             link.connect_clicked(move |_| workspace.open_pr_link(&url));
-            top.append(&link);
+            links.append(&link);
+        }
+        for link in &detail.pull_requests {
+            links.append(&self.pull_request_button(link));
+        }
+        if links.first_child().is_some() {
+            top.append(&links);
         }
         content.append(&top);
 
@@ -2775,6 +2993,13 @@ fn pull_request_standing(
     })
 }
 
+/// Each pull request once, those that are still open first.
+fn tidy_pull_requests(links: &mut Vec<PrLink>) {
+    let mut seen = HashSet::new();
+    links.retain(|link| seen.insert(link.url.clone()));
+    links.sort_by_key(|link| link.stage == PrStage::Merged);
+}
+
 fn column_title<'a>(board: &'a Board, task: &'a board::Task) -> &'a String {
     board
         .column(&task.status)
@@ -3073,6 +3298,26 @@ mod tests {
     }
 
     #[test]
+    fn a_card_has_each_pull_request_once_and_the_open_ones_first() {
+        let link = |id: u64, stage| PrLink {
+            id,
+            title: String::new(),
+            url: format!("https://github.com/me/shop/pull/{id}"),
+            is_own: true,
+            stage,
+        };
+        let mut links = vec![
+            link(1, PrStage::Merged),
+            link(2, PrStage::InReview),
+            link(1, PrStage::Merged),
+            link(3, PrStage::Draft),
+        ];
+        tidy_pull_requests(&mut links);
+        let labels = links.iter().map(PrLink::label).collect::<Vec<_>>();
+        assert_eq!(labels, ["PR 2", "PR 3 draft", "PR 1 merged"]);
+    }
+
+    #[test]
     fn a_manager_without_a_card_shows_how_its_agents_stand() {
         let line = |standing, started: Option<&str>| {
             loose_session_line(&LooseSession {
@@ -3081,6 +3326,7 @@ mod tests {
                     name: "Lead".to_owned(),
                     standing,
                     is_parked: false,
+                    pull_request: None,
                 },
                 is_manager: true,
                 started: started.map(str::to_owned),
@@ -3104,6 +3350,7 @@ mod tests {
             name: id.to_owned(),
             standing,
             is_parked,
+            pull_request: None,
         };
         let parked = session("parked", Standing::Rests, true);
         let first = session("first", Standing::Works, false);

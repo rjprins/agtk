@@ -854,28 +854,37 @@ impl Workspace {
         let pull_request = self.session_pr_cache.borrow().get(id).cloned();
         match pull_request {
             Some(pull_request) => {
-                self.open_pr_link(&pull_request.url);
                 let project_root = self
                     .sessions
                     .borrow()
                     .get(id)
                     .and_then(|session| session.record.project_root.clone());
-                if let Some(project_root) = project_root
-                    && let Some(marker) = self.pr_attention(&project_root, pull_request.id)
-                {
-                    self.acknowledge_pr(
-                        PrAcknowledgeParams {
-                            project_root: PathBuf::from(pr_cache_key(&project_root)),
-                            pull_request_id: pull_request.id,
-                            marker,
-                        },
-                        None,
-                    );
+                match project_root {
+                    Some(root) => {
+                        self.open_pull_request(&root, pull_request.id, &pull_request.url);
+                    }
+                    None => self.open_pr_link(&pull_request.url),
                 }
             }
             None => self
                 .overlay
                 .add_toast(adw::Toast::new("No pull request is linked to this session")),
+        }
+    }
+
+    /// Opens a pull request of the project at `root` in the browser, so the user
+    /// has seen its news.
+    pub(super) fn open_pull_request(&self, root: &Path, id: u64, url: &str) {
+        self.open_pr_link(url);
+        if let Some(marker) = self.pr_attention(root, id) {
+            self.acknowledge_pr(
+                PrAcknowledgeParams {
+                    project_root: PathBuf::from(pr_cache_key(root)),
+                    pull_request_id: id,
+                    marker,
+                },
+                None,
+            );
         }
     }
 
@@ -1433,7 +1442,7 @@ impl Workspace {
             None::<&gio::Cancellable>,
             move |result| {
                 if let Err(error) = result {
-                    workspace.show_error(&format!("Could not open Azure DevOps link: {error}"));
+                    workspace.show_error(&format!("Could not open the link: {error}"));
                 }
             },
         );

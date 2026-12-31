@@ -400,7 +400,7 @@ struct CachedFacts {
 }
 
 /// Bump when LogFacts changes meaning, so old files are reread.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize)]
 struct CacheFile {

@@ -2453,6 +2453,7 @@ mod tests {
             first_prompt: None,
             last_prompt: None,
             branch: None,
+            pull_request: None,
             prompt_count: 0,
             cwd: Some(PathBuf::from(cwd)),
             created_at: 1_000,

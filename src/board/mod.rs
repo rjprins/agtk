@@ -9,8 +9,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::azure::AzurePr;
+
 mod azure_devops;
 mod beads;
+pub mod github;
 mod sessions;
 
 pub use azure_devops::AzureProject;
@@ -18,6 +21,53 @@ pub use sessions::{SessionTask, Stage, of_sessions};
 
 /// On a card, the title of the task it waits for only has to be recognised.
 const NEED_TITLE_CHARS: usize = 44;
+
+/// A pull request to open from the board, wherever it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrLink {
+    pub id: u64,
+    pub title: String,
+    pub url: String,
+    /// The user wrote it.
+    pub is_own: bool,
+    pub stage: PrStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrStage {
+    Draft,
+    InReview,
+    Merged,
+}
+
+impl PrLink {
+    pub fn label(&self) -> String {
+        let id = self.id;
+        match self.stage {
+            PrStage::Draft => format!("PR {id} draft"),
+            PrStage::InReview => format!("PR {id}"),
+            PrStage::Merged => format!("PR {id} merged"),
+        }
+    }
+}
+
+impl From<&AzurePr> for PrLink {
+    fn from(pull_request: &AzurePr) -> Self {
+        Self {
+            id: pull_request.id,
+            title: pull_request.title.clone(),
+            url: pull_request.url.clone(),
+            is_own: pull_request.is_own_author,
+            stage: if pull_request.is_merged() {
+                PrStage::Merged
+            } else if pull_request.is_draft {
+                PrStage::Draft
+            } else {
+                PrStage::InReview
+            },
+        }
+    }
+}
 
 /// A task, whatever its ticket system calls it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

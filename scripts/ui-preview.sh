@@ -159,7 +159,7 @@ export AGTK_INSTANCE=preview AGTK_RUNTIME_ROOT="$runtime" AGTK_STATE_ROOT="$work
 export CLAUDE_CONFIG_DIR="$work/claude" CODEX_HOME="$work/codex"
 export AGTK_CLAUDE_BIN="$work/claude-bin" AGTK_CODEX_BIN="$work/codex-bin"
 export AGTK_TAILSCALE_BIN="$work/fake-tailscale"
-export AGTK_AZURE_BIN="$work/fake-az" AGTK_AZURE_PRS_FILE="$work/azure-prs.json"
+export AGTK_GITHUB_BIN=/bin/false AGTK_AZURE_BIN="$work/fake-az" AGTK_AZURE_PRS_FILE="$work/azure-prs.json"
 export AGTK_AZURE_THREADS_FILE="$work/azure-threads.json" AGTK_EMACSCLIENT=/bin/true
 ((dark)) && export ADW_DEBUG_COLOR_SCHEME=prefer-dark
 

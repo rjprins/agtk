@@ -156,6 +156,28 @@ Added on 2026-12-28, at the user's request.
 38. A closed session is not resumed this way, as that starts an agent. The card opens,
     with Resume in it.
 
+## Pull requests
+
+Added on 2026-12-31, at the user's request.
+
+39. A card links to the pull requests of its sessions. The link lies over the card, as
+    the close button does, so a click on it does not open the card. It has the colors of
+    the PR button in the sidebar: filled while it is in review, blue when it is the
+    user's own.
+40. For Azure DevOps the links come from what agtk follows already. A card also has the
+    open pull requests linked to its ticket: a ticket often waits for its review after
+    its session was closed.
+41. For GitHub agtk had nothing. Claude writes the pull request an agent worked on in its
+    log, also one of a contributor, which the branch would not lead to. Four sessions in
+    three months of logs have it. Codex does not write it, so there, and for a pull
+    request made another way, the session's branch leads to it. Only a branch in one of the project's own remotes
+    counts, and never the default branch.
+42. One question to GitHub answers for all sessions of a board, in about half a second.
+    It has no part in the queue, the news to agents or the sidebar: those follow reviews
+    and builds in Azure DevOps, and the request was for the board.
+43. A merged pull request stays on the card and one that was closed without a merge does
+    not, as for a session in the sidebar.
+
 ## Not decided
 
 A session exists once it is started, so this board does not show work that is still to

@@ -258,7 +258,12 @@ button.board-card.board-working:hover {
   background: color-mix(in srgb, var(--board-color) 22%, transparent);
 }
 button.board-card.board-linked { box-shadow: inset 0 0 0 2px currentColor; }
-button.board-card.board-dimmed { opacity: 0.5; }
+button.board-card.board-dimmed, button.board-pr.board-dimmed { opacity: 0.5; }
+/* The padding of a card, for what lies over it. */
+.board-pr-place { padding: 8px 10px; }
+button.board-pr { min-width: 0; min-height: 18px; padding: 1px 8px; }
+/* Plain text without a fill, so it starts where the text of the card does. */
+button.board-pr:not(.pr-in-review) { padding-left: 0; padding-right: 0; }
 /* Shows on the card under the pointer, as on a row of the session list. */
 button.board-close {
   min-width: 20px;

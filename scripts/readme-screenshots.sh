@@ -348,7 +348,7 @@ export AGTK_INSTANCE=shots AGTK_RUNTIME_ROOT="$runtime" AGTK_STATE_ROOT="$work/s
 export CLAUDE_CONFIG_DIR="$work/claude" CODEX_HOME="$work/codex"
 export AGTK_CLAUDE_BIN="$work/bin/claude" AGTK_CODEX_BIN="$work/bin/codex"
 export AGTK_GEMINI_BIN="$work/bin/gemini" AGTK_ANTIGRAVITY_BIN="$work/bin/agy"
-export AGTK_AZURE_BIN="$work/fake-az" AGTK_AZURE_PRS_FILE="$work/azure-prs.json"
+export AGTK_GITHUB_BIN=/bin/false AGTK_AZURE_BIN="$work/fake-az" AGTK_AZURE_PRS_FILE="$work/azure-prs.json"
 export AGTK_AZURE_THREADS_FILE="$work/azure-threads.json" AGTK_EMACSCLIENT=/bin/true
 export AGTK_DEMO_CTL="$bin/agtkctl" SHELL="$work/shell/bash" PATH="$work/bin:$PATH"
 

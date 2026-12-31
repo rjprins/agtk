@@ -130,6 +130,9 @@ pub struct ProviderSession {
     pub first_prompt: Option<String>,
     pub last_prompt: Option<String>,
     pub branch: Option<String>,
+    /// The page of the GitHub pull request the agent worked on last. Only
+    /// Claude writes it down.
+    pub pull_request: Option<String>,
     pub prompt_count: u32,
     pub cwd: Option<PathBuf>,
     pub created_at: u64,

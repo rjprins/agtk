@@ -161,6 +161,7 @@ sudo pacman -S gtk4 libadwaita vte4 webkitgtk-6.0 sqlite rust nodejs npm
 Optional tools:
 
 - `claude`, `codex`, [Antigravity CLI (`agy`)](https://antigravity.google/docs/cli), or `gemini` for the agents you want to run
+- The GitHub CLI, signed in with `gh auth login`, for the pull requests of GitHub projects on the [board](#board)
 - The Azure CLI with the Azure DevOps extension, signed in with `az login`, for pull requests and the board of an Azure DevOps project
 - `emacsclient` for the Emacs actions
 - `pyright` for go to definition and find references in Python, and TypeScript 7 or `typescript-language-server` for TypeScript and JavaScript (`sudo pacman -S pyright typescript-language-server`)
@@ -277,6 +278,7 @@ The board shows the tasks of a project in the main area. They come from the proj
 - Click the arrow above the column with finished tasks to fold it to a narrow strip with its name and count, and click the strip to show the cards again. This holds for every board and in every window, and is kept across restarts.
 - The buttons above the board count the cards of each color. Click one to see only those cards, and click it again to see all.
 - Click a card to open it on the Task page of the right sidebar, with its notes and description, what comes before and after it, and its sessions. For Azure DevOps it has a button that opens the ticket in the browser. The cards before and after it get an outline. Click the card again, press Escape or close the sidebar to close it. The Task page is only there while a card is open. When the card closes or you leave the board, the sidebar goes back to the page it had, or closes if it was closed.
+- A card shows the pull requests of its sessions, such as "PR 42", "PR 42 draft" or "PR 42 merged". Click one to open it in the browser. A session under Without a task has its pull request next to its name, and an opened card has a button for each. For Azure DevOps a card also has the open pull requests that are linked to its ticket, and a click marks new comments as seen, as the PR button in the sidebar does. For GitHub agtk takes the pull request that Claude's log names, or else the one of the session's branch. It asks GitHub through `gh`, at most every two minutes and only while the board is in view. One that was closed without a merge does not show.
 - Double-click a card to go to its session. When a task has several, it goes to one that asks you something, or else to the first one that is not parked. A card without an open session just opens, so that you can start an agent or resume a closed session there.
 - A session belongs to a task when its name, or that of its worktree, has the task's ID, such as "shop-12 terms" or "4821-send-orders". Start Agent on a card starts Claude with default settings in the project, with the ID in its name and a prompt to work on the task. An opened card has buttons to go to each session on the task and to close it. It also lists closed Claude and Codex conversations about the task, to resume them.
 - A card shows the oldest ask about its task, and how many more there are. The opened card shows them all with their context, and Answer goes to the session. An agent can name the tasks an ask is about, so one ask of a manager can stand on several cards. An ask that belongs to no task stands above the board. The board also shows what parked sessions ask.
@@ -665,7 +667,7 @@ From a shell, run `agtkctl brief` to read the brief, or `agtkctl brief post --js
 
 Account quota uses `curl`, when installed, to read Claude and Codex usage once a minute using their existing local sign-ins. Credentials are sent only to the matching provider's HTTPS usage endpoint and are never stored by agtk or included in process arguments. To graph the week, agtk keeps the weekly percentages it reads, for two weeks, in its local database. Expired sign-ins and unavailable quota are shown in the account details; agtk does not refresh credentials. Pull requests and the tickets on the board go through the Azure CLI, and a PR review fetches the branch with `git fetch`. Go to definition starts a language server in the worktree on the first lookup, and stops it after ten minutes without lookups. For TypeScript it uses the project's own TypeScript from `node_modules` when there is one, so it runs that code. Building agtk downloads the crates in `Cargo.lock` and the npm packages in `viewer/package-lock.json`, without running their install scripts.
 
-To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, `AGTK_AZURE_BIN`, or `AGTK_TAILSCALE_BIN`.
+To use another program for a tool, set `AGTK_CLAUDE_BIN`, `AGTK_CODEX_BIN`, `AGTK_ANTIGRAVITY_BIN`, `AGTK_EMACSCLIENT`, `AGTK_AZURE_BIN`, `AGTK_GITHUB_BIN`, or `AGTK_TAILSCALE_BIN`.
 
 ## Development
 

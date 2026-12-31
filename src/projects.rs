@@ -15,7 +15,8 @@ pub fn repository_url(root: &Path) -> Option<String> {
     remote_web_url(urls.lines().next()?)
 }
 
-fn remote_web_url(remote: &str) -> Option<String> {
+/// The browser URL of a remote, without credentials.
+pub(crate) fn remote_web_url(remote: &str) -> Option<String> {
     let remote = remote.trim();
     let normalized;
     let remote = if remote.contains("://") {

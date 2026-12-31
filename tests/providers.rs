@@ -277,6 +277,11 @@ fn titles_prefer_the_given_name_then_the_provider_title_then_the_command() {
     named += &prompt("Write a plan for it");
     named +=
         &line(serde_json::json!({"type":"ai-title","aiTitle":"Metrics flag","sessionId":"named"}));
+    for number in [7, 8] {
+        named += &format!(
+            "{{\"type\":\"pr-link\",\"sessionId\":\"named\",\"prNumber\":{number},\"prUrl\":\"https://github.com/me/shop/pull/{number}\"}}\n"
+        );
+    }
     named += &line(
         serde_json::json!({"type":"custom-title","customTitle":"Alerting","sessionId":"named"}),
     );
@@ -334,6 +339,10 @@ fn titles_prefer_the_given_name_then_the_provider_title_then_the_command() {
     );
     assert_eq!(named.last_prompt.as_deref(), Some("Write a plan for it"));
     assert_eq!(named.branch.as_deref(), Some("cleanup"));
+    assert_eq!(
+        named.pull_request.as_deref(),
+        Some("https://github.com/me/shop/pull/8")
+    );
     assert_eq!(named.prompt_count, 2);
 
     let command = find("command");
