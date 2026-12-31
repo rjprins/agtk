@@ -145,7 +145,9 @@ impl Workspace {
         let page = self.preferences.phone.clone();
         page.show_access(self.phone.server.borrow().is_some());
         let socket = self.paths.web_socket();
-        let command = format!("tailscale serve --bg unix:{}", socket.display());
+        // Tailscale lets only root serve a Unix socket, also when this user may
+        // run its other commands.
+        let command = format!("sudo tailscale serve --bg unix:{}", socket.display());
         page.command.set_subtitle(&command);
         let workspace = self.clone();
         page.access.clone().connect_active_notify(move |row| {

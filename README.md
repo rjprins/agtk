@@ -332,7 +332,7 @@ When Claude or Codex finishes, agtk can offer two short replies to its last mess
 agtk has a page for your phone with the queue, the conversation of a Claude session and the panel of its [asks](#asks). It needs [Tailscale](https://tailscale.com) on this computer and on your phone, with the same account.
 
 1. Turn on Phone Access in Preferences, under Phone.
-2. Run the command shown there once, such as `tailscale serve --bg unix:/run/user/1000/agtk/default/web.sock`. Tailscale keeps it across restarts. The first time it can ask you to turn on HTTPS for your tailnet.
+2. Run the command shown there once, such as `sudo tailscale serve --bg unix:/run/user/1000/agtk/default/web.sock`. Tailscale lets only root serve a Unix socket, and keeps it across restarts. The first time it can ask you to turn on HTTPS for your tailnet.
 3. Open the address shown there on your phone. Add the page to your home screen to open it as an app.
 
 - The queue has the same groups as on the computer. A shelved project is left out. What [focus mode](#focus-mode) hides is there, as that is for one window.
