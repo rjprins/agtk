@@ -59,6 +59,7 @@ mod code_viewer;
 mod controls;
 mod emacs_keys;
 mod emacs_ui;
+mod end_row_layout;
 mod explorer_ui;
 mod file_tabs_ui;
 mod focus_ui;

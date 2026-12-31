@@ -138,21 +138,38 @@ pub struct Transcript {
 impl Transcript {
     /// Adds bytes appended to the log. Returns whether anything shown changed.
     pub fn push_bytes(&mut self, bytes: &[u8]) -> bool {
-        self.partial.extend_from_slice(bytes);
-        let Some(end) = self.partial.iter().rposition(|byte| *byte == b'\n') else {
-            return false;
-        };
-        let complete: Vec<u8> = self.partial.drain(..=end).collect();
         let mut changed = false;
-        for line in complete.split(|byte| *byte == b'\n') {
-            if line.is_empty() {
-                continue;
-            }
-            if let Ok(value) = serde_json::from_slice::<Value>(line) {
-                changed |= self.push_entry(&value);
+        let mut start = 0;
+        // A log can be hundreds of megabytes, and this crate is not optimized in
+        // a debug build, so nothing here goes over it byte by byte.
+        for end in memchr::memchr_iter(b'\n', bytes) {
+            let line = &bytes[start..end];
+            start = end + 1;
+            if self.partial.is_empty() {
+                changed |= self.push_line(line);
+            } else {
+                self.partial.extend_from_slice(line);
+                let line = std::mem::take(&mut self.partial);
+                changed |= self.push_line(&line);
             }
         }
+        self.partial.extend_from_slice(&bytes[start..]);
         changed
+    }
+
+    fn push_line(&mut self, line: &[u8]) -> bool {
+        // Much of a log is Claude Code's own bookkeeping, which has none of these.
+        if !["\"uuid\"", "queue-operation", "last-prompt"]
+            .iter()
+            .any(|mark| memchr::memmem::find(line, mark.as_bytes()).is_some())
+        {
+            return false;
+        }
+        // Unlike `from_slice`, `parse` is compiled in serde_json, so optimized.
+        std::str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.parse::<Value>().ok())
+            .is_some_and(|value| self.push_entry(&value))
     }
 
     fn push_entry(&mut self, value: &Value) -> bool {
@@ -1084,6 +1101,27 @@ mod tests {
         entries.push(queue("enqueue", Some("lost in a restart")));
         entries.push(json!({"type": "user", "uuid": "1", "promptSource": "typed", "message": {"content": "hi"}}));
         assert!(log(&entries).queued().is_empty());
+    }
+
+    #[test]
+    fn several_lines_and_the_start_of_the_next_can_come_in_one_read() {
+        let lines = [
+            user("a", None, json!("Hi")),
+            json!({"type":"api-request","request":"nothing to show"}),
+            assistant("b", "a", json!({"type":"text","text":"Hello"})),
+            assistant("c", "b", json!({"type":"text","text":"Bye"})),
+        ]
+        .map(|line| format!("{line}\n"))
+        .concat();
+        let mut whole = Transcript::default();
+        assert!(whole.push_bytes(lines.as_bytes()));
+        assert_eq!(whole.blocks().len(), 2);
+        for cut in 0..lines.len() {
+            let mut parts = Transcript::default();
+            parts.push_bytes(&lines.as_bytes()[..cut]);
+            parts.push_bytes(&lines.as_bytes()[cut..]);
+            assert_eq!(parts.blocks(), whole.blocks(), "cut at {cut}");
+        }
     }
 
     #[test]

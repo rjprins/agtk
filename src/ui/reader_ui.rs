@@ -12,6 +12,7 @@ use gtk::{gdk, gdk_pixbuf, pango};
 use serde_json::Value;
 use vte::prelude::*;
 
+use super::end_row_layout::end_row;
 use super::rewind_ui::{Edited, ResendError};
 use super::turn_end_ui::PromptSender;
 use super::{SessionState, Workspace, emacs_keys, widget_bounds};
@@ -1753,14 +1754,12 @@ impl Reader {
                 Reader(inner).start_edit(&id, &original, &pictures);
             }
         });
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        row.add_css_class("reader-prompt-row");
-        row.set_halign(gtk::Align::End);
-        row.set_margin_start(28);
-        row.append(&button);
+        button.set_margin_end(4);
         let file_href = self.file_href();
         let bubble = prompt_bubble(text, images, &file_href, &self.label_links());
-        row.append(&bubble);
+        let row = end_row(&[button.upcast_ref(), &bubble]);
+        row.add_css_class("reader-prompt-row");
+        row.set_margin_start(28);
         row.upcast()
     }
 
@@ -1879,7 +1878,6 @@ fn prompt_bubble(
     if !text.is_empty() {
         let label = text_label(text, &markdown::link_text(text, file_href));
         links(&label);
-        label.set_max_width_chars(72);
         bubble.append(&label);
     }
     bubble.upcast()
@@ -1887,7 +1885,6 @@ fn prompt_bubble(
 
 fn command_widget(name: &str, args: &str, output: &str, links: &LabelLinks) -> gtk::Widget {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    column.set_halign(gtk::Align::End);
     let chip = gtk::Label::new(None);
     chip.set_markup(&link_urls(format!("{name} {args}").trim_end()));
     links(&chip);
@@ -1900,7 +1897,7 @@ fn command_widget(name: &str, args: &str, output: &str, links: &LabelLinks) -> g
         label.add_css_class("dim-label");
         column.append(&label);
     }
-    column.upcast()
+    end_row(&[column.upcast_ref()]).upcast()
 }
 
 /// The shell command in a code block that starts with "! ", the prefix that runs
