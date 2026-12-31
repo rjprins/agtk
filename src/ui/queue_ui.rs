@@ -459,10 +459,8 @@ fn ended_report_note(report: &WaitReport) -> String {
         .as_ref()
         .map_or_else(String::new, |reason| format!(" (\"{reason}\")"));
     strip_control_characters(&format!(
-        "This message ended your report that you wait on others{reason}. If the next step is \
-         still not the user's, call set_waiting_on_others again as the last thing you do, also \
-         when nothing needs work. Don't do that if you have a question or decision for the user, \
-         or if your work is done."
+        "This ended your wait on others{reason}. Unless you now need the user or are done, report \
+         it again with set_waiting_on_others."
     ))
 }
 
@@ -481,18 +479,9 @@ pub(super) fn open_asks_note(asks: &[&Ask]) -> String {
     ))
 }
 
-/// What agtk adds to news for an agent without an ask it knows of. It may
-/// have missed one, such as a decision asked for without a question mark.
-const MISSED_QUESTION_NOTE: &str = "If your last message asked the user something that is still \
-                                    open, ask it again at the end.";
-
 /// The news with what the agent has to know about its own reports and asks.
 fn with_notes(news: &str, report: Option<&WaitReport>, asks: &[&Ask]) -> String {
     let mut prompt = news.to_owned();
-    if asks.is_empty() {
-        prompt.push(' ');
-        prompt.push_str(MISSED_QUESTION_NOTE);
-    }
     let notes = [
         report.map(ended_report_note),
         (!asks.is_empty()).then(|| open_asks_note(asks)),
@@ -2436,32 +2425,27 @@ mod tests {
         };
         let note = ended_report_note(&report);
         assert!(
-            note.starts_with(
-                "This message ended your report that you wait on others (\"review of PR 7\"). If"
-            ),
+            note.starts_with("This ended your wait on others (\"review of PR 7\"). Unless"),
             "{note}"
         );
         report.reason = Some("deploy\u{1b}[201~".to_owned());
         assert!(!ended_report_note(&report).contains('\u{1b}'));
         report.reason = None;
         let note = ended_report_note(&report);
-        assert!(note.contains("that you wait on others. If"), "{note}");
+        assert!(note.contains("your wait on others. Unless"), "{note}");
     }
 
     #[test]
-    fn news_asks_an_agent_to_repeat_only_a_question_agtk_does_not_show() {
+    fn news_says_only_what_became_of_the_agents_own_reports() {
+        assert_eq!(with_notes("News.", None, &[]), "News.");
         let record = asking(SessionState::Idle);
-        let known = with_notes("News.", None, &[&record.asks[0]]);
-        assert!(known.contains("- ask-50: \"Merge it?\""), "{known}");
-        assert!(!known.contains("ask it again at the end"), "{known}");
-        let unknown = with_notes("News.", Some(&WaitReport::default()), &[]);
+        let asks = with_notes("News.", None, &[&record.asks[0]]);
+        assert!(asks.contains("- ask-50: \"Merge it?\""), "{asks}");
+        assert!(!asks.contains("ended your wait"), "{asks}");
+        let waits = with_notes("News.", Some(&WaitReport::default()), &[]);
         assert!(
-            unknown.starts_with("News. If your last message asked the user something"),
-            "{unknown}"
-        );
-        assert!(
-            unknown.contains("\n\nThis message ended your report"),
-            "{unknown}"
+            waits.starts_with("News.\n\nThis ended your wait on others."),
+            "{waits}"
         );
     }
 

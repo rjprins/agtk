@@ -39,10 +39,15 @@ The prompt goes out once the agent has rested for five seconds with its input
 box on screen. Text in the box holds it back only when the user typed it: a
 suggested prompt looks the same on screen, and counting that as a draft once kept
 news from arriving at all. Comments are quoted as untrusted input, long ones are
-cut, and names cannot start a line of their own. The prompt says that agtk sent
-it. An open question that agtk shows on the session's row need not be asked again,
-and the prompt says so; without one it asks the agent to repeat a question agtk may
-have missed.
+cut, and names cannot start a line of their own. The prompt says that the user did
+not type it. An open question that agtk shows on the session's row need not be asked
+again, and the prompt says so.
+
+The prompt is kept short, since 2026-12-31: it had come to more words of instructions
+than of news. Without an open ask it also told the agent to repeat a question agtk may
+have missed. That is gone, as agtk keeps [asks](0014-asks.md) itself and makes one of a
+question at the end of a message. A decision asked for without a question mark can
+still get lost behind the news, when the agent did not report it and was not reminded.
 
 PR polling goes on without window focus while an agent runs in an Azure DevOps
 project, every four minutes instead of two, because each poll runs az a few times

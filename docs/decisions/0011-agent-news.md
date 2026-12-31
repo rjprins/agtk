@@ -44,7 +44,8 @@ wants to hear about; agtk only carries the news.
 7. Following in a circle is refused, also through other agents. Each would wake
    the next one without end.
 8. The prompt says that a message comes from an agent and gives no permission on
-   the user's behalf. An agent can pass on text it read elsewhere.
+   the user's behalf. An agent can pass on text it read elsewhere. How to read more of
+   an agent is only there for a stop, as a message is in the prompt in full.
 9. A stop that asks nothing of the manager starts no turn of its own; see below.
 10. When the reader had reported that it waits on others, the prompt says that it
    ended that report; see [PR news](0004-pr-agent-notifications.md#news-ends-a-report-that-the-agent-waits-on-others).

@@ -3137,7 +3137,7 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     assert_eq!(rests["waitingOnOthers"], Value::Null);
     hears(
         &app,
-        "GOT[This message ended your report that you wait on others (\"review of PR 42\").",
+        "GOT[This ended your wait on others (\"review of PR 42\").",
     );
     let heard = text(&app);
     assert!(heard.contains("GOT[> Rename this]"), "{heard}");
@@ -3170,7 +3170,7 @@ fn an_agent_hears_the_news_on_its_own_pr_once_it_rests() {
     assert_eq!(heard.matches("GOT[agtk has news").count(), 1, "{heard}");
     assert!(!heard.contains("Rename this"), "{heard}");
     // It did not report again, so there was nothing to end.
-    assert!(!heard.contains("ended your report"), "{heard}");
+    assert!(!heard.contains("ended your wait"), "{heard}");
 }
 
 #[test]
@@ -3357,7 +3357,7 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
     let text = heard(&app);
     assert!(text.contains(&ended), "{text}");
     assert_eq!(text.matches("GOT[agtk has news").count(), 1, "{text}");
-    assert!(!text.contains("ended your report"), "{text}");
+    assert!(!text.contains("ended your wait"), "{text}");
 
     // It is told once, also after a restart, and stays on for the next turn.
     set_state(&app, &manager, "ready");
@@ -3385,10 +3385,7 @@ fn a_manager_hears_when_an_agent_it_follows_stops_and_gets_its_messages() {
         &app,
         &format!("GOT[- \"worker\" ({worker}) asks something and waits for an answer.]"),
     );
-    hears(
-        &app,
-        "GOT[This message ended your report that you wait on others. If",
-    );
+    hears(&app, "GOT[This ended your wait on others. Unless");
 
     // A wait for something else starts no turn of the manager, and goes along
     // with the next thing it hears.
